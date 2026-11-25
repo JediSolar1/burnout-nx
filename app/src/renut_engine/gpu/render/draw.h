@@ -118,6 +118,14 @@ bool LookupTablesOn();  // banjo_renut_record_lookups (command_buffers.cpp Recor
 void PrefetchGeometryObject(const GeometryObject *o, bool index);
 void PrefetchTextureObject(const TextureObject *o);
 void PrefetchGeometryCopies(const GeometryObject *o, bool index);
+// banjo-nx (2026-11-21, A/B 181): the store cards and page serial PagesClean reads first for a range at this physical
+// offset (PrefetchCards' lines), and the offset PhysicalOf gives for AddressPtr(address) (UINT32_MAX: no cards there).
+// Replay takes them from a record's header words alone (PrefetchRecordCards). Prefetches only.
+void PrefetchCardsAt(u32 offset);
+// banjo-nx (2026-11-21, batch 2's cache-warming helper): whether 'o' is one of the geometry objects' pool (the helper on
+// another core reads an object only then: the pool is never freed).
+bool GeometryObjectPooled(const GeometryObject *o);
+u32 CardOffsetOfAddress(u32 address);
 // banjo-nx (2026-10-28, ARM audit): kWords 32-bit words equal, as 64-bit loads, XORs and ORs with one test at the end (a
 // memcmp of a constant size is a call or a compare and branch a piece).
 template <u32 kWords>
@@ -187,6 +195,19 @@ extern uint64_t g_group_pointer_reads, g_group_pointer_differ;
 bool DrawStateLocked(const u8 *device_state, const DrawCall &call,
                      const ReplayConstants *replay = nullptr);
 
+// banjo-nx (2026-11-23, the Nutty Acres GPU work, banjo_renut_tile_twin_merge; render/draw.cpp): set by
+// backend/queued.cpp around the draw of an upper predicated tile whose twin for the lower tile came with it: that twin's
+// device and call. DrawStateLocked draws the first over both tiles' rows when it can, and then sets 'merged' (the twin
+// is then not drawn); else it draws it alone, as before. Render thread.
+struct TileTwin {
+  const u8 *device_b = nullptr;
+  DrawCall call_b{};
+  bool active = false;
+  bool merged = false;
+};
+extern TileTwin g_tile_twin;
+bool TileTwinMergeOn();
+
 // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_chain_reuse): set by backend/queued.cpp around a draw of its delta chain
 // (banjo_renut_snapshot_deltas): the device chunks that changed since the chain's previous draw. The chain's chunks: the
 // 30 of 64 bytes before the float constants (device bytes 0-1919), then the bool constants on: banjo-nx (N&B's
@@ -221,9 +242,18 @@ enum DrawField : u32 {
   kFieldVertexFetch = 1u << 17,
   kFieldsAll = (1u << 18) - 1,
 };
+// culdcept-nx (2026-11-19): the device's own vertex declaration (the one SetFVF builds inside the device:
+// kDeviceDeclarationOffset in draw.cpp, its elements from +52, at most 15 of 12 bytes). A new FVF rewrites it in place,
+// the declaration word at kDeviceOffsetVertexDeclaration keeping its address, so its bytes count as the declaration
+// too: the fast draw kept the draw before's vertex layout for Culdcept Saga's board panels (FVF quads), which then drew
+// wrong or not at all on deko3d (found with a field-forcing bisection in Ryujinx: forcing kFieldDecl alone brought them
+// back).
+constexpr u32 kDeviceOwnDeclarationBegin = 0x2F98, kDeviceOwnDeclarationEnd = 0x2F98 + 52 + 15 * 12;
 constexpr u32 FieldOfOffset(u32 at) {
   if (at < 0x480)
     return 0;
+  if (at >= kDeviceOwnDeclarationBegin && at < kDeviceOwnDeclarationEnd)
+    return kFieldDecl | kFieldTail;
   if (at < 0x6F0)
     return kFieldFetch;
   if (at < 0x780)

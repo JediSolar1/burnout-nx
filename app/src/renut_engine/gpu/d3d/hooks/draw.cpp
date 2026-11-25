@@ -22,6 +22,10 @@
 #include <vector>
 
 #include <rex/hook.h>
+#include <rex/cvar.h>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
 
 #include "renut_engine/gpu/banjo_renut_select.h"
 #include <rex/types.h>
@@ -41,6 +45,8 @@
 #include <atomic>
 
 using namespace renut::gpu;
+
+void BurnoutDiagWatch();  // burnout-nx (2026-11-25): burnout_diag_watch, defined with its key below
 
 // A float argument also takes the GPR (or stack) slot of its position, which
 // the marshaling does not skip: the u32 after each double in the hooks'
@@ -591,6 +597,7 @@ void D3DDevice_Present_hook(u32 device) {
   native::Device d = native::DeviceAt(device);
   if (!d)
     return;
+  BurnoutDiagWatch();
   FlushDeferredVertices(device);
   float viewport[6];
   for (u32 i = 0; i < 6; ++i)
@@ -632,7 +639,65 @@ void D3DDevice_SetPixelShader_hook(u32 device, u32 shader) {
 BANJO_RENUT_HOOK(sub_82380808, D3DDevice_DrawVertices_hook);  // D3DDevice_DrawVertices  // katamari-nx: N&B burnout_unbound_handler_041, signature 0.90 (next 0.77)  // burnout-nx: was burnout_unbound_handler_144 (tools/renut_hook_map_burnout.txt)
 BANJO_RENUT_HOOK(sub_82380A48, D3DDevice_DrawIndexedVertices_hook);  // D3DDevice_DrawIndexedVertices  // katamari-nx: N&B burnout_unbound_handler_682, signature 0.87 (next 0.78)  // burnout-nx: was burnout_unbound_handler_145 (tools/renut_hook_map_burnout.txt)
 BANJO_RENUT_UNHOOKED_HOOK(burnout_unbound_handler_146, D3DDevice_DrawIndexedTessellatedVertices_hook);  // D3DDevice_DrawIndexedTessellatedVertices  // katamari-nx: N&B burnout_unbound_handler_053, signature 0.86 (next 0.65)
-BANJO_RENUT_HOOK(sub_82380780, D3DDevice_DrawVerticesUP_hook);  // D3DDevice_DrawVerticesUP  // katamari-nx: N&B burnout_unbound_handler_046, D3DDevice_DrawVerticesUP: BeginVertices-style reserve, reads VerticesRingEnd +13428 (N&B +13444) and the flags +10940; sig 0.69/0.55  // burnout-nx: was burnout_unbound_handler_143 (tools/renut_hook_map_burnout.txt)
+// burnout-nx (2026-11-25, the black menu backgrounds): who draws a single quad list of four vertices (the menus'
+// movie picture is one). With burnout_diag_quad_callers = N, the first N such draws log the guest return addresses up
+// the stack (each frame's saved LR is 8 below the frame above it).
+REXCVAR_DEFINE_INT32(burnout_diag_quad_callers, 0, "Banjo/Renut",
+                     "Diagnostic (burnout-nx): log the guest call chain of this many DrawVerticesUP calls that "
+                     "draw one quad list of four vertices ('[burnout diag] quad from ...')");
+// burnout-nx (2026-11-25): guest words watched once a frame, to compare a game state between the PC and a console.
+REXCVAR_DEFINE_STRING(burnout_diag_watch, "", "Banjo/Renut",
+                      "Diagnostic (burnout-nx): up to 8 guest addresses (hex, comma separated); each frame, a word "
+                      "that changed is logged ('[burnout diag] watch')");
+void BurnoutDiagWatch() {
+  static u32 addresses[8], last[8], count = 0, frame = 0;
+  static bool parsed = false;
+  if (!parsed) {
+    parsed = true;
+    const std::string text = REXCVAR_GET(burnout_diag_watch);
+    const char *p = text.c_str();
+    while (*p && count < 8) {
+      char *end = nullptr;
+      const unsigned long v = strtoul(p, &end, 16);
+      if (end == p)
+        break;
+      addresses[count] = u32(v);
+      last[count++] = 0xDEADBEEFu;
+      p = *end ? end + 1 : end;
+    }
+  }
+  if (!count)
+    return;
+  ++frame;
+  for (u32 i = 0; i < count; i++) {
+    const u32 now = LoadU32(addresses[i]);
+    if (now != last[i]) {
+      RGPU_INFO("[burnout diag] watch {:08X}: {:08X} -> {:08X} at call {}", addresses[i], last[i], now, frame);
+      last[i] = now;
+    }
+  }
+}
+BANJO_RENUT_HOOK_RAW(sub_82380780) {
+  BurnoutDiagWatch();  // this game does not come through the Present hook; this call runs many times a frame
+  static const int32_t limit = REXCVAR_GET(burnout_diag_quad_callers);
+  static std::atomic<int32_t> logged{0};
+  if (limit > 0 && ctx.r4.u32 == 13 && ctx.r5.u32 == 4 && logged.load(std::memory_order_relaxed) < limit &&
+      logged.fetch_add(1, std::memory_order_relaxed) < limit) {
+    char text[256];
+    int at = snprintf(text, sizeof(text), "%08X", uint32_t(ctx.lr));
+    u32 sp = ctx.r1.u32;
+    for (int depth = 0; depth < 14 && sp >= 0x10000 && at < int(sizeof(text)) - 12; depth++) {
+      const u32 above = LoadU32(sp);
+      if (above <= sp || above - sp > 0x100000)
+        break;
+      at += snprintf(text + at, sizeof(text) - size_t(at), " %08X", LoadU32(above - 8));
+      sp = above;
+    }
+    RGPU_INFO("[burnout diag] quad from {} (data {:08X}, stride {})", text, ctx.r6.u32, ctx.r7.u32);
+  }
+  ::rex::ppc::HostToGuestFunction<D3DDevice_DrawVerticesUP_hook>(ctx, base);
+}
+// (was BANJO_RENUT_HOOK(sub_82380780, D3DDevice_DrawVerticesUP_hook))  // D3DDevice_DrawVerticesUP  // katamari-nx: N&B burnout_unbound_handler_046, D3DDevice_DrawVerticesUP: BeginVertices-style reserve, reads VerticesRingEnd +13428 (N&B +13444) and the flags +10940; sig 0.69/0.55  // burnout-nx: was burnout_unbound_handler_143 (tools/renut_hook_map_burnout.txt)
 BANJO_RENUT_UNHOOKED_HOOK(burnout_unbound_handler_681, D3DDevice_DrawIndexedVerticesUP_hook);  // D3DDevice_DrawIndexedVerticesUP  // katamari-nx: not hooked (D3DDevice_DrawIndexedVerticesUP: no counterpart found (sig 0.32))
 BANJO_RENUT_UNHOOKED_HOOK(burnout_unbound_handler_142, D3DDevice_BeginVertices_hook);  // D3DDevice_BeginVertices  // katamari-nx: N&B burnout_unbound_handler_042, signature 0.87 (next 0.70)
 BANJO_RENUT_UNHOOKED_HOOK(burnout_unbound_handler_420, D3DDevice_ClearF_hook);  // D3DDevice_ClearF  // katamari-nx: N&B burnout_unbound_handler_070, D3DDevice_ClearF: sig 0.71/0.40; reads the targets +12432.. and tiling surfaces +12720.. as N&B +12448 / +12736

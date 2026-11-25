@@ -112,8 +112,8 @@ if(PLUME_D3D12_AGILITY_SDK_ENABLED)
 endif()
 
 if(PLUME_PLATFORM_SWITCH)
-    # burnout-nx (2026-11-22): the NVK archive is needed only when it is linked. A deko3d-only build
-    # (PLUME_SWITCH_NVK_LINK OFF; the Vulkan headers are contrib's) configures on a PC that has no Mesa/NVK SDK.
+    # renut-ultimate (2026-11-20, port 194; TFU-nx's): the driver must exist only when it is linked (PLUME_SWITCH_NVK_LINK,
+    # set by the parent before this file: banjo_renut_gpu.cmake); the deko3d-only build has none.
     if((NOT DEFINED PLUME_SWITCH_NVK_LINK OR PLUME_SWITCH_NVK_LINK) AND NOT EXISTS "${PLUME_SWITCH_NVK_LIBRARY}")
         message(FATAL_ERROR "PLUME_SWITCH_NVK_LIBRARY does not exist: ${PLUME_SWITCH_NVK_LIBRARY}")
     endif()
@@ -173,8 +173,9 @@ if(PLUME_PLATFORM_SWITCH)
         "-Wl,--end-group"
     )
     else()
-        # burnout-nx (2026-11-22): zstd only where the portlib exists (it was the driver's dependency).
-        if(EXISTS "${PLUME_SWITCH_DEVKITPRO}/portlibs/switch/lib/libzstd.a")
+        # Port 194 (TFU-nx's): libzstd only when the switch-zstd portlib is installed (Renut decompresses with its own
+        # copy, renut_zstd; nothing else needs it without the NVK driver).
+        if(EXISTS "${PLUME_SWITCH_PORTLIBS_ROOT}/portlibs/switch/lib/libzstd.a")
             target_link_libraries(plume PUBLIC zstd)
         endif()
         target_link_libraries(plume PUBLIC z nx)

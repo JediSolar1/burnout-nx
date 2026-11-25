@@ -24,6 +24,9 @@
 
 // blur-nx (2026-11-13): libnx's nvservices transfer memory size (weak, 8 MB by default), logged at device creation.
 extern "C" u32 __nx_nv_transfermem_size;
+// blur-nx (2026-11-23, the boot crash): switch_perf.cpp's nvMapCreate / GPU-mapping retries report through it (set at
+// device creation to this log).
+extern "C" void (*RexSwitchNvRetryLogHook)(const char *line);
 
 namespace plume {
     // ---- helpers
@@ -150,6 +153,9 @@ namespace plume {
     // Deko3DSetDedicatedTargets.
     static Deko3DDevice *g_imageDevice = nullptr;
     static std::atomic<bool> g_dedicatedTargets{true};
+    // banjo-nx (2026-11-20, Deko3DHurryCompiles): threads waiting for a pipeline a background thread builds; while any
+    // does, the blocking compiles skip the compile rest (banjo_deko3d_background_compile_share).
+    static std::atomic<int> g_compileHurry{0};
     uint64_t Deko3DHeapFreeBytes() {  // plume_deko3d.h
         uint64_t heapFree = 0, processFree = 0;
         memoryFigures(heapFree, processFree);
@@ -189,13 +195,24 @@ namespace plume {
     static std::unordered_map<DkMemBlock, std::pair<uintptr_t, uint64_t>> g_regionBlocks;
     static uint64_t g_regionRefused = 0;
 
-    // newlib's end moved to 'end' under malloc's lock; lowering keeps kRegionNewlibSlack above its break.
+    // sasrt-nx 1.0.1 (2026-11-24): the room left to newlib (plume_deko3d.h, Deko3DSetRegionCpuReserve); kRegionNewlibSlack
+    // until set. g_regionReserveRefused counts the growths and newlib fallbacks it refused.
+    static std::atomic<uint64_t> g_regionCpuReserve{kRegionNewlibSlack};
+    static std::atomic<uint64_t> g_regionReserveRefused{0};
+    void Deko3DSetRegionCpuReserve(uint64_t bytes) {
+        g_regionCpuReserve.store(std::max<uint64_t>(bytes, kRegionNewlibSlack), std::memory_order_relaxed);
+    }
+
+    // newlib's end moved to 'end' under malloc's lock; lowering keeps the CPU side's reserve (kRegionNewlibSlack before
+    // sasrt-nx 1.0.1) above its break.
     static bool regionMoveHeapEnd(uintptr_t end, bool lowering) {
         __malloc_lock(_REENT);
         const uintptr_t brk = reinterpret_cast<uintptr_t>(sbrk(0));
-        const bool ok = !lowering || end >= brk + kRegionNewlibSlack;
+        const bool ok = !lowering || end >= brk + g_regionCpuReserve.load(std::memory_order_relaxed);
         if (ok)
             fake_heap_end = reinterpret_cast<char *>(end);
+        else
+            g_regionReserveRefused.fetch_add(1, std::memory_order_relaxed);
         __malloc_unlock(_REENT);
         return ok;
     }
@@ -205,6 +222,23 @@ namespace plume {
         if (!g_regionOn || !g_region.high)
             return 0;
         return g_region.giveBackBottom(kRegionStep, [](uintptr_t low) { return regionMoveHeapEnd(low, false); });
+    }
+
+    // sasrt-nx 1.0.1 (2026-11-24): newlib's last chance. The app's _sbrk_r (app/src/blur_small_alloc.cpp, under malloc's
+    // lock) calls this when a move of the break would pass the heap's end: the region's free bottom goes back to newlib
+    // and the move is tried again. The region's lock is only tried: its holders take malloc's lock inside it
+    // (regionMoveHeapEnd), so waiting for it here, under malloc's lock, could deadlock; held (another thread, or this one
+    // allocating inside the region's code: libnx's mutex refuses a try by its owner too), nothing is given and malloc
+    // fails as before. regionMoveHeapEnd takes malloc's lock again on this thread: it is recursive.
+    // giveBackBottomInPlace, not giveBackBottom (sasrt-nx, 2026-11-24, after 1.0.1): this runs inside newlib's
+    // malloc_extend_top, which keeps the old top chunk's address and size across its sbrk call; giveBackBottom's map
+    // erase and emplace would free and malloc a node there, and a node freed into the top chunk or carved from it leaves
+    // the top chunk's recorded size wrong.
+    extern "C" uint64_t plume_region_give_back_for_sbrk(void) {
+        std::unique_lock<std::mutex> lock(g_regionMutex, std::try_to_lock);
+        if (!lock.owns_lock() || !g_regionOn || !g_region.high)
+            return 0;
+        return g_region.giveBackBottomInPlace(kRegionStep, [](uintptr_t low) { return regionMoveHeapEnd(low, false); });
     }
 
     static std::atomic<bool> g_imageBestFit{true};  // sasrt-nx (2026-11-09 night; port 58): Deko3DSetImageBestFit
@@ -231,6 +265,8 @@ namespace plume {
         out.givebacks = g_region.givebacks;
         out.givenBack = g_region.givenBack;
         out.refused = g_regionRefused;
+        out.freeBottom = g_region.freeBottom();  // sasrt-nx 1.0.1
+        out.reserveRefused = g_regionReserveRefused.load(std::memory_order_relaxed);
     }
 
     // FNV-1a 64: the variant cache key (tools/deko3d_shaders.py computes the same over the same text).
@@ -260,6 +296,7 @@ namespace plume {
 
 
     Deko3DOptions g_deko3dOptions;
+    bool g_deko3dCounts = true;  // banjo-nx (2026-11-20): see plume_deko3d.h
     // sasrt-nx (2026-11-11, port 82; its GPU list's row 2; UNTESTED): preciseStencilWrite's count.
     std::atomic<uint64_t> g_deko3dPreciseStencilSaved{0};
     void Deko3DSetOptions(const Deko3DOptions &options) { g_deko3dOptions = options; }
@@ -635,6 +672,7 @@ namespace plume {
     }
 
     Deko3DBuffer::~Deko3DBuffer() {
+        Deko3DBeforeDestroy();  // banjo-nx (2026-11-21, the core-3 command stage)
         if (block) {
             {
                 std::lock_guard<std::mutex> lock(device->bufferMutex);
@@ -774,6 +812,7 @@ namespace plume {
     }
 
     Deko3DTexture::~Deko3DTexture() {
+        Deko3DBeforeDestroy();  // banjo-nx (2026-11-21, the core-3 command stage)
         if (valid && ownsMemory) {
             g_deko3dStats.imageBytes -= alloc.size;
             device->retire(alloc, nullptr);
@@ -887,6 +926,8 @@ namespace plume {
         }
         if (images) {
             imageCount = images;
+            imageSizes.resize(images);  // banjo-nx (2026-11-21): sized once (see imageTextures)
+            imageTextures.resize(images, nullptr);
             imageBlock = device->makeBlock(alignUp(images * 32, DK_MEMBLOCK_ALIGNMENT), DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached, "image descriptors");
             if (imageBlock)
                 memset(dkMemBlockGetCpuAddr(imageBlock), 0, images * 32);
@@ -901,6 +942,7 @@ namespace plume {
     }
 
     Deko3DDescriptorSet::~Deko3DDescriptorSet() {
+        Deko3DBeforeDestroy();  // banjo-nx (2026-11-21, the core-3 command stage)
         if (imageBlock)
             device->retire({}, imageBlock);
         if (samplerBlock)
@@ -937,6 +979,9 @@ namespace plume {
 
     // renut-ultimate (2026-11-10, port 59, from LostOdysseyRecomp ff013164; Deko3DOptions::relaxedDescriptorCounters): the
     // count and the epoch of a descriptor write. Relaxed, nothing waits for the uncached descriptor store to drain.
+    static Deko3DImageTrackHook g_deko3dImageTrackHook = nullptr;  // banjo-nx (2026-11-21): Deko3DSetImageTrackHook
+    void (*g_deko3dBeforeDestroyHook)() = nullptr;  // banjo-nx (2026-11-21): plume_deko3d.h
+
     static void noteDescriptorWrite(Deko3DDevice *device) {
         if (g_deko3dOptions.relaxedDescriptorCounters) {
             g_deko3dStats.descriptorWrites.fetch_add(1, std::memory_order_relaxed);
@@ -983,8 +1028,6 @@ namespace plume {
             // size at the view's first level; the depth of a 3D image there, else the view's layers (all from its first
             // when it names no count). tools/deko3d_glsl_opt.py's txq verify (constant 908 = 2) checks it on the GPU.
             const uint32_t id = descriptorIndex - imageFirst;
-            if (imageSizes.size() <= id)
-                imageSizes.resize(id + 1);
             const uint32_t m = view.mipLevelOffset;
             const uint32_t w = std::max(1u, t->desc.width >> m), h = std::max(1u, t->desc.height >> m);
             const DkImageType type = view.type != DkImageType_None ? view.type : t->type;
@@ -994,17 +1037,38 @@ namespace plume {
             else
                 z = view.layerCount ? view.layerCount
                                     : (t->desc.arraySize > view.layerOffset ? t->desc.arraySize - view.layerOffset : 1u);
-            imageSizes[id] = {w, h, z};
-            if (imageTextures.size() <= id)  // sasrt-nx (2026-11-08, Deko3DOptions::trackedImageInvalidate)
-                imageTextures.resize(id + 1, nullptr);
-            imageTextures[id] = t;
+            // banjo-nx (2026-11-21, the core-3 command stage): the tables' update through the hook when it takes it.
+            const Deko3DImageTrack track{this, id, t, {w, h, z}, true};
+            if (!g_deko3dImageTrackHook || !g_deko3dImageTrackHook(track))
+                Deko3DApplyImageTrack(track);
         }
         if (t == nullptr || !t->valid) {  // sasrt-nx (2026-11-08): an emptied slot names no texture
-            const uint32_t id = descriptorIndex - imageFirst;
-            if (id < imageTextures.size())
-                imageTextures[id] = nullptr;
+            const Deko3DImageTrack track{this, descriptorIndex - imageFirst, nullptr, {0, 0, 0}, false};
+            if (!g_deko3dImageTrackHook || !g_deko3dImageTrackHook(track))
+                Deko3DApplyImageTrack(track);
         }
         noteDescriptorWrite(device);
+    }
+
+    // banjo-nx (2026-11-21, the core-3 command stage): plume_deko3d.h.
+    void Deko3DSetImageTrackHook(Deko3DImageTrackHook hook) { g_deko3dImageTrackHook = hook; }
+    void Deko3DApplyImageTrack(const Deko3DImageTrack &track) {
+        Deko3DDescriptorSet *set = track.set;
+        const uint32_t id = track.id;
+        if (!set)
+            return;
+        if (track.sized) {
+            if (set->imageSizes.size() <= id)  // (not with a set made with its images: sized then)
+                set->imageSizes.resize(id + 1);
+            set->imageSizes[id] = {track.size[0], track.size[1], track.size[2]};
+        }
+        if (track.texture) {
+            if (set->imageTextures.size() <= id)
+                set->imageTextures.resize(id + 1, nullptr);
+            set->imageTextures[id] = track.texture;
+        } else if (id < set->imageTextures.size()) {
+            set->imageTextures[id] = nullptr;
+        }
     }
 
     void Deko3DDescriptorSet::setSampler(uint32_t descriptorIndex, const RenderSampler *sampler) {
@@ -1031,6 +1095,7 @@ namespace plume {
     }
 
     Deko3DQueryPool::~Deko3DQueryPool() {
+        Deko3DBeforeDestroy();  // banjo-nx (2026-11-21, the core-3 command stage)
         if (block)
             device->retire({}, block);
     }
@@ -1164,6 +1229,7 @@ namespace plume {
                      __nx_nv_transfermem_size >> 10, used >> 10, total >> 10);
             }
         }
+        RexSwitchNvRetryLogHook = [](const char *line) { logf("%s", line); };  // blur-nx (2026-11-23)
         DkDeviceMaker dm;
         dkDeviceMakerDefaults(&dm);
         dm.cbDebug = debugCallback;
@@ -1397,6 +1463,25 @@ namespace plume {
                 return block;
             }
             // No room above newlib's break: newlib's heap, as before.
+            // sasrt-nx 1.0.1 (2026-11-24): but not below the CPU side's reserve (Deko3DSetRegionCpuReserve): the region
+            // was refused for it, and taking the same bytes from newlib here would spend it all the same. The block
+            // fails as one newlib cannot give does (below: the memory emergency), which the governor answers.
+            if (g_region.high) {
+                const uintptr_t brk = reinterpret_cast<uintptr_t>(sbrk(0));
+                const uintptr_t end = reinterpret_cast<uintptr_t>(fake_heap_end);
+                const uint64_t room = end > brk ? uint64_t(end - brk) : 0;
+                if (room < uint64_t(m.size) + g_regionCpuReserve.load(std::memory_order_relaxed)) {
+                    g_regionReserveRefused.fetch_add(1, std::memory_order_relaxed);
+                    total.fetch_sub(m.size);
+                    g_memoryEmergency.store(true, std::memory_order_relaxed);
+                    static std::atomic<uint32_t> reserveLogged{0};
+                    if (reserveLogged.fetch_add(1, std::memory_order_relaxed) < 16)
+                        logf("GPU region: a %s of %u KiB not made from the heap: %" PRIu64 " MB left there, under the CPU "
+                             "side's reserve of %" PRIu64 " MB (sasrt_region_cpu_reserve_mb)", what, size >> 10,
+                             room >> 20, g_regionCpuReserve.load(std::memory_order_relaxed) >> 20);
+                    return nullptr;
+                }
+            }
         }
         void *probe = memalign(DK_MEMBLOCK_ALIGNMENT, m.size);
         if (!probe) {
@@ -1604,7 +1689,9 @@ namespace plume {
     void Deko3DDevice::spareWorker() {
         // The uam thread's place: off the render thread's core, below the game's threads (the priority the process
         // allows at or above the asked one, as compileWorker takes it).
-        if (g_deko3dOptions.compileCore >= 0)
+        if (g_deko3dOptions.placeCompileThread)  // sasrt-nx (2026-11-22): the compiles float (see the option)
+            g_deko3dOptions.placeCompileThread();
+        else if (g_deko3dOptions.compileCore >= 0)
             svcSetThreadCoreMask(CUR_THREAD_HANDLE, g_deko3dOptions.compileCore, 1u << g_deko3dOptions.compileCore);
         s32 asked = g_deko3dOptions.compilePriority, priority = -1;
         if (asked > 0) {
@@ -1876,6 +1963,8 @@ namespace plume {
         usage.ssboMask = uint32_t(strtoul(field("ssbo=").c_str(), nullptr, 16));
         usage.textures = field("tex=") == "1";
         usage.txqMask = uint32_t(strtoul(field("txq=").c_str(), nullptr, 16));  // banjo-nx (2026-10-19)
+        if (const std::string twin = field("twin="); !twin.empty())  // banjo-nx (2026-11-23): one register (twinsel)
+            usage.twinRegPlusOne = uint32_t(strtoul(twin.c_str(), nullptr, 10)) + 1;
         // texb=k:textureWord:samplerWord,... in binding order
         const std::string texb = field("texb=");
         size_t q = 0;
@@ -1922,7 +2011,65 @@ namespace plume {
         return out;
     }
 
+    // banjo-nx (2026-11-01): the GLSL bytes alive (kept or unpacked) and the shader objects, for the memory report.
+    static std::atomic<uint64_t> g_glslBytes{0}, g_shaderObjects{0};
+
+    static std::shared_ptr<const std::string> countedText(std::string &&text) {
+        const uint64_t bytes = text.size();
+        g_glslBytes.fetch_add(bytes, std::memory_order_relaxed);
+        return std::shared_ptr<const std::string>(new std::string(std::move(text)), [bytes](const std::string *t) {
+            g_glslBytes.fetch_sub(bytes, std::memory_order_relaxed);
+            delete t;
+        });
+    }
+
+    // banjo-nx (2026-11-01): the last texts unpacked, held a little longer (a shader's pipelines are often made one after
+    // another: one unpack for them, not one each).
+    static constexpr uint32_t kRecentGlsl = 32;
+    static std::mutex g_recentGlslMutex;
+    static std::shared_ptr<const std::string> g_recentGlsl[kRecentGlsl];
+    static uint32_t g_recentGlslNext = 0;
+
+    std::shared_ptr<const std::string> Deko3DGlslSource::text() {
+        std::shared_ptr<const std::string> t;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (kept)
+                return kept;
+            t = unpacked.lock();
+            if (!t && loader) {
+                std::string unpackedText = loader();  // under the source's lock: one unpack of a shader at a time
+                if (!unpackedText.empty()) {
+                    t = countedText(std::move(unpackedText));
+                    unpacked = t;
+                }
+            }
+        }
+        if (t) {
+            std::lock_guard<std::mutex> lock(g_recentGlslMutex);
+            g_recentGlsl[g_recentGlslNext++ % kRecentGlsl] = t;
+        }
+        return t;
+    }
+
+    void Deko3DShaderSetGlslLoader(RenderShader *shader, std::function<std::string()> loader) {
+        auto *s = static_cast<Deko3DShader *>(shader);
+        if (s == nullptr || !s->glsl || !loader)
+            return;
+        std::lock_guard<std::mutex> lock(s->glsl->mutex);
+        s->glsl->unpacked = s->glsl->kept;  // alive while something still holds it
+        s->glsl->kept.reset();
+        s->glsl->loader = std::move(loader);
+    }
+
+    void Deko3DShaderMemory(uint64_t &shaders, uint64_t &glslBytes) {
+        shaders = g_shaderObjects.load(std::memory_order_relaxed);
+        glslBytes = g_glslBytes.load(std::memory_order_relaxed);
+    }
+
     struct Deko3DShaderImpl : Deko3DShader {
+        Deko3DShaderImpl() { g_shaderObjects.fetch_add(1, std::memory_order_relaxed); }  // banjo-nx (2026-11-01)
+        ~Deko3DShaderImpl() { g_shaderObjects.fetch_sub(1, std::memory_order_relaxed); }
         std::vector<SpecDefault> specDefaults;
         // Variants already looked up (spec values -> variant), so a pipeline does not hash the text again.
         std::mutex mutex;
@@ -1944,20 +2091,24 @@ namespace plume {
         shader->device = this;
         shader->stage = DkStage(header.stage);
         const char *glsl = static_cast<const char *>(data) + sizeof(header);
-        shader->glsl = std::make_shared<const std::string>(glsl, header.glslSize);
+        shader->glsl = std::make_shared<Deko3DGlslSource>();  // banjo-nx (2026-11-01): kept until a loader is set
+        shader->glsl->kept = countedText(std::string(glsl, header.glslSize));
+        const std::string &text = *shader->glsl->kept;
         if (header.dkshSize)
             shader->defaultDksh.assign(reinterpret_cast<const uint8_t *>(glsl) + header.glslSize,
                                        reinterpret_cast<const uint8_t *>(glsl) + header.glslSize + header.dkshSize);
-        shader->usage = parseUsage(*shader->glsl);
+        shader->usage = parseUsage(text);
         // banjo-nx (2026-10-27): a vertex shader whose text never names gl_VertexID cannot read it, in any variant (a
         // variant's defines only remove code): its draws may give their base vertex to the draw (Renut's whole-buffer
         // draws), the vertex index it does not read being the only thing that differs.
-        shader->usage.readsVertexId = shader->stage != DkStage_Vertex || shader->glsl->find("gl_VertexID") != std::string::npos;
+        shader->usage.readsVertexId = shader->stage != DkStage_Vertex || text.find("gl_VertexID") != std::string::npos;
+        // banjo-nx (2026-11-23, banjo_renut_tile_twin_merge): twinsel's own read of it counts (dk_twin_lower).
+        shader->usage.readsFragCoord = shader->stage != DkStage_Fragment || text.find("gl_FragCoord") != std::string::npos;
         // vivapinata-nx (2026-11-03, tools/deko3d_glsl_opt.py vskill): a vertex shader with the kill's constant 914.
-        shader->usage.writesVertexKill = shader->stage == DkStage_Vertex && shader->glsl->find("SPIRV_CROSS_CONSTANT_ID_914") != std::string::npos;
+        shader->usage.writesVertexKill = shader->stage == DkStage_Vertex && text.find("SPIRV_CROSS_CONSTANT_ID_914") != std::string::npos;
         // blur-nx (2026-11-12): see Deko3DShaderUsage::writesClipDistance.
         shader->usage.writesClipDistance = (shader->stage != DkStage_Vertex && shader->stage != DkStage_Geometry) ||
-                                           shader->glsl->find("gl_ClipDistance") != std::string::npos;
+                                           text.find("gl_ClipDistance") != std::string::npos;
         // banjo-nx (2026-10-18): the varying locations it declares ("layout(location = N) in / out" lines).
         // katamari-nx (2026-11-01, rc10's black screen): an interpolation qualifier may come first ("layout(location = N)
         // centroid in", XenosRecomp's inputs the shader's header samples at the centroid); without it, those inputs were
@@ -1965,10 +2116,10 @@ namespace plume {
         {
             const char *key = "\nlayout(location = ";
             size_t p = 0;
-            while ((p = shader->glsl->find(key, p)) != std::string::npos) {
+            while ((p = text.find(key, p)) != std::string::npos) {
                 p += strlen(key);
                 char *end = nullptr;
-                const unsigned long loc = strtoul(shader->glsl->c_str() + p, &end, 10);
+                const unsigned long loc = strtoul(text.c_str() + p, &end, 10);
                 if (loc >= 32 || !end || strncmp(end, ") ", 2) != 0)
                     continue;
                 const char *q = end + 2;
@@ -1985,11 +2136,11 @@ namespace plume {
             }
         }
         {
-            const size_t z = shader->glsl->find("\n// banjo-vszero=0x");
+            const size_t z = text.find("\n// banjo-vszero=0x");
             if (z != std::string::npos)
-                shader->usage.zeroOutputMask = uint32_t(strtoul(shader->glsl->c_str() + z + 19, nullptr, 16));  // after "0x"
+                shader->usage.zeroOutputMask = uint32_t(strtoul(text.c_str() + z + 19, nullptr, 16));  // after "0x"
         }
-        shader->specDefaults = parseSpecDefaults(*shader->glsl);
+        shader->specDefaults = parseSpecDefaults(text);
         for (const SpecDefault &d : shader->specDefaults)
             shader->specIds.push_back(d.id);
         return shader;
@@ -2007,7 +2158,9 @@ namespace plume {
             std::lock_guard<std::mutex> lock(compileMutex);  // compile() reads it under the lock
             compileThreadHandle = threadGetCurHandle();
         }
-        if (g_deko3dOptions.compileCore >= 0)
+        if (g_deko3dOptions.placeCompileThread)  // sasrt-nx (2026-11-22): the compiles float (see the option)
+            g_deko3dOptions.placeCompileThread();
+        else if (g_deko3dOptions.compileCore >= 0)
             svcSetThreadCoreMask(CUR_THREAD_HANDLE, g_deko3dOptions.compileCore, 1u << g_deko3dOptions.compileCore);
         // banjo-nx (2026-10-23): the priority the process may give (the console's profile showed this thread at 0x3B in
         // every report: 0x3E is below an application's lowest, the game threads' 0x3B, and the kernel refused it while
@@ -2054,11 +2207,43 @@ namespace plume {
             CompileJob *job = nullptr;
             {
                 std::unique_lock<std::mutex> lock(compileMutex);
-                compileWake.wait(lock, [this] { return compileStop || !compileQueue.empty(); });
+                // banjo-nx (2026-11-20, the user: the compiler at most backgroundCompileShare % of its core, every
+                // compile counted): a compile waits out compileRestUntilNs unless a drawing thread waits for it; a
+                // cache read never waits (milliseconds). A new job wakes the wait, so a draw's compile or a read that
+                // arrives during a rest goes at once.
+                // 2026-11-20 (second build): the first such job anywhere in the queue, not only at its front: a compile
+                // the prebuild waits for is queued ahead of the background ones too, so a draw's compile could sit
+                // behind one during a rest (up to the 60 s cap). Such a job also goes ahead of a prebuild's compile
+                // when no rest is due (the prebuild is a background thread; the game waits for the draw).
+                std::vector<CompileJob *>::iterator pick;
+                for (;;) {
+                    compileWake.wait(lock, [this] { return compileStop || !compileQueue.empty(); });
+                    if (compileStop)
+                        break;
+                    // And while a drawing thread waits for a pipeline the prebuild builds (Deko3DHurryCompiles), the
+                    // prebuild's compiles too.
+                    const bool hurry = g_compileHurry.load(std::memory_order_relaxed) > 0;
+                    // 2026-11-20 (the city on the console): and an urgent compile (a fetch-specialised pipeline the
+                    // draws use the generic one for meanwhile): with the rest, Showdown Town's terrain pipelines came
+                    // 33-68 s late, the GPU at 51 ms a frame instead of 34 until then, and the prebuild's other
+                    // (cached) pipelines queued behind them.
+                    pick = std::find_if(compileQueue.begin(), compileQueue.end(), [hurry](const CompileJob *j) {
+                        return (j->async && j->cached) || (!j->async && (j->drawWaits || j->urgent || hurry));
+                    });
+                    if (pick != compileQueue.end())
+                        break;
+                    const uint64_t now = armTicksToNs(armGetSystemTick());
+                    if (compileRestUntilNs <= now) {
+                        pick = compileQueue.begin();
+                        break;
+                    }
+                    compileWake.wait_for(lock, std::chrono::nanoseconds(compileRestUntilNs - now));
+                    g_deko3dStats.backgroundRestNs += armTicksToNs(armGetSystemTick()) - now;
+                }
                 if (compileStop)
                     break;
-                job = compileQueue.front();
-                compileQueue.erase(compileQueue.begin());
+                job = *pick;
+                compileQueue.erase(pick);
             }
             // banjo-nx (2026-10-23, asyncCacheReads): a variant the cache file holds, read here (the drawing thread
             // went on with the generic variant). No rest after it: it is a read, not a compile.
@@ -2075,7 +2260,10 @@ namespace plume {
             }
             // banjo-nx (2026-10-21): a background job's text, made now from the shared one (one at a time).
             if (job->async) {
-                const std::string &glsl = *job->request.glsl;
+                // banjo-nx (2026-11-01): unpacked now (Deko3DGlslSource); none: an empty text, which fails to compile.
+                static const std::string noText;
+                const std::shared_ptr<const std::string> text = job->request.glsl ? job->request.glsl->text() : nullptr;
+                const std::string &glsl = text ? *text : noText;
                 const size_t nl = job->request.defines.empty() ? std::string::npos : glsl.find('\n');
                 if (nl == std::string::npos) {
                     job->ownSource = glsl;
@@ -2146,6 +2334,19 @@ namespace plume {
                 g_deko3dStats.fastCompiles++;
             g_deko3dStats.shaderCompileNs += armTicksToNs(armGetSystemTick()) - t0;
             g_deko3dStats.shaderCompiles++;
+            // banjo-nx (2026-11-20, the user: at most backgroundCompileShare % of the core for every compile): this
+            // compile's time, whoever waited for it, adds a rest in proportion (at most 60 s of rest outstanding); the
+            // next compile no drawing thread waits for starts after it (see the loop's top).
+            {
+                const int share = g_deko3dOptions.backgroundCompileShare;
+                if (share > 0 && share < 100) {
+                    const uint64_t now = armTicksToNs(armGetSystemTick());
+                    const uint64_t rest = (now - t0) * uint64_t(100 - share) / uint64_t(share);
+                    std::lock_guard<std::mutex> lock(compileMutex);
+                    compileRestUntilNs = std::min<uint64_t>(std::max<uint64_t>(compileRestUntilNs, now) + rest,
+                                                            now + uint64_t(60000000000ull));
+                }
+            }
             if (job->async) {
                 job->ownSource.clear();
                 job->ownSource.shrink_to_fit();
@@ -2154,21 +2355,9 @@ namespace plume {
                 job->ownLog = std::move(r.log);
                 finishAsync(job);
                 delete job;
-                // banjo-nx (2026-10-23): at most backgroundCompileShare % of the core for background compiles (the
-                // thread cannot go below the game's threads, see compileWorker): a rest in proportion to the compile,
-                // at most 30 s (2026-10-28: was 8 s, which held the share at 20 % or more for 2 s compiles), ended by a
-                // compile a thread waits for (those go ahead of the background ones).
-                const int share = g_deko3dOptions.backgroundCompileShare;
-                if (share > 0 && share < 100) {
-                    const uint64_t t1 = armTicksToNs(armGetSystemTick());
-                    const uint64_t rest = std::min<uint64_t>((t1 - t0) * uint64_t(100 - share) / uint64_t(share),
-                                                             30000000000ull);
-                    std::unique_lock<std::mutex> lock(compileMutex);
-                    compileWake.wait_for(lock, std::chrono::nanoseconds(rest), [this] {
-                        return compileStop || (!compileQueue.empty() && !compileQueue.front()->async);
-                    });
-                    g_deko3dStats.backgroundRestNs += armTicksToNs(armGetSystemTick()) - t1;
-                }
+                // banjo-nx (2026-10-23; 2026-11-20): the rest is taken at the loop's top (compileRestUntilNs), for
+                // every compile; before, only background compiles rested, and a compile the prebuild waited for ended
+                // the rest: 86 compiles in 10 minutes took 26 % of core 3 on the console.
                 continue;
             }
             {
@@ -2188,6 +2377,9 @@ namespace plume {
 
     // banjo-nx (2026-10-21): set on threads that do not draw (Deko3DSetBackgroundThread): the pipeline prebuild.
     static thread_local bool t_backgroundThread = false;
+    // banjo-nx (2026-10-31, Deko3DSetDrawVariants): the background thread builds a pipeline a draw is waiting for (it
+    // draws with the generic variants meanwhile): its variants are queued as a draw's.
+    static thread_local bool t_drawVariants = false;
     // banjo-nx (2026-11-01, Deko3DSetUrgentVariants): the pipeline this thread builds draws much slower with the generic
     // variant (banjo_gpu_fetch_spec): its variants compiled now, on this thread (a compile it waits for: ahead of the
     // background ones), not queued in the background.
@@ -2235,6 +2427,7 @@ namespace plume {
         job.log = &log;
         // banjo-nx (2026-10-23): a blocking compile: a drawing thread (the game stops) or a background one (prebuild).
         job.drawWaits = !t_backgroundThread;
+        job.urgent = t_urgentVariants;  // banjo-nx (2026-11-20): no compile rest (see the uam loop)
         // banjo-nx (2026-10-18): the waiting thread's priority, lent to the uam thread while it waits (the render
         // thread must not wait behind the game's threads for a low-priority compile).
         s32 waiterPriority = 0;
@@ -2379,6 +2572,14 @@ namespace plume {
         return shader != nullptr && static_cast<const Deko3DShader *>(shader)->usage.writesVertexKill;
     }
 
+    bool Deko3DShaderReadsFragCoord(const RenderShader *shader) {
+        return shader == nullptr || static_cast<const Deko3DShader *>(shader)->usage.readsFragCoord;
+    }
+
+    uint32_t Deko3DShaderTwinRegPlusOne(const RenderShader *shader) {
+        return shader != nullptr ? static_cast<const Deko3DShader *>(shader)->usage.twinRegPlusOne : 0;
+    }
+
     bool Deko3DShaderReadsVertexId(const RenderShader *shader) {
         return shader == nullptr || static_cast<const Deko3DShader *>(shader)->usage.readsVertexId;
     }
@@ -2388,7 +2589,13 @@ namespace plume {
     bool g_deko3dProvisionalCount = true;
     void Deko3DSetProvisionalCount(bool on) { g_deko3dProvisionalCount = on; }
 
+    static std::atomic<uint64_t> g_graphicsPipelines{0};  // banjo-nx (2026-11-01)
+    uint64_t Deko3DPipelineCount() { return g_graphicsPipelines.load(std::memory_order_relaxed); }
+    Deko3DGraphicsPipeline::Deko3DGraphicsPipeline() { g_graphicsPipelines.fetch_add(1, std::memory_order_relaxed); }
+
     Deko3DGraphicsPipeline::~Deko3DGraphicsPipeline() {
+        Deko3DBeforeDestroy();  // banjo-nx (2026-11-21, the core-3 command stage)
+        g_graphicsPipelines.fetch_sub(1, std::memory_order_relaxed);
         if (provisional.load(std::memory_order_relaxed))
             g_deko3dProvisionalPipelines.fetch_sub(1, std::memory_order_relaxed);
     }
@@ -2526,7 +2733,17 @@ namespace plume {
     }
 
     void Deko3DSetBackgroundThread(bool background) { t_backgroundThread = background; }
+    void Deko3DSetDrawVariants(bool draw) { t_drawVariants = draw; }
     void Deko3DSetUrgentVariants(bool urgent) { t_urgentVariants = urgent; }
+    void Deko3DHurryCompiles(bool waiting) {
+        g_compileHurry.fetch_add(waiting ? 1 : -1, std::memory_order_relaxed);
+        if (waiting && g_imageDevice) {
+            // Under the lock: the uam thread looks at g_compileHurry and starts its wait with the lock held, so this
+            // wake is not lost between the two.
+            { std::lock_guard<std::mutex> lock(g_imageDevice->compileMutex); }
+            g_imageDevice->compileWake.notify_all();
+        }
+    }
 
     // At most this many background threads' requests wait at a time (each a few hundred bytes, but the uam thread does
     // about one a second on the console: a pipeline-list prebuild over a cache that lacks them would queue thousands).
@@ -2571,6 +2788,35 @@ namespace plume {
         }
         compileWake.notify_one();
         return true;
+    }
+
+    // banjo-nx (2026-11-20, logMisses): a variant the draw got the generic one for, once per key, as the compile log's
+    // "run-time variant" line: its kind, the stage, the variant text's size, the base text's size and FNV-1a 64 (the GLSL
+    // file tools/deko3d_variant_cache.py --runtime-log matches it to) and its constants ("ID VALUEu;").
+    static void logMissedVariant(uint64_t key, uint32_t stage, const std::string &glsl, const std::string &defines,
+                                 size_t sourceSize) {
+        static std::mutex mutex;
+        static std::unordered_set<uint64_t> seen;
+        static constexpr size_t kCap = 60000;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (seen.size() >= kCap || !seen.insert(key).second)
+                return;
+        }
+        static const char *kDefine = "#define SPIRV_CROSS_CONSTANT_ID_";
+        std::string list;
+        size_t at = 0;
+        while ((at = defines.find(kDefine, at)) != std::string::npos) {
+            at += strlen(kDefine);
+            const size_t end = defines.find('\n', at);
+            list.append(defines, at, (end == std::string::npos ? defines.size() : end) - at);
+            list += ';';
+            if (end == std::string::npos)
+                break;
+            at = end + 1;
+        }
+        logf("uam: missed (generic meanwhile) run-time variant (stage %u, %zu bytes, base %zu bytes %016" PRIx64 "): %s",
+             stage, sourceSize, glsl.size(), fnv1a64(glsl.data(), glsl.size()), list.c_str());
     }
 
     const DkShader *Deko3DDevice::loadVariant(const Deko3DShader *base, const RenderSpecConstant *specConstants, uint32_t specConstantsCount,
@@ -2626,7 +2872,15 @@ namespace plume {
             return generic();
         // The variant's text: the GLSL with the constants defined after its first line (#version).
         std::string source;
-        const std::string &glsl = *shader->glsl;
+        // banjo-nx (2026-11-01): unpacked if need be (Deko3DGlslSource), held until the key and any compile are made.
+        const std::shared_ptr<const std::string> glslText = shader->glsl->text();
+        if (!glslText) {
+            static std::atomic<uint32_t> logged{0};
+            if (logged.fetch_add(1, std::memory_order_relaxed) < 8)
+                logf("loadVariant: the GLSL of %s could not be unpacked: no variant", shader->name.c_str());
+            return nullptr;
+        }
+        const std::string &glsl = *glslText;
         const size_t nl = glsl.find('\n');
         if (defines.empty() || nl == std::string::npos) {
             source = glsl;
@@ -2669,7 +2923,7 @@ namespace plume {
                     pending->defines = defines;
                     pending->stage = shader->stage;
                     pending->name = shader->name;
-                    queueAsync(*pending, t_backgroundThread, true);
+                    queueAsync(*pending, t_backgroundThread && !t_drawVariants, true);
                     g_deko3dStats.variantFallbacks++;
                     return fallback;
                 }
@@ -2687,7 +2941,9 @@ namespace plume {
                 pending->defines = defines;
                 pending->stage = shader->stage;
                 pending->name = shader->name;
-                queueAsync(*pending, t_backgroundThread);  // no room: the draw that needs it queues it (refresh)
+                queueAsync(*pending, t_backgroundThread && !t_drawVariants);  // no room: the draw that needs it queues it (refresh)
+                if (g_deko3dOptions.logMisses)  // banjo-nx (2026-11-20)
+                    logMissedVariant(key, uint32_t(shader->stage), glsl, defines, source.size());
                 return generic();
             }
             if (!have && noCompile)
