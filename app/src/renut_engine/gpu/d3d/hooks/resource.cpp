@@ -1034,10 +1034,23 @@ bool ForeignHeader(u32 va) {
   return va && !OwnsHeader(va) && !records::Lookup(va, &kind);
 }
 
+// burnout-nx (2026-11-25, the console profile of a split-screen session: ShadowHeader 8.3 % of the game's main
+// thread, with the lock's calls and the map's another 5 %): the common path of a bind without a lock. A header's
+// shadow never changes and is never freed, so the pair (header, shadow) is kept in a direct-mapped table of
+// atomic words read first; a miss takes the locked path below and fills the entry.
+constexpr u32 kShadowCacheSize = 8192;
+std::atomic<uint64_t> g_shadow_cache[kShadowCacheSize];
+inline u32 ShadowCacheIndex(u32 foreign) { return ((foreign >> 2) * 0x9E3779B1u) >> 19; }
+
 u32 ShadowFor(u32 foreign, u32 size) {
+  const uint64_t cached = g_shadow_cache[ShadowCacheIndex(foreign)].load(std::memory_order_relaxed);
+  if (foreign && u32(cached >> 32) == foreign)
+    return u32(cached);
   std::lock_guard lock(g_shadow_mutex);
-  if (const auto it = g_shadow_of.find(foreign); it != g_shadow_of.end())
+  if (const auto it = g_shadow_of.find(foreign); it != g_shadow_of.end()) {
+    g_shadow_cache[ShadowCacheIndex(foreign)].store(uint64_t(foreign) << 32 | it->second, std::memory_order_relaxed);
     return it->second;
+  }
   // Every shadow has the size of the largest kind (a texture's 0x34, rounded up): the game frees its own headers
   // without telling Direct3D and builds another kind at the same address, so a shadow made for a vertex buffer
   // (0x20) was later filled as a texture and wrote past its block: the record heap's lists broke and the next
@@ -1064,12 +1077,19 @@ u32 ShadowFor(u32 foreign, u32 size) {
 // A shadow is never destroyed; the game's header and its data are the game's to free.
 std::unordered_map<u32, u32> g_shadow_common;  // a shadow -> the Common it was last initialised with
 constexpr u32 kShadowReferences = 0x40000000u;
+// burnout-nx (2026-11-25): the Common a shadow was last initialised with is also kept in the shadow's last word
+// (word 15 of its 0x40 bytes: the largest record, a texture's, ends at 0x34), so a bind whose kind has not
+// changed is answered by one load. Anything else, a word overwritten included, takes the locked path as before.
+constexpr u32 kShadowMarkWord = 15;
+constexpr u32 kShadowMark = 0x5AD0C0DEu;
 be_u32 *ShadowHeader(u32 foreign, u32 common, bool texture, u32 *shadow_out) {
   const u32 shadow = ShadowFor(foreign, 0x40);
   auto *h = GuestPtr<be_u32>(shadow);
   *shadow_out = h ? shadow : 0;
   if (!h)
     return nullptr;
+  if (u32(h[kShadowMarkWord]) == (common ^ kShadowMark))
+    return h;
   std::lock_guard lock(g_shadow_mutex);
   const auto it = g_shadow_common.find(shadow);
   if (it == g_shadow_common.end() || it->second != common) {
@@ -1082,6 +1102,7 @@ be_u32 *ShadowHeader(u32 foreign, u32 common, bool texture, u32 *shadow_out) {
       h[6] = 0xFFFF0000u;  // MipFlush
     g_shadow_common[shadow] = common;
   }
+  h[kShadowMarkWord] = common ^ kShadowMark;
   return h;
 }
 
