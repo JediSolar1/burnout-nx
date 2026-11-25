@@ -1,0 +1,272 @@
+# Burnout Revenge port
+
+Target: title 454107DC, Windows Vulkan reference followed by native deko3d on Nintendo Switch. This is work in progress; no boot or gameplay has been verified yet.
+
+## Decisions and constraints
+
+- Started from a filesystem copy of the ultimate base, with a new Git repository and no inherited history. The base, installer template and method documentation remain read-only.
+- Keep the internal CMake/codegen project name `renut`; the public app and SD folder will be `burnout-nx`.
+- Game files, image dumps, generated code, shader packages, build products and profiles are local inputs/outputs, excluded from Git.
+- No console contact or runs without the owner's explicit word. Switch PGO is also deferred until explicitly requested. No subagents, downloads, pushes or system changes.
+- Deadline extended by the active goal: 2026-11-23 23:59 CST (2026-11-24 05:59 UTC).
+- Katamari's hooks, function lists, register-diet exception lists and game-specific settings require removal before Burnout generation. No hand natives without qualifying console samples.
+- Preserve base defaults except where Burnout evidence justifies a change. Picture-changing alternatives are separate configurations. Console-slower paths remain off.
+- The supplied method directory is nested one extra level on disk: `renut-nx-master/renut-nx-master/docs`.
+- Existing `burnout` emulator data directory must be inspected and preserved before setup. The working parent profile must remain unchanged.
+- No global Git identity is configured. An unrelated project's identity is insufficient evidence for the owner's GitHub noreply address; defer commits until a trustworthy local identity is found, while continuing implementation.
+
+## Executable inspection
+
+The supplied directory is an extracted disc tree, not an STFS package. `tools/xex_info.py` reports:
+
+| Field | Value |
+|---|---|
+| Title ID | 454107DC |
+| Media ID | 223759FA |
+| Executable version | 0.0.0.4 |
+| Original PE | Burnout4_External.pe |
+| Load address | 0x82000000 |
+| Entry point | 0x825B0500 |
+| Image size | 0x00DA0000 |
+| Static XDK libraries | 2.0.2417.0 |
+| Kernel imports | xam.xex and xboxkrnl.exe 2.0.2417.0 |
+| Updates / DLC supplied | None |
+
+This XDK predates Katamari's 5632. Its hook addresses and device offsets cannot be carried across. No performance claims have been made.
+
+## Validation
+
+Pending: generation, calling-convention entry/exit census, static gap and switch audits, PC boot, gameplay, renderer census, shader inventory, Switch builds, Ryujinx guards and captures, console validation.
+
+## Credits
+
+Renut's renderer (reNut/masterspike52, reused with permission), ReXGlue and Xenia, the ultimate base and every source port listed in its README, THIRD_PARTY_NOTICES.md and ultimate-fixes.md, renut-nx, sa2-nx, NetherSX2_nx, battd_nx, bejeweled3-nx and the Zuma ports. Existing licences remain in place; port source uses GPL-3.0 where applicable.
+## Calling-convention audit, first raw generation
+
+Entry census: 14,730 functions, 4,460 pointer-reached; no pointer-reached
+entry reads of v0 or v32-v63. Exit census: 6,234 indirect-call sites,
+33 flagged; vector hits present. Full per-site inspection is pending.
+Use SASRT_REG_LIVENESS_EXIT_ABI=0 and SASRT_REG_LIVENESS_HOOKS_ABI=0
+for post-codegen/copies; tools/post_codegen.py defaults both conservatively
+and pc_env.bat sets both explicitly. No machine copies enabled yet.
+Raw reports are retained under ignored out/cc-*-raw.log.
+
+The audit above is superseded by the corrected post-discovery audit:
+14,803 functions; entry requirement still none (4,462 pointer-reached).
+All 33 original exit sites and their reachable reads were inspected. The
+analysis lacked fres/frsqrte def-use, non-128 vlogefp's pure destination,
+and hinted dcbt's zero-RA rule. Corrected masks were checked directly.
+The rerun leaves four sites of 6,250, all reaching twi 31,r0,22 at
+8238C1EC or 825B6474. Both generated bodies call ppc_trap(ctx,base,22)
+unconditionally and never read r0. Therefore EXIT_ABI=1 and HOOKS_ABI=1
+are now permitted for machine-copy analysis. BANJO_DEAD_DEFS_NO_ABI=1
+remains conservative for the separate dead-definition pass. Runtime guard
+and poison validation are still required before copies are enabled.
+
+## Initial shader census
+
+The decrypted executable contains 131 valid version-0x0E containers
+(67 vertex, 64 pixel occurrences), deduplicated to 119 original containers.
+No version-0x11 magic was found. The dump tool now mirrors the translator's
+existing IsContainer0E bounds check and retains the original bytes/hash;
+conversion belongs to XenosRecomp after hashing. External asset and runtime
+inventories remain pending. These counts establish neither complete coverage
+nor successful shader compilation.
+
+The subsequent bounded-memory scan covered 802 non-XEX files, 3,838,051,711
+bytes. Ten occurrences (nine unique) were found in graphics/lion*.obj,
+bringing the combined original-container set to 128. The report is ignored
+out/burnout-shader-assets.csv. This detects plain containers at arbitrary
+alignment; compressed containers or run-time compilation still require
+loader analysis and runtime capture. No shader translation is validated yet.
+
+Python xxhash is absent on this host. tools/build_python_xxhash.bat builds
+the vendored xxHash into ignored out/python; xxhash_compat supplies the two
+XXH3 APIs needed by dump/number tools. Empty-string and abc known vectors passed.
+
+## Static discovery and jump tables
+
+Pointer fixpoint added 39 complete functions; gap sweep added 35, each with
+listing and reference evidence in app/overrides.toml and ignored out/ reports.
+Both reached a fixpoint. switch_check reports 0 truncated, wrong-target,
+missed or odd-shape tables. Its three unknown bounds were inspected in PPC:
+
+- 8236B374: cmplwi r10,4 / bgt at B358/B35C bounds the five-entry table.
+- 8250BA38: r19 is r6-11, bounded unsigned <=20 at 8250B694/B698 before
+  the first dispatch at B6B0; the second dispatch uses the unchanged r19.
+  Twenty-one entries are generated for each dispatch.
+- 825A3C28: cmplwi r11,7 / bgt at 3BF4/3BFC bounds the eight-entry
+  halfword table. r11 is copied through a full-width mask before indexing.
+
+No switch override was needed. Runtime coverage remains unverified.
+
+
+## First PC boot (2026-11-22, the SDK's emulated GPU as the diagnostic)
+
+Run as `tools/run_pc_shots.ps1` (or `run_pc.ps1 -Visible`) with `--banjo_renderer=emulated --gpu_plugin=xenos`; both
+keys are needed. BANJO_RENUT_RENDERER=ON, BURNOUT_RENUT_HOOKS=OFF: Renut's sources are compiled, no guest function is
+overridden. Verified so far: intro videos, the attract video inside the game's frame composite, audio, the Save/Load
+prompt with a 3D background, scripted pad input (`--input_script`). Not verified: gameplay, Renut, anything on Switch.
+
+Fixes this needed, each recorded in burnout-progress.md: stale `banjo_hand_*` rows; the renderer sources the app
+needs to link; a SPIR-V capable DXC library (RenderDoc's, `tools/setup_local_dxc.ps1`, `tools/dxc_spirv_api.py`);
+POSITION1 as an interpolator in XenosRecomp; `XHostThread::Execute` seeding the FP control word (the audio callback
+crash, x86 only).
+
+## Direct3D census, static part (2026-11-22, `tools/burnout_d3d_census.py`, reports under ignored `out/d3d_census`)
+
+No reference tree (N&B's or Katamari's generated code and image) is on this PC, so the signature and state-table
+matchers of the base cannot run. What the image itself shows:
+
+- **State tables** ({getter, setter, default}, 12 bytes each): render states at **0x82699330, 97 records**; sampler
+  states at **0x826997C0, 20 records**. Renut's tables are N&B's 101 / 20. By defaults and order: records 0-9 are the
+  generic stubs in both; 10-56 pair one to one (ZEnable .. ColorWriteEnable3); Burnout has ONE EXTRA record among
+  57-60 (defaults 0, 1, 1.0, 1.0 against N&B's TessellationMode 0, Min / MaxTessellationLevel 1.0, 1.0: which one is
+  extra needs its setter read); from there Burnout's index is N&B's + 1 through PresentImmediateThreshold (N&B 95,
+  Burnout 96); N&B's HiZEnable, HiZWriteEnable, LastPixel, LineWidth and Buffer2Frames (96-100) do not exist in XDK
+  2.0.2417. The setters have no direct callers outside the library: the game reaches them through the device's call
+  tables.
+- **Entry points**: 141 functions between 0x82370258 and 0x8239FDF0 are called from outside that range; the Direct3D
+  device functions sit in 0x82379F58-0x82389278. Identified by reading: SetTexture `sub_82380388` (153 callers; r4
+  sampler, r5 texture), SetIndices `sub_8237D890`, SetStreamSource `sub_8237D790` (r4 stream, r5 buffer, r6 offset,
+  r7 stride), CreateVertexDeclaration `sub_8237A9B0`, CreatePixelShader `sub_8237AB60`, CreateVertexShader
+  `sub_8237AC50` (a 592-byte object), Swap `sub_82388B58` (the only VdSwap caller).
+- **Device layout**, Katamari's offset (what the base's Renut is written at) against Burnout's, from those functions:
+
+  | Field | Katamari | Burnout | Delta |
+  |---|---|---|---|
+  | m_Constants.TextureFetch | 0x480 | 0x480 | 0 |
+  | fence tag | 0x2A9C | 0x289C | -0x200 |
+  | DepthControl (control packet) | 0x2934 | 0x2D74 | +0x440 |
+  | ModeControl | 0x2948 | 0x2D88 | +0x440 |
+  | ZEnable shadow | 0x2E5C | 0x2EC4 | +104 |
+  | sampler max / min mip bytes | 0x2EA6 / 0x2EC0 | 0x2F0E / 0x2F28 | +104 |
+  | IndexBuffer | 0x308C | 0x30F4 | +104 |
+  | DepthStencil | 0x30A0 | 0x3108 | +104 |
+  | StreamSources | 0x30A4, 4 bytes each | 0x310C, EIGHT bytes each {offset, buffer} | +104, other shape |
+  | StreamStrides | 0x30E8 | 0x3190 | +168 |
+  | Textures | 0x30F8 | 0x31A0 | +168 |
+  | dirty tags (D3DTAGCOLLECTION) | words at +16 / +24 / +32 | fetch constants at +32, states at +40 and +48, other bit numbers | other shape |
+
+  So this XDK is not a shifted N&B: the packets and the fences are in another order, the stream table has another
+  record, and the dirty-tag collection has other words and bits. Renut's setters, its tag (mark) code and its
+  device-image compare all carry N&B's shape. Mapping it is field by field and, for the tags and streams, code, not
+  constants. Nothing of Katamari's layout is carried over. BURNOUT_RENUT_HOOKS stays OFF until this is complete.
+
+### Render-state pairing and the layout it gives (2026-11-22, `out/d3d_census/state_setters.txt`)
+
+Each setter's device loads and stores, read from the image and set beside Renut's native setter for the same state
+(`d3d/d3d_native_state.cpp`, at Katamari's offsets):
+
+- **Index map**: N&B states 10-56 are Burnout's 10-56; **Burnout's 57 is the extra state** (its setter
+  `sub_8237C380` only stores the value into four words at +12124..+12136; default 0; no Renut counterpart, leave the
+  game's own function); N&B 57-95 are Burnout's 58-96 (58 TessellationMode: a two-bit field of +11704; 59 / 60 the
+  two tessellation levels at +11712 / +11708; 61-76 Wrap0-15 in +11628 / +11632; 77 ViewportEnable; 78-81
+  HighPrecisionBlendEnable0-3; 82 HalfPixelOffset; 83 PrimitiveResetEnable; 84 PrimitiveResetIndex; 85 / 86
+  AlphaToMask; 87-90 guard and discard bands; 91-94 HiStencil; 95 PresentInterval at +13788; 96
+  PresentImmediateThreshold).
+- **Register packets: Katamari + 0x440, uniformly.** ColorMask 0x28DC -> 0x2D1C, BlendFactor 0x28E0.. -> 0x2D20..,
+  DepthControl 0x2934 -> 0x2D74, BlendControl0 0x2938 -> 0x2D78, ColorControl 0x293C -> 0x2D7C, HiControl 0x2940 ->
+  0x2D80, ClipControl 0x2944 -> 0x2D84, ModeControl 0x2948 -> 0x2D88, BlendControl1-3 0x2958.. -> 0x2D98.. Twenty-odd
+  setters agree, none disagrees. What fills the 0x400 bytes in front of them is not read yet (the state call tables
+  are a candidate: 2 x 97 + 2 x 20 pointers are 936 bytes; N&B keeps its tables at 0x40-0x408).
+- **Private render-state shadows: Katamari + 104.** ScissorTestEnable 0x2E48 -> 0x2EB0, ColorWriteEnable[4] 0x2E4C
+  -> 0x2EB4, ZEnable 0x2E5C -> 0x2EC4, StencilEnable 0x2E60 -> 0x2EC8, PointSpriteEnable 0x2E64 -> 0x2ECC, PointSize /
+  Min / Max 0x2E6C.. -> 0x2ED4.., the sampler byte arrays, IndexBuffer, RenderTargets[4] 0x3090 -> 0x30F8, DepthStencil.
+  After the extra state's four words: ViewportEnable shadow +12140, HighPrecisionBlend[4] 0x2EF4 -> 0x2F70 (+124).
+- **Exceptions, each its own place**: the blend state and flags 0x2E40 / 0x2E44 -> 0x2CB8 / 0x2CBC (in front of the
+  packets); PresentInterval 0x3504 -> 0x35DC; the fences 0x2A9C -> 0x289C.
+
+Sampler setters 4, 5, 8-13 touch +12020, +12046, +12072, +12098 (the per-sampler byte arrays, 26 bytes each); the
+rest write only the fetch constants at 0x480 + 24 * sampler, as N&B's do.
+
+### What Renut needs from this game, restated after reading its hook list (2026-11-22)
+
+Renut does not patch the game's Direct3D: it REPLACES it (CreateDevice, InitializeApiState, the ring, every setter,
+draw, resource and shader function are its own, 361 hooks), and keeps its own device image in guest memory. So the
+XDK's private layout matters only where code that is NOT replaced reads the device or a resource:
+
+1. **The entry points and their arguments**: every Direct3D function the game calls must be hooked or proven
+   harmless. 141 functions of 0x82370258-0x8239FDF0 have callers outside; 31 are named so far
+   (`tools/renut_hook_map_burnout.txt`). SetVertexShaderConstantF / SetPixelShaderConstantF are real functions in this
+   XDK (`sub_8237A088`, 38 callers; `sub_8237A1D0`), not header inlines: hookable.
+2. **The state call tables, which the game's inline SetRenderState / SetSamplerState / GetRenderState read**:
+   D3D_InitializeApiState is `sub_8238CF38`. It fills SetRenderStateCall at device **+0x60** [97], SetSamplerStateCall
+   at +0x1E4 [20], GetRenderStateCall at +0x234 [97], GetSamplerStateCall at +0x3B8 [20], ending at 0x408. N&B's are
+   +0x40 [101], +0x1D4, +0x224, +0x3B8, ending at the same 0x408 (four states fewer, eight tag words more). **From
+   0x408 on the public part is where N&B's is** (TextureFetch 0x480, vertex constants 0x780). Renut's device image
+   must carry the tables at Burnout's offsets and in Burnout's index order.
+3. **Resource headers the game or the statically linked XGraphics build themselves**: SetTexture reads the texture's
+   six format words from **+16** of the D3DBaseTexture (N&B: +28, after Identifier, BaseFlush and MipFlush, which
+   this XDK does not have). Reference count at +4, fence at +8 as N&B. A vertex shader object is 592 bytes of header
+   before its function (`sub_8237AC50`), a pixel shader 52. Each resource type's layout needs the same check before
+   its hooks are bound.
+4. Everything else (packets, private shadows, the dirty tags, the ring fields) is Renut's own once every function
+   that touches it is replaced. The tables above record where Burnout keeps them only as evidence for pairing the
+   functions.
+
+Order of work that follows: finish naming the 141 entry points; write `tools/renut_hook_map_burnout.txt` in full;
+check each hooked function's argument registers against Renut's handler; move Renut's call-table offsets and state
+index map to this game's; adapt the resource-header readers; then bind hooks group by group on the PC (Vulkan),
+comparing with the emulated GPU's capture of the same moment.
+
+## CPU side on the PC (2026-11-22, emulated GPU; none of this is a console measurement)
+
+- **Self-checks of the generated code** in a 420 s run through the menus and a Traffic Attack event: 2.27 billion
+  flush-mode checks proven redundant, 254 million loads folded to read-only constants, 20 million critical-section
+  owners, 28 million stack forwards: 0 differences. On the emulated path the report needs the thread added to
+  `banjo_codegen_checks.cpp` (the renderers' 10 s reports do not run there).
+- **CG-13 census** (`tools/cg13_census.ps1 -Extra "--banjo_renderer=emulated --gpu_plugin=xenos"`): 23 of 41 windows
+  met denormals, up to 520 FPU-mode regions and 109 cold paths a second. Sites (function, share of the listed
+  switches): sub_82357D08 29 %, sub_82576C10 25 % (audio), sub_8234E778 4 %, sub_82564F60 and sub_82573C50 4 % each
+  (audio), sub_82234200 2 %, sub_8232DE98 1.7 %, sub_824C77F8, sub_82160750, sub_82232D80, sub_82574DE0 (audio),
+  sub_8216FF58, sub_8256D640 (audio). **Open**: read what the game-code sites compute before the Switch's
+  BLUR_FPCR_ONE_MODE default is accepted for this game (owner's decision if one matters). The audio sites are the
+  usual decaying filter state.
+- **PC profile**: 56 % of the main thread is the game's own Direct3D wait loops under the emulated GPU
+  (sub_8238CD28, sub_82382798); the rest is flat (audio mixer 3.6 %, sub_82167020 0.7 %, memcpy 0.6 %).
+- **Machine copies**: `app/src/cpu/hot/localized_bulk.txt`, 242 functions with 50 or more PC samples outside the
+  Direct3D library; 241 copies (one refused: MMIO). Guard run `verify2` (every call compared, 420 s, menus only:
+  verify mode slows loading and the script did not reach the race): 28 of 241 reached, 30.2 million calls compared,
+  **0 differences**, 448 "differed once and not when repeated" (another thread wrote between the two runs of a call),
+  15.7 million not comparable (stopped at a call outside the closure, same stores before the stop). The race-length
+  guard run and the poison run decide whether the Switch build may carry them.
+
+## Where the port stands and what is next (2026-11-22, end of the session)
+
+Verified:
+- PC (Windows, clang 23, Vulkan): the game boots, plays its videos, loads and saves a player file, runs the menus
+  and Traffic Attack events to the Results screen on the SDK's emulated GPU. Generated-code self-checks 0 differences.
+- Switch (devkitA64 GCC 16.1, deko3d only, no NVK): the NRO builds; in Ryujinx (firmware 20.5.0) the module loads, the
+  ARM instruction self-check passes, audio starts, the first data file opens, 120 s without a guest crash. No picture.
+- Machine copies: 241 made from the PC profile, 216 reached in a race under the sampled guard with 0 differences,
+  and again with poisoned dead registers; one (sub_82577B48) is `off`.
+- 128 of 128 dumped shaders translate (DXIL, SPIR-V) and compile to DKSH with stock uam.
+
+Not done, in the order to take it:
+1. **Renut on this XDK** (the whole of "the requested renderer"): finish the entry-point map (67 lines so far in
+   `tools/renut_hook_map_burnout.txt`; about 30 device functions with outside callers are still unnamed), check each
+   handler's arguments, move the state call tables and index map, adapt the resource-header readers (format words at
+   +16, type in Common bits 16-18), handle the 8-byte stream records, then bind hooks group by group on the PC and
+   compare with the emulated GPU's capture. The game tiles (BeginTiling / EndTiling / SetPredication), so Renut's
+   tiling path is on the critical route. Only then: SMAA's composite hash, the MSAA decision, the section 2 census.
+2. Read the CG-13 denormal sites before accepting the Switch's one flush mode for this game.
+3. The 25 copies the route did not reach; the closure question of sub_82577B48; an ARM profile (Ryujinx sampling)
+   once there is a picture to play by, then `switch_hot_bulk.py --merge`.
+4. Console validation and PGO only on the owner's word. Git commits wait for the owner's GitHub noreply address.
+
+Owner decisions pending: the noreply address for commits; native MSAA count (msaa_level stays 1); whether a CG-13
+site matters; console time.
+
+## Renut on this XDK: what differs from N&B's Direct3D (2026-11-24)
+
+Renut replaces the whole Direct3D runtime with N&B's layout and behaviour. XDK 2.0.2417's differs in four ways that the game's own code depends on; each was found on the PC with RenderDoc or a crash stack (docs/burnout-progress.md, 2026-11-24) and each is a decision recorded here.
+
+1. **Headers the game builds itself.** The game makes texture, vertex buffer and index buffer headers with its statically linked XGraphics and its loader, in this XDK's layout (Common: type in bits 16-18, the application's count in the low byte, the bind count in 0x80000 steps; a texture's format words at +16; a vertex buffer's fetch words at +12; an index buffer's address and size at +12 / +16). Decision: Renut's readers stay N&B's; every such header gets a shadow header of N&B's layout in Renut's memory, refreshed where it is used (`hooks/resource.cpp`, `Burnout*Header`). A hook that takes a resource translates it first. Questions about a game-built header that only this XDK can answer (its type) go to the game's own function.
+2. **Shader constant dirty tags.** The inline constant setters tag device words +16 / +24. Decision: those two words belong to the game; the native layer does not write m_Pending[2..4] and a draw's capture reads words 2 / 3 as constant groups (`d3d/d3d.h`, `kBurnoutInlineConstantTags`). This relies on nothing reading words 2-4 on the immediate path, true while the game records no command buffers (this XDK has none).
+3. **Bound resources stay alive.** This XDK counts binds and destroys at the last unbind; the game releases resources while bound. Decision: a host-side bind count for Renut's own records (`BindSwap`), the destroy put off to the last unbind. Not yet covered: shaders and vertex declarations, which this XDK also counts at bind (+4).
+4. **State call tables and state numbering**: see "Render-state pairing" above.
+
+PC backend: Vulkan is the one that works for the race today (`--renut_gpu_backend=vulkan`); D3D12, the base's PC default, fails three pipelines there. Left as the default until it is understood, since the Switch uses neither.
+
+Diagnostics kept in the tree, all inert unless used: the crash stack writer (Windows build), `kBurnoutQuarantine` (off), RenderDoc's game-frame key.

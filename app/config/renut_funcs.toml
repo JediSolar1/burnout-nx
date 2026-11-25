@@ -1,0 +1,8 @@
+# Burnout Revenge 454107DC, base executable 0.0.0.4.
+[functions]
+# Tail-only AddRef entry: five instructions, following an adjusting thunk;
+# increments [this+8] and returns the new count (ppc_dis, 2026-11-19).
+"0x8256C6F0" = { end = 0x8256C704 }
+# Tail-only dispatcher after the preceding function's unconditional branch.
+# All paths end in virtual bctr or HRESULT 0x80070057; next entry is DC40.
+"0x8256DB78" = { end = 0x8256DC40 }

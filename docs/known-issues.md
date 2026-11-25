@@ -1,0 +1,125 @@
+# Known issues, by priority
+
+P0 blocks a playable build, P1 blocks a release, P2 can wait. "Hardware" means seen on a real console; "emulator
+only" means seen in Ryujinx and shown absent on a console. Do not fix an emulator-only fault at the console's
+expense.
+
+| # | Issue | Priority | Where seen |
+| --- | --- | --- | --- |
+| 1 | Sky black in races | P0 | hardware, emulator; not on PC Vulkan |
+| 2 | Menu backgrounds black | P1 | hardware, emulator |
+| 3 | Name entry shows a numeric keypad | P1 | hardware |
+| 4 | Stale pixel-shader constant in the first bloom pass | P0 in the emulator; console impact unknown | emulator capture |
+| 5 | Movies black; whole 3D scene often black | P2 | emulator only |
+| 6 | Everyday Switch build untested with the renderer | P0, mechanical | n/a |
+| 7 | Inexact renderer pieces (queries, bind counts for shaders, shadow lifetime, assumed state defaults) | P1 | none visible yet |
+| 8 | Float mode unqualified (denormal sites not judged) | P1, owner decision | PC census |
+| 9 | D3D12 backend fails on PC | P2 | PC |
+| 10 | Profile log's per-frame renderer counters read 0 | P2 | hardware |
+| 11 | Custom soundtrack calls log errors; music unchecked | P2 | all |
+| 12 | Only one event type played | P1 | all |
+| 13 | Release packaging still describes another game | P1 | n/a |
+
+## 1. Sky black in races
+
+- **Symptom.** No sky and no haze in the race. The PC build on Vulkan shows a bright hazy sky.
+- **Reproduce.** Guard NRO, first Traffic Attack event.
+- **Cause.** Unknown. Hypotheses, neither shown: the stale constant of issue 4 in a milder form; a deko3d-path
+  difference in the sky draw.
+- **Next action.** Capture the race frame on PC Vulkan with RenderDoc and identify the sky draw (shader hash,
+  constants, targets). Capture the same frame on the Switch path and compare that one draw.
+- **Done when.** The sky is present on a console, and the cause is written in `burnout-notes.md`.
+
+## 2. Menu backgrounds black
+
+- **Symptom.** Black behind the menus on the console and in the emulator.
+- **Cause.** Unknown. What the reference GPU shows behind those menus has not been established, so the expected
+  picture is itself unconfirmed.
+- **Next action.** Capture the same menu on the PC with the reference GPU and with Renut. If both show a
+  background, compare the background draw on the Switch path.
+- **Done when.** The background is present on a console, or the reference is shown to have none.
+
+## 3. Name entry shows a numeric keypad
+
+- **Symptom.** Creating a player file on the console opens a numeric keypad; a text keyboard is expected.
+- **Cause (found 2026-11-24).** The game asks with flags `0x30000064` (gamertag, numeric and alphabet sets). The
+  Switch keyboard code chose the number pad whenever a digit set was asked.
+- **Fix (in source, untested on hardware).** `sdk/src/kernel/xam/xam_ui_switch.cpp`: the number pad only when no
+  letter set is asked.
+- **Done when.** Text entry works on a console.
+
+## 4. Stale pixel-shader constant in the first bloom pass
+
+- **Evidence.** An emulator capture: the scene pass is right; the first 320x180 pass computes
+  `2 * texel * c50.x - c50.y` with c50 holding the scene's camera values, where the game writes (1.25, 0.47) inline
+  just before. A probe showed the guest holds the right value on both PC and Switch builds.
+- **Tried without effect.** Depth shortcuts off; fast draws and pushed constants off; delta verification (0 of
+  500,000 draws differ); no delta chain and no narrowed captures; the `FlushStatePackets` fix (a real defect, fixed,
+  but not the cure).
+- **Cause.** Unknown. The loss is between the guest's device image and the constants uploaded on the deko3d path.
+  Candidates: the pixel tag word (device word 3) not consumed on a path specific to the Switch build; emulator timing.
+- **Second capture (read 2026-11-25).** In another frame the same draw's c50 held the values the later composite
+  draw uses, and its vertex shader placed the full-target rectangle in the top quarter, so the vertex constants were
+  wrong as well. The draw reads float constants belonging to another draw of the frame, different each time.
+- **Next action.** Then log, for that draw, the tag words
+  at capture time and the constant block uploaded (`backend/queued.cpp` and the deko3d constant upload). Confirm on
+  a console whether c50 is stale there at all before spending more emulator time.
+- **Done when.** The uploaded c50 equals the guest's value on the Switch path, or the effect is shown to be the
+  emulator's.
+
+## 5. Movies and scene black in the emulator
+
+Seen in Ryujinx only; the console showed both correctly. Tracked so that nobody "fixes" it blind. It may share a
+cause with issue 4.
+
+## 6. Everyday Switch build
+
+The everyday build folder was last built before the renderer hooks were bound. It needs `BURNOUT_RENUT_HOOKS=ON`,
+a rebuild, an emulator pass on the guard build for correctness and a console run for speed. **Done when** the
+reference route completes on the everyday build on a console.
+
+## 7. Inexact renderer pieces
+
+| Piece | State | Needed |
+| --- | --- | --- |
+| Occlusion queries (`sub_82384AF0`, `82384BE0`, `82384D28`, `82384ED0`) | Stubs: a query always answers "many pixels" | Real queries, and a scene that shows the difference |
+| Bind counts for shaders and vertex declarations | Not covered; this XDK counts them at +4 on bind | A check for release-while-bound, then the same host-side count as other resources |
+| Shadow headers | Never freed; one per distinct address the game uses | Measure growth over a long session; free on a proven lifetime |
+| States this XDK lacks (HiZ enable and write, last pixel, line width, buffer-2 frames) | Assumed defaults | Confirm each default against the reference GPU |
+| Device struct against raw offsets for the state call tables | Two views of the same bytes | Make the struct match this game or remove struct access |
+
+**Done when** each has a test that would fail without the fix.
+
+## 8. Float mode
+
+The Switch build runs all guest float code in one flush mode (`BLUR_FPCR_ONE_MODE`). A PC census met denormals in
+23 of 41 ten-second windows. Sites by share: `sub_82357D08` 29 %, `sub_82576C10` 25 % (audio), `sub_8234E778`,
+`sub_82564F60`, `sub_82573C50`, `sub_82234200`, `sub_8232DE98`, and six more in `burnout-notes.md`. **Next action:**
+read the generated code at each site (`tools/census_sites.py --denormal`) and decide whether a denormal there can
+become a divisor or a guard. **Done when** each site has a written verdict and the owner has accepted the default.
+
+## 9. D3D12 on PC
+
+Three pipelines fail to build at the race ("29 input elements"), then a crash in plume's query pool. Use
+`--renut_gpu_backend=vulkan`. Not investigated; the Switch uses neither backend. A crash writes
+`burnout_crash_stack.txt` beside the executable for `llvm-symbolizer --obj=renut.exe --relative-address`.
+
+## 10. Profile counters
+
+`rex_profile.log` shows "per frame: 0 draws" under Renut: those counters belong to another renderer path. Use
+Renut's own 10 s lines. **Done when** the counters are fed from Renut or removed from the report.
+
+## 11. Custom soundtrack
+
+`Playlist ... not found` error lines from the game's XMP calls in every run. **Next action:** listen to a run
+with audio on and decide whether the calls need an implementation.
+
+## 12. Coverage
+
+Play every event type, Crash mode and split screen on PC Vulkan first, then on the Switch path. Cover or remove
+the machine copies no route reaches.
+
+## 13. Packaging
+
+`dist/switch/README.txt`, `tools/package_switch.ps1`, `tools/forwarder/*` and most of `docs/` outside the
+`burnout-*` pages still describe Beautiful Katamari. The web installer's `game.json` for this game does not exist.

@@ -1,0 +1,123 @@
+# burnout-nx: Renut's Direct3D hooks at Burnout Revenge's functions (XDK 2.0.2417.0), found by reading the image
+# Render states: table 0x82699330 (97 records), sampler states: table 0x826997C0 (20): out/d3d_census/tables.txt.
+D3DDevice_CreateQuery                sub_82384AF0  ?  1 caller; D3DQuery_Issue sub_82384D28 (2), D3DQuery_GetData sub_82384ED0 (1), release sub_82384BE0# The ring: Ring / RingLimit are at device +0 / +8 here (N&B: 0x30 / 0x34).
+D3DDevice_InsertCallback             sub_82383108  C  (device, type, callback, context): the movie player calls it after its quad (site 0x82482A24, callback 0x82480F58); EndTiling calls it too
+# Render states: table 0x82699330 (97 records), sampler states: table 0x826997C0 (20): out/d3d_census/tables.txt.
+# burnout-nx: Renut's Direct3D hooks at Burnout Revenge's functions (XDK 2.0.2417.0), found by reading the image
+# Render states: table 0x82699330 (97 records), sampler states: table 0x826997C0 (20): out/d3d_census/tables.txt.
+D3DDevice_CreateQuery                sub_82384AF0  ?  1 caller; D3DQuery_Issue sub_82384D28 (2), D3DQuery_GetData sub_82384ED0 (1), release sub_82384BE0# The ring: Ring / RingLimit are at device +0 / +8 here (N&B: 0x30 / 0x34).
+D3DTexture_GetSurfaceLevel           sub_8237FC48  C  (texture, level): a 64-byte surface header, parent AddRef; 6 callers
+D3DCubeTexture_GetCubeMapSurface     sub_8237FD08  C  (texture, face, level); 9 callers
+D3DVolumeTexture_GetVolumeLevel      sub_8237FDC8  C  (texture, level): a 48-byte volume header; 5 callers
+D3D_GetTextureDimensions             sub_8237E310  C  (texture, width, height, depth) from the format words; 3 outside callers
+D3DResource_GetDevice                sub_82384468  C  (resource, out): the global device, AddRef; 2 callers
+D3DDevice_SetBlendState              sub_8237DB88  C  (device, target r4, packed RB_BLENDCONTROL r5): BlendControl0 or 1-3; 29 callers; NEW hook in hooks/state.cpp
+D3DDevice_QueryBufferSpace           sub_82382A00  C  (device, used out, remaining out) from the ring fields; 9 callers; NEW hook in hooks/state.cpp
+D3D_BlockSizeOfGpuFormat             sub_8237E458  L  (format, width out, height out): a pure table; left to the game's own code
+# Render states: table 0x82699330 (97 records), sampler states: table 0x826997C0 (20): out/d3d_census/tables.txt.
+# burnout-nx: Renut's Direct3D hooks at Burnout Revenge's functions (XDK 2.0.2417.0), found by reading the image
+# Render states: table 0x82699330 (97 records), sampler states: table 0x826997C0 (20): out/d3d_census/tables.txt.
+D3DDevice_CreateQuery                sub_82384AF0  ?  1 caller; D3DQuery_Issue sub_82384D28 (2), D3DQuery_GetData sub_82384ED0 (1), release sub_82384BE0# The ring: Ring / RingLimit are at device +0 / +8 here (N&B: 0x30 / 0x34).
+D3DDevice_AddRef                     sub_823886F0  C  reference count at device +12
+D3DResource_Release                  sub_823843E8  C  the count is the low byte of Common here; a surface (type 4) releases its parent at +44; at 1 calls the destroy helper sub_82383F80; 51 callers
+D3D_UnlockResource                   sub_82384300  C  (resource, base address, mip address): the lock count is in Common (0x1000 steps); the body every Unlock thunk reaches
+D3D_Get3DSurfaceDesc                 sub_8237F208  C  (texture, level, desc): the body of the volume GetLevelDesc / GetDesc thunks
+D3D_Lock3DSurface                    sub_8237F8C0  C  the body of the volume LockBox thunks
+D3DDevice_SetVertexShaderConstantB   sub_8237A318  C  one bit per register in the word at +0x2780 (+2528*4), as N&B; tag at +32
+D3DDevice_SetPixelShaderConstantB    sub_8237A370  C  +0x2790
+D3DDevice_SetVertexShaderConstantI   sub_8237A3C8  C  +0x27A0 (+2536*4), three bytes per register
+D3DDevice_SetPixelShaderConstantI    sub_8237A418  C  +0x27E0
+# Render states: table 0x82699330 (97 records), sampler states: table 0x826997C0 (20): out/d3d_census/tables.txt.
+# burnout-nx: Renut's Direct3D hooks at Burnout Revenge's functions (XDK 2.0.2417.0), found by reading the image
+# Render states: table 0x82699330 (97 records), sampler states: table 0x826997C0 (20): out/d3d_census/tables.txt.
+D3DDevice_CreateQuery                sub_82384AF0  ?  1 caller; D3DQuery_Issue sub_82384D28 (2), D3DQuery_GetData sub_82384ED0 (1), release sub_82384BE0# The ring: Ring / RingLimit are at device +0 / +8 here (N&B: 0x30 / 0x34).
+D3DTexture_LockRect                  sub_8237FCF0  C  (texture, level r4, locked rect r5, rect r6, flags r7) -> sub_8237F830 with face 0; replaces the L line above
+D3DCubeTexture_LockRect              sub_8237FDB0  C  branch to sub_8237F830 (texture, face, level, locked rect, rect, flags); 4 callers
+D3D_Lock2DSurface                    sub_8237F830  C  the body both reach
+D3DTexture_GetLevelDesc              sub_8237FDB8  C  branch to sub_8237F160 (texture, level, desc); replaces the L line above
+D3D_Get2DSurfaceDesc                 sub_8237F160  C  the body
+D3DSurface_GetDesc                   sub_823802A0  C  (surface, desc): parent texture at surface +44, level from the word at +32; 4 callers
+D3DSurface_LockRect                  sub_823802F8  C  (surface, locked rect, rect, flags) -> sub_8237F830 with the parent, face and level; 8 callers
+D3DSurface_UnlockRect                sub_8237E3D0  C  parent at +44 -> sub_82384300; 8 callers
+D3DTexture_UnlockRect                sub_8237E3A8  C  -> sub_82384300 with the base and mip addresses (words +20, +36); 16 callers; replaces the ? line above
+D3DVolumeTexture_GetLevelDesc        sub_8237FDC0  C  branch to sub_8237F208 (3D desc); 3 callers
+D3DVolume_GetDesc                    sub_82380320  C  -> sub_8237F208; 2 callers
+D3DVolumeTexture_LockBox             sub_8237FE70  C  branch to sub_8237F8C0; 2 callers
+D3DVolume_LockBox                    sub_82380368  C  -> sub_8237F8C0; 2 callers
+# Render states: table 0x82699330 (97 records), sampler states: table 0x826997C0 (20): out/d3d_census/tables.txt.
+# burnout-nx: Renut's Direct3D hooks at Burnout Revenge's functions (XDK 2.0.2417.0), found by reading the image
+# Render states: table 0x82699330 (97 records), sampler states: table 0x826997C0 (20): out/d3d_census/tables.txt.
+D3DDevice_CreateQuery                sub_82384AF0  ?  1 caller; D3DQuery_Issue sub_82384D28 (2), D3DQuery_GetData sub_82384ED0 (1), release sub_82384BE0# The ring: Ring / RingLimit are at device +0 / +8 here (N&B: 0x30 / 0x34).
+D3DDevice_GetDeviceCaps              sub_82384728  C  copies 304 bytes from 0x82048470 (the D3DCAPS9) to r4
+D3DDevice_GetDisplayMode             sub_82384960  C  width, height, refresh and format from +13736, +13740, +13784, +13744 to r5
+D3D_SynchronizeToPresentationInterval sub_823889E8 L  reads PresentInterval +13788, writes register 1401; called by Present
+D3DPixelShader_Release               sub_8237A468  L  reference count at +4; frees at zero; 5 outside callers
+D3DVertexShader_Release              sub_8237A520  L  the same; called by SetVertexShader for the old shader; 2 outside callers
+D3DVertexDeclaration_Release         sub_8237AA70  L  reference count at +4, free tag 0x24800000
+D3DDevice_SetFVF                     sub_8237ADA8  L  r4 FVF: stores +12528, builds a declaration at +12304, then SetVertexDeclaration; 1 caller (no Renut hook: check)
+not hooked (helpers)                 sub_8237E458  -  format and size helpers the game calls directly: E458 (4 callers), E4F0, E600, EC48, F968, 871A0 (a vector helper), 89278 (16 callers)
+# Render states: table 0x82699330 (97 records), sampler states: table 0x826997C0 (20): out/d3d_census/tables.txt.
+# burnout-nx: Renut's Direct3D hooks at Burnout Revenge's functions (XDK 2.0.2417.0), found by reading the image
+# Render states: table 0x82699330 (97 records), sampler states: table 0x826997C0 (20): out/d3d_census/tables.txt.
+D3DDevice_CreateQuery                sub_82384AF0  ?  1 caller; D3DQuery_Issue sub_82384D28 (2), D3DQuery_GetData sub_82384ED0 (1), release sub_82384BE0# The ring: Ring / RingLimit are at device +0 / +8 here (N&B: 0x30 / 0x34).
+D3DDevice_CreateVertexBuffer         sub_823844D0  L  Common 0x0101.... (type 1 by D3DResource_GetType's bits 16-18), header alloc 0x8280; 3 callers
+D3DDevice_CreateIndexBuffer          sub_82384600  L  Common 0x0102.... (type 2); 3 callers
+D3DVertexBuffer_Lock                 sub_82384580  L  args r3-r6; calls the lock helper sub_823840E0; 5 callers
+D3DVertexBuffer_Unlock               sub_823845F0  L  thunk to sub_82384300; 5 callers
+D3DIndexBuffer_Lock                  sub_823846B0  L  args r3-r6; sub_823840E0; 3 callers
+D3DIndexBuffer_Unlock                sub_82384718  L  thunk to sub_82384300; 3 callers
+D3DDevice_CreateSurface              sub_8237FF98  L  Common 0x0104.... (type 4); replaces the "?" line above
+# Render states: table 0x82699330 (97 records), sampler states: table 0x826997C0 (20): out/d3d_census/tables.txt.
+# burnout-nx: Renut's Direct3D hooks at Burnout Revenge's functions (XDK 2.0.2417.0), found by reading the image
+# (tools/burnout_d3d_census.py, tools/burnout_d3d_fingerprint.py; no reference tree of another game on this PC).
+# NOT ENABLED: BURNOUT_RENUT_HOOKS stays OFF until the device layout and every hook's arguments are checked
+# (docs/burnout-notes.md, "Direct3D census"). Status: C = confirmed by reading the whole function, L = likely from
+# its fingerprint (fields touched, callees, caller count), ? = candidate only.
+#
+# name                               address       status  evidence
+D3DDevice_SetTexture                 sub_82380388  C  r4 sampler, r5 texture; Textures[+12704+4*s], TextureFetch[+0x480+24*s], tag at +32; 158 callers
+D3DDevice_SetIndices                 sub_8237D890  C  IndexBuffer +12532, reference counts, fence +10396; 40 callers
+D3DDevice_SetStreamSource            sub_8237D790  C  r4 stream, r5 buffer, r6 offset, r7 stride; 8-byte records at +12556, stride/4 byte at +12688; 34 callers
+D3DDevice_CreateVertexDeclaration    sub_8237A9B0  C  walks 12-byte elements to stream 255, allocates 12*n+40; 54 callers
+D3DDevice_CreatePixelShader          sub_8237AB60  C  52-byte header + function copy, physical alloc 0xB5800000; 50 callers
+D3DDevice_CreateVertexShader         sub_8237AC50  C  592-byte object, physical alloc 0xA5800000; 53 callers
+D3DDevice_Swap                       sub_82388B58  C  the only VdSwap caller; r3 device, r4 front buffer, r5 parameters
+D3DDevice_SetPixelShader             sub_8237A5D8  L  loads / stores +12944; 18 callers
+D3DDevice_SetVertexShader            sub_8237A948  L  loads / stores +20476; 18 callers
+D3DDevice_SetVertexDeclaration       sub_8237AD28  L  loads / stores +11408; 19 callers
+D3DDevice_SetViewport                sub_8237D520  L  stores +12808..+12828 and the viewport packet +11592..+11612
+D3DDevice_SetRenderTarget_Thunk      sub_8237E308  C  one branch to sub_8237DDD0; 20 callers
+D3DDevice_SetRenderTarget            sub_8237DDD0  L  (device, index, surface): targets +12536..+12548, depth +12552; 2 outside callers
+D3DDevice_SetDepthStencilSurface     sub_8237E138  L  stores +12552, calls the ZEnable and StencilEnable setters
+D3DDevice_DrawVertices               sub_82380808  L  no index buffer read; 7 callers
+D3DDevice_DrawIndexedVertices        sub_82380A48  L  reads IndexBuffer +12532; 36 callers
+D3DDevice_DrawVerticesUP             sub_82380780  L  copies vertices (memcpy), +13652; 21 callers
+D3DDevice_Resolve                    sub_82387920  L  r4 flags (low three bits pick target 0-3 or 4 = depth), r5-r10 and f1; 3,536 bytes; 13 outside callers
+D3DDevice_Clear                      sub_82381838  L  args r3 r5 r6 r7 r9 f1 read first (count, rects, flags, colour, Z, stencil); 9 callers
+D3DDevice_Present                    sub_82389138  L  calls SetViewport, the target setter, sub_82387920, sub_823889E8 and Swap
+D3DDevice_CreateTexture              sub_8237FE78  ?  13 callers, allocations 0x6480 / 0xB180
+D3DDevice_SetVertexShaderConstantF   sub_8237A088  C  r4 register, r5 data, r6 count; VMX copy to +1920+16*register (m_Constants, as N&B); 38 callers
+D3DDevice_SetPixelShaderConstantF    sub_8237A1D0  L  the same body shape after it; 6 callers
+D3DDevice_GetRenderTarget            sub_8237D910  C  loads RenderTargets[r4] (+12536+4*i), AddRef; 3 callers
+D3DDevice_GetDepthStencilSurface     sub_8237D958  L  loads +12552, AddRef
+D3DDevice_SetShaderGPRAllocation     sub_8237AAB0  L  stores +10404, writes register 1480 to the ring
+D3DResource_AddRef                   sub_82383E68  L  called by the two getters and the creators
+D3DDevice_BeginTiling                sub_823836C0  L  r4 flags, r5 count, r6 tile rects, r7 clear colour, f1 clear Z, r9 clear stencil (Katamari's full form); stores the tiling surfaces +12976.. ; 1 caller: THE GAME TILES
+D3DDevice_EndTiling                  sub_82383AF8  L  r4 resolve flags, r5 rects, r6 destination texture, r7 clear colour, f1, r9, r10 parameters; 1 caller
+D3DDevice_SetPredication             sub_82383588  L  stores r4 at +12960, compares the targets with the tiling surfaces; 5 callers
+Direct3D_CreateDevice                sub_823887B0  L  reads r6 (behaviour flags), r7 (presentation parameters), r8 (device out); calls the engine init sub_8238D410; stores +20592
+D3D_InitializeApiState               sub_8238CF38  C  fills the four state call tables from 0x82699330 / 0x826997C0 and calls each setter with its default
+D3D_CDevice_KickOff / ring space     sub_82382E40  ?  73 callers, 16 from outside the device range; reads Ring +0, limit +8
+D3DDevice_CreateTexture              sub_8237FE78  L  args r3 r4 r5 r6 r7 r8 r10 (width, height, levels, usage, format, ..., out)
+D3DDevice_SetScissorRect             sub_8237D430  L  (device, rect): stores the scissor rectangle +12832..+12844, reads ScissorTestEnable +11952; called by the ScissorTestEnable setter and SetViewport
+D3DDevice_GetScissorRect             sub_8237D4F8  L  copies +12832.. to r4 (no Renut hook; 1 caller)
+D3DDevice_GetViewport                sub_8237D768  L  copies the viewport +12808.. to r4; 2 callers
+D3DDevice_GetStreamSource            sub_8237D830  L  reads the stream record +12556 and stride byte +12688, AddRef
+D3DDevice_Release                    sub_82388708  C  at count 1 calls the uninitialise sub_8238D628 and frees
+D3DDevice_AcquireThreadOwnership     sub_82388760  C  stores the current thread at +10376
+D3DDevice_ReleaseThreadOwnership     sub_823887A0  C  clears +10376
+D3DResource_GetType                  sub_82383ED0  C  the type is Common bits 16-18 (0x10000 steps) here; N&B's is the low four bits
+D3DBaseTexture_GetLevelCount         sub_8237FC38  C  format word at +32 (the fifth), bits 6-9, plus 1
+D3DDevice_BeginShaderConstantF4      sub_82379F58  C  (device, pixel r4, start r5, cached out r6, write out r7, count r8): ring space for the registers, two pointers back, clears the groups' tags; 4 callers; NEW hook in hooks/state.cpp (was guessed as BeginVertices)
+D3DDevice_CreateQuery                sub_82384AF0  ?  1 caller; D3DQuery_Issue sub_82384D28 (2), D3DQuery_GetData sub_82384ED0 (1), release sub_82384BE0# The ring: Ring / RingLimit are at device +0 / +8 here (N&B: 0x30 / 0x34).
+# Render states: table 0x82699330 (97 records), sampler states: table 0x826997C0 (20): out/d3d_census/tables.txt.

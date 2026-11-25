@@ -1,0 +1,86 @@
+# Burnout analysis overrides: evidence required for every entry.
+[functions]
+
+# Code pointers into unclaimed gaps, stored in data (vtables, callback tables) or built in code (lis/addi:
+# callbacks passed at run time), accepted by tools/pointer_fixpoint.py pass 1: the scratch listing fits
+# in the gap (or continues only into a registered function it branches to: "then the registered tail"),
+# ends in a terminator and reads no register that is undefined at a function entry. The comment says
+# where the pointer is stored ("pointer at") or built ("built at", inside the code range).
+"0x820FA1D8" = { }  # 2 instructions, built at 0x820FC36C
+"0x82127818" = { }  # 11 instructions, pointer at 0x82014960 (+6 more)
+"0x82362860" = { }  # 7 instructions, built at 0x8236B588
+"0x82362C78" = { }  # 2 instructions, pointer at 0x82046A04
+"0x82363918" = { }  # 12 instructions, pointer at 0x820144D8 (+1 more)
+"0x82367270" = { }  # 2 instructions, pointer at 0x8203B6D0
+"0x8239F128" = { }  # 4 instructions, built at 0x8239FD24
+"0x8239F138" = { }  # 30 instructions, built at 0x8239FD30
+"0x823D9200" = { }  # 6 instructions, built at 0x823D9238
+"0x8243B548" = { }  # 28 instructions, pointer at 0x826A223C
+"0x8243C4A0" = { }  # 14 instructions, pointer at 0x826A22E0
+"0x82489D78" = { }  # 6 instructions, pointer at 0x8205704C (+1 more)
+"0x8248BCC8" = { }  # 2 instructions, pointer at 0x820570B8
+"0x8248BCE8" = { }  # 2 instructions, pointer at 0x820570B0
+"0x8248BEE0" = { }  # 8 instructions, pointer at 0x82057100
+"0x8248BF00" = { }  # 8 instructions, pointer at 0x82057104
+"0x8248BF20" = { }  # 8 instructions, pointer at 0x82057108
+"0x8248BF40" = { }  # 8 instructions, pointer at 0x8205710C
+"0x8248BF60" = { }  # 8 instructions, pointer at 0x82057110
+"0x8248BF80" = { }  # 8 instructions, pointer at 0x82057114
+"0x8248BFA0" = { }  # 8 instructions, pointer at 0x82057118
+"0x8248BFC0" = { }  # 8 instructions, pointer at 0x8205711C
+"0x8248BFE0" = { }  # 8 instructions, pointer at 0x82057120
+"0x8248C000" = { }  # 8 instructions, pointer at 0x82057124
+"0x8248D0D0" = { }  # 4 instructions, built at 0x8248F4AC
+"0x82492598" = { }  # 6 instructions, pointer at 0x82057038 (+1 more)
+"0x824925B0" = { }  # 2 instructions, pointer at 0x8205703C (+1 more)
+"0x8256CF20" = { }  # 7 instructions, pointer at 0x82070574
+"0x82575EC8" = { }  # 2 instructions, pointer at 0x82071574 (+1 more)
+"0x82575ED0" = { }  # 2 instructions, pointer at 0x82071578 (+1 more)
+"0x82575ED8" = { }  # 2 instructions, pointer at 0x8207157C (+1 more)
+"0x82575EE0" = { }  # 2 instructions, pointer at 0x820715F8
+"0x82575EE8" = { }  # 2 instructions, pointer at 0x820715FC
+"0x82575EF0" = { }  # 2 instructions, pointer at 0x82071518 (+1 more)
+"0x82575F10" = { }  # 2 instructions, pointer at 0x82071534 (+1 more)
+"0x82575F18" = { }  # 2 instructions, pointer at 0x82071620
+"0x82575F28" = { }  # 2 instructions, pointer at 0x82071628
+"0x82575F38" = { }  # 2 instructions, pointer at 0x82071630
+"0x8258BB30" = { }  # 4 in the gap, then the registered tail sub_8258BB40, pointer at 0x82072E64 (+1 more)
+
+# Complete functions in unclaimed gaps without a pointer the pointer sweep sees (tools/gap_sweep.py pass 1): the scratch listing fits in the gap (or continues only into a registered tail it branches
+# to), ends in a terminator, reads no register that is undefined at a function entry. First case:
+# 0x82689770, the first PC boot's "Call to invalid or unregistered function".
+"0x820ABB80" = { }  # 1 instructions, gap sweep
+"0x820BB488" = { }  # 1 instructions, gap sweep
+"0x820BD6F4" = { }  # 1 instructions, gap sweep
+"0x821045D8" = { }  # 1 instructions, gap sweep
+"0x8212A7B0" = { }  # 1 instructions, gap sweep
+"0x82160748" = { }  # 1 instructions, gap sweep
+"0x821A93E4" = { }  # 1 instructions, gap sweep
+"0x821E7368" = { }  # 1 instructions, gap sweep
+"0x8223BF00" = { }  # 1 instructions, gap sweep
+"0x82246254" = { }  # 1 instructions, gap sweep
+"0x822C87E0" = { }  # 1 instructions, gap sweep
+"0x82352AB8" = { }  # 1 instructions, gap sweep
+"0x82353214" = { }  # 1 instructions, gap sweep
+"0x82362AD4" = { }  # 1 instructions, gap sweep
+"0x82362B0C" = { }  # 1 instructions, gap sweep
+"0x82362B84" = { }  # 1 instructions, gap sweep
+"0x82362BBC" = { }  # 1 instructions, gap sweep
+"0x82365E84" = { }  # 1 instructions, gap sweep
+"0x82365EE4" = { }  # 1 instructions, gap sweep
+"0x823D5E8C" = { }  # 1 instructions, gap sweep
+"0x823DAEBC" = { }  # 1 instructions, gap sweep
+"0x823FD610" = { }  # 1 instructions, gap sweep
+"0x82408E84" = { }  # 1 instructions, gap sweep
+"0x824248C0" = { }  # 1 instructions, gap sweep
+"0x82427074" = { }  # 1 instructions, gap sweep
+"0x82429A0C" = { }  # 1 instructions, gap sweep
+"0x8242B838" = { }  # 5 instructions, gap sweep
+"0x82435EA8" = { }  # 1 instructions, gap sweep
+"0x8245D46C" = { }  # 1 instructions, gap sweep
+"0x82479B10" = { }  # 1 instructions, gap sweep
+"0x8247B344" = { }  # 1 instructions, gap sweep
+"0x82482428" = { }  # 1 instructions, gap sweep
+"0x8248D390" = { }  # 1 instructions, gap sweep
+"0x8248D3C0" = { }  # 1 instructions, gap sweep
+"0x825656B4" = { }  # 1 instructions, gap sweep
