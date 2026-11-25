@@ -64,6 +64,22 @@ Emulator: `tools\run_ryujinx_rdc_burnout.ps1 -Times ...`. Read captures with `to
 Only with the owner's go-ahead for that run. Check which title is running before any button press, touch only
 `sdmc:/switch/burnout-nx`, delete nothing. Fetch the logs after the game is closed.
 
+## 2a. Next console run (prepared 2026-11-25)
+
+Build: the guard NRO staged in `out/switch_latest` (its `BUILD_INFO.txt` has the SHA-256), or for speed the everyday
+build in `out/packages`. Only with the owner's go-ahead for that run.
+
+| Check | Expected after the 2026-11-25 fixes | Was (run `hw1`) |
+| --- | --- | --- |
+| Sky in a Traffic Attack race | a sky (pale, hazy; compare a PC Vulkan capture of the same stretch) | black |
+| Create a player file | a text keyboard with letters | numeric keypad |
+| Menu backgrounds (Save/Load, World Tour) | unknown: the cause is still open | black |
+| Intro and location movies | picture, as before | picture |
+| Race, replay, results, autosave | no crash | no crash |
+
+Fetch afterwards (with the game closed): `logs/renut_001.log`, `logs/deko3d.log`, `logs/rex_stderr.log`,
+`logs/rex/rex_profile.log`, and screenshots of the race, a menu and the keyboard.
+
 ## 3. Acceptance for "functional"
 
 1. Console, everyday build: boot, intro, create and load a player file, one event of each type, results, save,
