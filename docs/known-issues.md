@@ -6,8 +6,8 @@ expense.
 
 | # | Issue | Priority | Where seen |
 | --- | --- | --- | --- |
-| 1 | Sky black in races | P0, **open**: the index-buffer fix of 2026-11-25 cured the PC and did not cure the console | hardware; emulator not judgeable |
-| 2 | Menu backgrounds black | P0, open: still black on the console with the 2026-11-25 build | hardware; emulator not judgeable |
+| 1 | Sky black in races | **Fixed**, confirmed on the console 2026-11-25 (index buffers) | was hardware and PC |
+| 2 | Menu backgrounds black | P0, open: in the menus the game stops submitting the movie's quad on the Switch build | hardware, emulator |
 | 3 | Name entry shows a numeric keypad | P1, fixed in source 2026-11-25; console check outstanding | hardware |
 | 4 | Bloom down-sample with another draw's constants | P2: with ring uploads the bloom passes are right; pushed-constant verify reports 0 errors | emulator capture |
 | 5 | Movies black; whole 3D scene black (the final colour-grade draw writes zero; no movie quad is drawn) | P2 | emulator only |
@@ -32,8 +32,11 @@ expense.
 - **Fix (in source).** `hooks/resource.cpp` `D3DDevice_CreateIndexBuffer_hook`. Verified on PC Vulkan: the dome now
   draws once per sky pixel as one smooth surface (RenderDoc, 2026-11-25). Not judgeable in Ryujinx (its 3D scene is
   black, issue 5).
-- **Console result (owner, 2026-11-25, guard NRO `4A2E05BB...`, handheld).** Sky still black, menu backgrounds
-  still black. So the index buffers were a real defect (the PC's garbled sky) and not the console's cause.
+- **Closed 2026-11-25.** Console runs `hw3` (guard NRO `4A2E05BB...`, handheld, through sys-botbase): the sky is
+  present with the default settings and with every settings file (`out/console_runs/hw3/*_race1.jpg`), and the
+  owner confirmed it. The owner's earlier report of a black sky was withdrawn. Everything below this line in
+  this section is the record of the search made while the sky was believed black; the vertex-shader lead and the
+  settings tests are moot.
 - **Settings tried on the console without effect** (`test_settings/test1` to `test6`, owner's reports): vertex
   output trimming off; pushed constants and fast draws off; the LUT as a 3D texture; all three; zcull and the depth
   features off; the upstream console fixes' keys. Tests 1 to 4 also disturbed the start of the intro.
@@ -66,9 +69,23 @@ expense.
 ## 2. Menu backgrounds black
 
 - **Symptom.** Black behind the menus on the console and in the emulator.
-- **Cause.** Unknown. On the PC with Renut the menus show a movie behind them; on the console the same menus are
-  black behind the 2D draws (owner, 2026-11-25). The intro movies do play on the console, so the movie decoder
-  works there. Likely one cause with issue 1; the same next action.
+- **What happens (console runs `hw3`, 2026-11-25, draw log and resolve trace of test 10 against a PC run with the
+  same keys, `out/pc_runs/menulog1`).** On the PC every menu frame starts: clear, one quad list of 4 vertices
+  (vertex shader `737A7BB5E428A002`, pixel shader `8B8BB602A3FD03D7`: the movie picture), then the resolve to
+  texture `A63C04F0` and the 2D draws. On the console the same frame is: clear, **0 draws**, the same resolve,
+  then 73 2D draws. The renderer's 10 s counter of quad lists agrees: console 111, 565, 26, 0, 0, 0 from start
+  to the race (the intro movies are drawn, the menus get none), PC about 500 to 600 in every 10 s of menu. So
+  the quad is never submitted in the menus; it is not a draw the renderer shows wrongly.
+- **Not the cause.** None of the twelve settings files changes it (`hw3/*_menu.jpg`, all black behind the 2D
+  draws). The file is read: `ovid\BG1_N.xmv` is read through at about 1 MB/s during the menus. The format is
+  the intro's (WMV3 1280x720); the audio differs (BG1 and the location movies: WMA 0x161 stereo 44.1 kHz; the
+  EA HD intro: 0x162, 6 channels, 48 kHz).
+- **Cause.** Unknown. The game's own player decides not to present a frame. Candidates, none tested: its
+  frames always count as late against a clock that runs differently on the Switch (audio position or timer);
+  the stereo WMA path; a decode thread that does not keep up on the console's cores.
+- **Next action.** Find the function that submits that quad (the caller of the quad-list draw in a PC run) and
+  the condition in front of it, then log that condition on the console. A PC run with `audio_mute` and one with
+  a slowed decode thread would show whether either reproduces the black menus on the PC.
 - **Next action.** Capture the same menu on the PC with the reference GPU and with Renut. If both show a
   background, compare the background draw on the Switch path.
 - **Done when.** The background is present on a console, or the reference is shown to have none.
