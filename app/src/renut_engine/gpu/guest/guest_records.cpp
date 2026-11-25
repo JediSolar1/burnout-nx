@@ -170,7 +170,15 @@ bool Init() {
 // all kept blocks for a write ("[burnout diag] a freed record was written", with what the record was). It found the
 // crash at the race's loading (a crash in o1heapAllocate, the bad list pointer a fence number): the game releases
 // resources that are still bound (hooks/resource.cpp BindSwap). The heap leaks while this is on.
-constexpr bool kBurnoutQuarantine = false;
+// burnout-nx (2026-11-25): now a key, burnout_diag_record_quarantine (off), read once.
+REXCVAR_DEFINE_BOOL(burnout_diag_record_quarantine, false, "Banjo/Renut",
+                    "Diagnostic (burnout-nx): never reuse a freed renderer record; fill it with 0xDD and log "
+                    "'[burnout diag] a freed record was written' when anything writes it later. Leaks the record heap.");
+bool QuarantineOn() {
+  static const bool on = REXCVAR_GET(burnout_diag_record_quarantine);
+  return on;
+}
+#define kBurnoutQuarantine QuarantineOn()
 struct QuarantinedBlock {
   u8 *host;
   size_t size;
