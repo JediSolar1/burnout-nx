@@ -11,7 +11,7 @@ expense.
 | 3 | Name entry shows a numeric keypad | P1, fixed in source 2026-11-25; console check outstanding | hardware |
 | 4 | Bloom down-sample with another draw's constants | P2: with ring uploads the bloom passes are right; pushed-constant verify reports 0 errors | emulator capture |
 | 5 | Movies black; whole 3D scene black (the final colour-grade draw writes zero; no movie quad is drawn) | P2 | emulator only |
-| 6 | Everyday Switch build untested with the renderer | P0: rebuilt with the hooks 2026-11-25, not run | n/a |
+| 6 | Everyday Switch build | Ran on the console 2026-11-25 (boot to race, no crash); not yet a full route or a speed comparison | hardware |
 | 7 | Inexact renderer pieces (queries, bind counts for shaders, shadow lifetime, assumed state defaults) | P1: no freed-record use on a full race; shadows reach 4,096 (256 KiB) in 15 min | none visible yet |
 | 8 | Float mode: all listed denormal sites read; one (`sub_8216FF58`) tests values against zero | P1, owner decision | PC census |
 | 9 | D3D12 backend fails on PC (E_INVALIDARG on three 29-element layouts, then a null query-pool read) | P2 | PC |
@@ -80,14 +80,26 @@ expense.
   draws). The file is read: `ovid\BG1_N.xmv` is read through at about 1 MB/s during the menus. The format is
   the intro's (WMV3 1280x720); the audio differs (BG1 and the location movies: WMA 0x161 stereo 44.1 kHz; the
   EA HD intro: 0x162, 6 channels, 48 kHz).
-- **Cause.** Unknown. The game's own player decides not to present a frame. Candidates, none tested: its
-  frames always count as late against a clock that runs differently on the Switch (audio position or timer);
-  the stereo WMA path; a decode thread that does not keep up on the console's cores.
-- **Next action.** Find the function that submits that quad (the caller of the quad-list draw in a PC run) and
-  the condition in front of it, then log that condition on the console. A PC run with `audio_mute` and one with
-  a slowed decode thread would show whether either reproduces the black menus on the PC.
-- **Next action.** Capture the same menu on the PC with the reference GPU and with Renut. If both show a
-  background, compare the background draw on the Switch path.
+- **Where the quad comes from (PC, `burnout_diag_quad_callers`, run `menuchain1`).** All 2,549 movie quads of
+  the intro and the menus have one call chain: the menu system's tree walk (`sub_8247BDD8`, `sub_82476CE0`,
+  `sub_82477078`), its draw callback `sub_8246BD28`, the image draw `sub_8235F6E0`, `sub_8235C8B0`,
+  `sub_8235AA30` and the 2D batch flush `sub_82355FD0`. The menu system is a Flash-like library (its strings
+  name MovieClip, `IsVideoPlaying`, `GetRequestedMovie`); the movie is an image element of it. The video codec
+  is the game's own code (the SDK's FFmpeg has no WMV3 decoder), player class `CCalMoviePlayer`.
+- **Likely cause (console profile `hw3/rex_profile.log`; a reading, not a proof).** During the intro movies one
+  guest thread runs at 96.2 % of a core (the decoder, guard build, handheld, 1020 MHz): it only just keeps up.
+  In the menus no thread but the main, render and audio ones is above 1 %, and the total falls from 142 % to
+  51 %: the decoder is not decoding. `BG1_N.xmv` is 93 MB of 1280x720 WMV3; a decoder that cannot keep real time
+  skips to the next key frame, falls behind again and never delivers a picture. The emulator, slower still,
+  shows no movie at all, the intros included. The PC shows it pinned to one core and with audio muted (runs
+  `menuaff1`, `menumute1`): it is far faster.
+- **Shown not to be it.** The word at `82A5900C` behind `IsVideoPlaying` steps the same way on the PC and in
+  the emulator (`burnout_diag_watch`, runs `menuwatch2`, `emu_watch15`).
+- **Next action.** Run the everyday build on a console (never run; the guard build's checks cost CPU). If the
+  menus show, done. If not: measure the decoder (the profile's stack sampling on that thread), then either
+  machine copies of its hot functions, or a native WMV3 decode behind `CCalMoviePlayer` (the base had one for
+  another game's player, `katamari_wmv_ffmpeg.cpp`, not taken into this port). A native decoder is a
+  hand-written native and needs the console profile first.
 - **Done when.** The background is present on a console, or the reference is shown to have none.
 
 ## 3. Name entry shows a numeric keypad
