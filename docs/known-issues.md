@@ -6,19 +6,19 @@ expense.
 
 | # | Issue | Priority | Where seen |
 | --- | --- | --- | --- |
-| 1 | Sky black in races | P0 | hardware, emulator; not on PC Vulkan |
+| 1 | Sky black in races | P0, fixed in source 2026-11-25; console check outstanding | hardware, emulator; garbled on PC Vulkan too |
 | 2 | Menu backgrounds black | P1 | hardware, emulator |
-| 3 | Name entry shows a numeric keypad | P1 | hardware |
-| 4 | Stale pixel-shader constant in the first bloom pass | P0 in the emulator; console impact unknown | emulator capture |
-| 5 | Movies black; whole 3D scene often black | P2 | emulator only |
-| 6 | Everyday Switch build untested with the renderer | P0, mechanical | n/a |
-| 7 | Inexact renderer pieces (queries, bind counts for shaders, shadow lifetime, assumed state defaults) | P1 | none visible yet |
-| 8 | Float mode unqualified (denormal sites not judged) | P1, owner decision | PC census |
-| 9 | D3D12 backend fails on PC | P2 | PC |
+| 3 | Name entry shows a numeric keypad | P1, fixed in source 2026-11-25; console check outstanding | hardware |
+| 4 | Bloom down-sample with another draw's constants | P2: with ring uploads the bloom passes are right; pushed-constant verify reports 0 errors | emulator capture |
+| 5 | Movies black; whole 3D scene black (the final colour-grade draw writes zero; no movie quad is drawn) | P2 | emulator only |
+| 6 | Everyday Switch build untested with the renderer | P0: rebuilt with the hooks 2026-11-25, not run | n/a |
+| 7 | Inexact renderer pieces (queries, bind counts for shaders, shadow lifetime, assumed state defaults) | P1: no freed-record use on a full race; shadows reach 4,096 (256 KiB) in 15 min | none visible yet |
+| 8 | Float mode: all listed denormal sites read; one (`sub_8216FF58`) tests values against zero | P1, owner decision | PC census |
+| 9 | D3D12 backend fails on PC (E_INVALIDARG on three 29-element layouts, then a null query-pool read) | P2 | PC |
 | 10 | Profile log's per-frame renderer counters read 0 | P2 | hardware |
 | 11 | Custom soundtrack calls log errors; music unchecked | P2 | all |
 | 12 | Only one event type played | P1 | all |
-| 13 | Release packaging still describes another game | P1 | n/a |
+| 13 | Release packaging: the package script and settings files are Burnout's now; the web installer is not | P1 | n/a |
 
 ## 1. Sky black in races
 
