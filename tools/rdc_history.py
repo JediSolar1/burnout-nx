@@ -50,6 +50,11 @@ try:
         if a.flags & rd.ActionFlags.Drawcall and len(a.outputs) and a.outputs[0] != rd.ResourceId.Null():
             counts[a.outputs[0]] = counts.get(a.outputs[0], 0) + 1
     target = max(counts, key=counts.get)
+    # burnout-nx (2026-11-25): RDC_TARGET (a resource id) picks the target when the busiest one is not the scene
+    # (Burnout's 128x128 reflection target has more draws than its scene in a Ryujinx capture).
+    wanted = int(os.environ.get("RDC_TARGET", "0"))
+    if wanted:
+        target = next(t for t in counts if int(t) == wanted)
     tex = {t.resourceId: t for t in controller.GetTextures()}[target]
     say("scene target", int(target), "%dx%d" % (tex.width, tex.height), tex.format.Name(), "draws", counts[target])
     for item in PIXELS.split(";"):

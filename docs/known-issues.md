@@ -24,11 +24,15 @@ expense.
 
 - **Symptom.** No sky and no haze in the race. The PC build on Vulkan shows a bright hazy sky.
 - **Reproduce.** Guard NRO, first Traffic Attack event.
-- **Cause.** Unknown. Hypotheses, neither shown: the stale constant of issue 4 in a milder form; a deko3d-path
-  difference in the sky draw.
-- **Next action.** Capture the race frame on PC Vulkan with RenderDoc and identify the sky draw (shader hash,
-  constants, targets). Capture the same frame on the Switch path and compare that one draw.
-- **Done when.** The sky is present on a console, and the cause is written in `burnout-notes.md`.
+- **Cause (found 2026-11-25).** The sky dome's index buffer is made through `D3DDevice_CreateIndexBuffer`, and
+  Renut's hook read this XDK's format argument (0 = 16-bit, 1 = 32-bit) as the reference XDK's, so the indices
+  reached the GPU without their byte swap. On deko3d most indices then fell outside the vertex buffer and the dome
+  collapsed (black). On PC Vulkan they read unrelated data (the grey, streaked sky of every earlier PC capture). See
+  `burnout-notes.md`, "Index buffers made through CreateIndexBuffer".
+- **Fix (in source).** `hooks/resource.cpp` `D3DDevice_CreateIndexBuffer_hook`. Verified on PC Vulkan: the dome now
+  draws once per sky pixel as one smooth surface (RenderDoc, 2026-11-25). Not judgeable in Ryujinx (its 3D scene is
+  black, issue 5).
+- **Done when.** The sky is present on a console.
 
 ## 2. Menu backgrounds black
 

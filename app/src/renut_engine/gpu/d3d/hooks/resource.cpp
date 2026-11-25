@@ -1496,7 +1496,13 @@ u32 D3DDevice_CreateIndexBuffer_hook(u32 length, u32 usage, u32 format) {
   const u32 header = AllocHeader(0x20);
   if (!header)
     return 0;
-  u32 common = (format << 29) | 0x100002u;
+  // burnout-nx (2026-11-25): XDK 2.0.2417's CreateIndexBuffer takes format 0 for 16-bit and 1 for 32-bit indices
+  // (sub_82384600: `cmpwi r28,1` sets bit 31 of Common, nothing else); the data is big-endian either way. N&B's
+  // format already carried the endian bits, so `format << 29` gave this game's 16-bit buffers endian 0: their indices
+  // reached the GPU unswapped (0, 4096, 256, ... for 0, 16, 1, ...). The race's sky dome is drawn from such a buffer
+  // (black on deko3d, a washed-out grey on PC Vulkan; RenderDoc captures emu_rdc2 and renut41, 2026-11-25).
+  // Common's index bits as BurnoutIndexBufferHeader writes them: 1 (16-bit, 8in16) or 6 (32-bit, 8in32).
+  u32 common = ((format == 1 ? 6u : 1u) << 29) | 0x100002u;
   if (usage & 4)
     common |= 0x200000u;
   if (usage & 0x200)
