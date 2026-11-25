@@ -7,7 +7,7 @@ expense.
 | # | Issue | Priority | Where seen |
 | --- | --- | --- | --- |
 | 1 | Sky black in races | **Fixed**, confirmed on the console 2026-11-25 (index buffers) | was hardware and PC |
-| 2 | Menu backgrounds black | P0, open: in the menus the game stops submitting the movie's quad on the Switch build | hardware, emulator |
+| 2 | Menu backgrounds black | Fixed in source 2026-11-25 (movies decoded by FFmpeg); shown in the emulator, console check outstanding | hardware, emulator |
 | 3 | Name entry shows a numeric keypad | P1, fixed in source 2026-11-25; console check outstanding | hardware |
 | 4 | Bloom down-sample with another draw's constants | P2: with ring uploads the bloom passes are right; pushed-constant verify reports 0 errors | emulator capture |
 | 5 | Movies black; whole 3D scene black (the final colour-grade draw writes zero; no movie quad is drawn) | P2 | emulator only |
@@ -95,7 +95,22 @@ expense.
   `menuaff1`, `menumute1`): it is far faster.
 - **Shown not to be it.** The word at `82A5900C` behind `IsVideoPlaying` steps the same way on the PC and in
   the emulator (`burnout_diag_watch`, runs `menuwatch2`, `emu_watch15`).
-- **Next action.** Run the everyday build on a console (never run; the guard build's checks cost CPU). If the
+- **Cause, confirmed (console profile with stack samples, `hw3/prof_rex_profile.log`, everyday build).** In the
+  main menu the decoder thread runs at 98.2 % of a core for as long as the menu is up and no frame is shown;
+  94.5 % of it is in machine copies of Microsoft's WMV9 decoder (`sub_825CD5F8` 18.8 %, `sub_825D5400` 15.1 %,
+  `sub_825C8AD8` 11.3 %). The menu movie is 9.9 Mbit/s against the intro's 8.6: the intro just fits one
+  1020 MHz core, the menu movie does not. The everyday build changes nothing (same 96 to 98 %).
+- **Fix (2026-11-25).** `app/src/cpu/burnout_wmv_ffmpeg.cpp`: the base's native WMV3 decode
+  (`katamari_wmv_ffmpeg.cpp`) with this game's wrapper functions (decode `sub_824C02F8`, get output
+  `sub_824C0358`, flush `sub_824C01F0`, destroy `sub_824C0248`, GetData `sub_824BFF30`, status
+  `sub_824BFE58`; the same XMedia WMV9 wrapper, offsets unchanged). Key `burnout_wmv_ffmpeg`: 1 FFmpeg
+  (default), 0 the game's decoder, 2 both and compared. Two changes from the base's file: guest addresses go
+  through the PC's physical-window offset (the codec objects are at EFxxxxxx here), and mode 2 captures the
+  frame's bytes at GetData. **Verified:** PC mode 2, 240 frames of five movies, 0 samples differ from the
+  game's decoder (run `wmv_cmp3`); PC mode 1, the scripted route, 4.6 to 4.9 ms a frame, no error (`wmv_ff1`);
+  emulator, the Switch guard build: the Save/Load menu shows its background and the quad-list counter is
+  non-zero from the intro on, where it was 0 (`emu_wmv16`). **Not yet seen on a console.**
+- **Earlier plan, superseded.** Run the everyday build on a console (never run; the guard build's checks cost CPU). If the
   menus show, done. If not: measure the decoder (the profile's stack sampling on that thread), then either
   machine copies of its hot functions, or a native WMV3 decode behind `CCalMoviePlayer` (the base had one for
   another game's player, `katamari_wmv_ffmpeg.cpp`, not taken into this port). A native decoder is a
