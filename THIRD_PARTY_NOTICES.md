@@ -31,6 +31,9 @@ this repository (`app/`, `tools/`, `docs/`) is GPL-3.0 (`LICENSE`).
 - **uam** (`app/thirdparty/uam`): zlib (uam), MIT (the Mesa files it imports), MPL-2.0 (SwitchWakerHD's patches).
 - **reblue-XenosRecomp** (`app/thirdparty/reblue-XenosRecomp`): MIT, with its own third-party folder (zstd, xxHash,
   smol-v, DXC) under their licences.
+- **LZ4** (`sdk/thirdparty/lz4`, the library files `lz4.c` and `lz4.h`, by Yann Collet): BSD 2-Clause.
+- **ZXC** (`sdk/thirdparty/zxc`, by Bertrand Lebonnois and contributors): BSD 3-Clause, with rapidhash under its own
+  licence (`sdk/thirdparty/zxc/THIRD_PARTY_NOTICES`). Both arrived with the base's updates of 2026-11-25.
 - **Dear ImGui** (`app/thirdparty/imgui`, the PC build's overlay): MIT.
 - **The game menu's fonts** (Dear ImGui's `misc/fonts`, embedded in the build by `app/CMakeLists.txt`): ProggyTiny by
   Tristan Grimmer (free, its licence: MIT-style); Roboto by Christian Robertson (Apache License 2.0); Karla by Jonathan

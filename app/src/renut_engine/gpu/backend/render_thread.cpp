@@ -4,6 +4,7 @@
 #include "renut_engine/gpu/backend/render_thread.h"
 #include "renut_engine/gpu/stage_census.h"  // blur-nx (2026-11-17, the Renut audit's census)
 #include "renut_engine/gpu/host_batch.h"  // blur-nx (2026-11-18, the Renut host batch)
+#include "renut_engine/gpu/sasrt_gpu_round.h"  // sasrt-nx (2026-11-20): the second render-thread round
 
 #include <algorithm>
 #include <atomic>
@@ -58,6 +59,11 @@ REXCVAR_DEFINE_BOOL(blur_renut_done_lockfree, true, "Banjo/Renut",
 REXCVAR_DEFINE_BOOL(banjo_renut_prefetch_next, true, "Banjo/Enhancements",
                     "Renut's render thread asks for the next draw's capture (written on the game thread's core) to be "
                     "brought into its cache while it does the draw before it")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// banjo-nx (2026-11-20, render-thread batch, experiment #58): see RunRing.
+REXCVAR_DEFINE_INT32(banjo_renut_ring_spin_us, 0, "Banjo/Renut",
+                     "Experiment: microseconds Renut's render thread looks for new work before it sleeps on an empty "
+                     "ring (0: sleeps at once)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(banjo_renut_wake_batch, 16, "Banjo/Enhancements",
                      "Renut's render thread, when it has caught up and sleeps, is woken by the game's draws only once "
@@ -126,6 +132,12 @@ inline void PrefetchItem(const Item &item) {
     __builtin_prefetch(b + 64);
     __builtin_prefetch(b + 128);
     __builtin_prefetch(b + 192);
+    // sasrt-nx (2026-11-20, sasrt_rt2_ring_prefetch; the second render-thread round's #30): a narrowed delta averages
+    // ~360 bytes in Sonic Transformed's 4-player race (6-7 lines): two lines more.
+    if (sasrt::gpu_round::On(sasrt::gpu_round::kRt2RingPrefetch)) {
+      __builtin_prefetch(b + 256);
+      __builtin_prefetch(b + 320);
+    }
   }
 }
 
@@ -278,11 +290,24 @@ void Execute(Item &item) {
 // consistent: no store-load reordering) is seen by that last look, and one that read it true takes g_mutex before it
 // notifies, so it cannot notify between the look and the wait.
 constexpr size_t kRingRun = 256;
+// banjo-nx (2026-11-20, render-thread batch, experiment #58): with the ring empty, the render thread looks again for up
+// to this many microseconds (a YIELD between looks) before it sleeps: a push in that time is taken without the kernel's
+// sleep and wake (svcWaitForAddress / svcSignalToAddress, tens of microseconds each way). 0: sleep at once, as before.
+// It spends the render thread's core while it looks; measure it (tools/ab_halves.py) before keeping it.
 void RunRing() {
   static const bool batch_clock = REXCVAR_GET(banjo_renut_batch_clock);
   static const bool prefetch = REXCVAR_GET(banjo_renut_prefetch_next);
+  static const int spin_us = REXCVAR_GET(banjo_renut_ring_spin_us);
   uint64_t pos = g_dequeue.load(std::memory_order_relaxed);
   for (;;) {
+    if (spin_us > 0 && !RingReady(pos)) {
+      const Clock::time_point until = Clock::now() + std::chrono::microseconds(spin_us);
+      while (!RingReady(pos) && Clock::now() < until) {
+#if defined(__aarch64__)
+        __asm__ volatile("yield");
+#endif
+      }
+    }
     if (!RingReady(pos)) {
       g_waiting.store(true, std::memory_order_seq_cst);
       bool stopping = false;
@@ -499,9 +524,15 @@ void WakeForWaitLocked() {
 
 // vivapinata-nx (2026-11-11, vivapinata_tiles_once): SetBeforePushHook's function.
 std::atomic<void (*)()> g_before_push{nullptr};
+// banjo-nx (2026-11-23, banjo_renut_tile_twin_merge): a second one (queued.cpp's held tile twin), called first.
+std::atomic<void (*)()> g_before_push2{nullptr};
 
 [[gnu::always_inline]] inline void BeforePush() {
-  if (void (*hook)() = g_before_push.load(std::memory_order_relaxed); hook && !t_render_thread) [[unlikely]]
+  if (t_render_thread)
+    return;
+  if (void (*hook)() = g_before_push2.load(std::memory_order_relaxed)) [[unlikely]]
+    hook();
+  if (void (*hook)() = g_before_push.load(std::memory_order_relaxed)) [[unlikely]]
     hook();
 }
 
@@ -614,6 +645,15 @@ void Push(std::function<void()> work, bool locked, const void *prefetch0 = nullp
 
 void SetBeforePushHook(void (*hook)()) {
   g_before_push.store(hook, std::memory_order_relaxed);
+}
+
+void SetBeforePushHook2(void (*hook)()) {
+  g_before_push2.store(hook, std::memory_order_relaxed);
+}
+
+void RunBeforePushHook(int which) {
+  if (void (*hook)() = (which == 2 ? g_before_push2 : g_before_push).load(std::memory_order_relaxed))
+    hook();
 }
 
 void Queue(std::function<void()> work) {
