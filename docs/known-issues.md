@@ -45,7 +45,19 @@ expense.
   and road alike, so a presentation that honoured alpha would blank the whole picture, not the sky.
 - **Not usable as evidence.** The emulator: its composite's pixel shader has no input variables as Ryujinx
   translates it (the texture coordinates are undefined), which is issue 5 and says nothing about hardware.
-- **Next action.** `test_settings/test10_record_what_is_drawn.toml` on the console: a draw log (one frame in 600)
+- **Lead (2026-11-25, read from the translated shaders and the emulator's draw log; not shown on hardware).**
+  Every sky draw takes its colour from a texture read in the *vertex* shader, and no other draw in the game
+  reads a texture there: vertex shaders `B81D5F05636BF5D0` (the six 128x128 reflection faces), `07B6854FF1652B86`
+  and `A598D6C6A6F2B213` (the scene) sample fetch slot 16, a 32x32 DXT3 gradient, three times with `textureLod`
+  and pass the result as COLOR0. Pixel shader `D80CD43441CAE862` outputs `c50.xyz * c50.w * COLOR0` and nothing
+  else, so a vertex-stage read that returns zero gives exactly a black sky with everything else intact, which is
+  what the console shows (`out/console_runs/hw1/shot_06.jpg`: white walls and lane lines are fine, so the
+  colour-grading LUT is not the cause). In Ryujinx the read works (`out/rdc/emu_sky13/sky_texvals`). The base has
+  a hardware-only fix for vertex-stage reads that is off by default (`banjo_deko3d_vertex_texture_barrier`, a
+  vertex shader reading a texture before its write has landed); whether it applies to a static texture is not
+  known. Console tests 11 (that key) and 12 (that key and `banjo_deko3d_texture_skip = false`) are written.
+- **Next action.** Tests 11 and 12 first: a sky with either names the mechanism. Then
+  `test_settings/test10_record_what_is_drawn.toml` on the console: a draw log (one frame in 600)
   with the resolve trace and a frame picture every 20 s. Compare its menu frame and race frame, draw by draw,
   with the emulator's reference log of the same keys (`out/emu_runs/emu_drawlog14`). Also untested: tests 8
   (no generic shader variants) and 9 (draw caches off), and a docked run.
