@@ -3212,7 +3212,26 @@ namespace plume {
 
         psoDesc.InputLayout = { inputElements.data(), UINT(inputElements.size()) };
 
-        device->d3d->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&d3d));
+        const HRESULT hr = device->d3d->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&d3d));
+        // burnout-nx (2026-11-25): the reason and the input layout of a pipeline D3D12 refuses (stderr, first eight),
+        // to tell a layout the runtime rejects from a shader mismatch without the debug layer.
+        if (FAILED(hr)) {
+            static std::atomic<uint32_t> logged{0};
+            if (logged.fetch_add(1) < 8) {
+                fprintf(stderr, "[plume d3d12] CreateGraphicsPipelineState failed: hr 0x%08X, %u input elements, %u input slots\n",
+                        uint32_t(hr), uint32_t(inputElements.size()), uint32_t(desc.inputSlotsCount));
+                for (const D3D12_INPUT_ELEMENT_DESC &e : inputElements) {
+                    fprintf(stderr, "[plume d3d12]   %s%u format %d slot %u offset %u class %d step %u\n",
+                            e.SemanticName ? e.SemanticName : "(null)", e.SemanticIndex, int(e.Format), e.InputSlot,
+                            e.AlignedByteOffset, int(e.InputSlotClass), e.InstanceDataStepRate);
+                }
+                for (uint32_t i = 0; i < desc.inputSlotsCount; i++) {
+                    fprintf(stderr, "[plume d3d12]   slot %u stride %u class %d\n", desc.inputSlots[i].index,
+                            desc.inputSlots[i].stride, int(desc.inputSlots[i].classification));
+                }
+                fflush(stderr);
+            }
+        }
     }
 
     D3D12GraphicsPipeline::~D3D12GraphicsPipeline() {
