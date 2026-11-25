@@ -1,0 +1,4 @@
+# burnout-nx (Burnout Revenge on the Switch, Renut's renderer on deko3d): the player's settings file.
+# The NRO has its full settings compiled in (app/burnout_switch_defaults.toml); this file, renut.toml next to the NRO,
+# is read over them. Delete it and the next start writes the default one again. Any key the build knows can be added.
+frame_cap = "Off"

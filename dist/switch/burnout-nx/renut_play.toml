@@ -1,0 +1,8 @@
+# burnout-nx: renut.toml for playing, with the render-thread diagnostics off. Copy over renut.toml next to the NRO.
+# (These keys are off in the built-in settings as well; the file states it, so a test config left on the card cannot
+# keep them on.)
+frame_cap = "Off"
+banjo_renut_diag_resolve_trace = false
+banjo_renut_diag_gpu_shaders = false
+banjo_renut_diag_terrain = false
+banjo_renut_diag_draw_log_s = 0

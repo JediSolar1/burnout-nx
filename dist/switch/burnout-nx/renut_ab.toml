@@ -1,0 +1,9 @@
+# burnout-nx: renut.toml with an in-run A/B list for console measurements. Copy over renut.toml next to the NRO.
+# Every 30 s the renderer turns the next target of the list off for 30 s and back on; the log's "[renut A/B]" lines
+# give each target's frame time in both halves. Target 1 is the control: it does nothing on the Switch (a Vulkan-only
+# key), so its two halves show the run's own noise. Add the targets under test before the control, for example
+# "25,28,1". Stand still in one place, or drive the same stretch, for ten minutes or more. Measure the everyday build,
+# never the guard build. docs/off-by-default.md (the base's) names the targets.
+frame_cap = "Off"
+banjo_renut_ab_targets = "1"
+banjo_renut_ab_s = 30
