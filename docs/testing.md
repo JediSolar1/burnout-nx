@@ -80,6 +80,15 @@ build in `out/packages`. Only with the owner's go-ahead for that run.
 Fetch afterwards (with the game closed): `logs/renut_001.log`, `logs/deko3d.log`, `logs/rex_stderr.log`,
 `logs/rex/rex_profile.log`, and screenshots of the race, a menu and the keyboard.
 
+**Result (owner, 2026-11-25, handheld):** sky and menu backgrounds still black; settings tests 1 to 6 changed
+nothing. The keyboard was not reported on.
+
+**The run to ask for next** is the recording one: copy `test_settings/test10_record_what_is_drawn.toml` over
+`renut.toml`, stay a minute on a menu with a black background, then drive a minute with the sky in view. Fetch the
+newest `renut_NNN.log` and the pictures in `capturas`. The log lists every draw, clear and resolve of one frame in
+600 (`[drawlog]`), to compare with the emulator's reference log (`out/emu_runs/emu_drawlog14`, same keys). The
+draw log's keys are `banjo_renut_diag_draw_log_s`, `_until_s`, `_every` and `banjo_renut_diag_resolve_trace`.
+
 ## 3. Acceptance for "functional"
 
 1. Console, everyday build: boot, intro, create and load a player file, one event of each type, results, save,
