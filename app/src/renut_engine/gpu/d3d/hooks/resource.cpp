@@ -1047,6 +1047,11 @@ u32 ShadowFor(u32 foreign, u32 size) {
   if (shadow) {
     g_shadow_of[foreign] = shadow;
     g_shadow_origin[shadow] = foreign;
+    // burnout-nx (2026-11-25): shadows are never freed (one per distinct game-built header address). Their count is
+    // logged at every power of two from 256 on, to measure the growth over a long session (docs/known-issues.md, 7).
+    const size_t n = g_shadow_of.size();
+    if (n >= 256 && (n & (n - 1)) == 0)
+      RGPU_INFO("[burnout] shadow headers: {} ({} KiB of the record heap)", n, n * 0x40 / 1024);
   }
   return shadow;
 }
