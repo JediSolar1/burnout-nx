@@ -24,6 +24,19 @@ changed. Every status claim carries one of these marks:
 The two files that stay current after this page goes stale are `burnout-nx/docs/burnout-notes.md` (findings and
 decisions) and `burnout-nx/docs/burnout-progress.md` (the chronological log, read it to its end).
 
+**Changes since the snapshot (2026-11-24/25), each [seen] in a build or capture unless marked:**
+
+- **Black sky: cause found and fixed.** XDK 2.0.2417's CreateIndexBuffer takes format 0 or 1; Renut's hook read the
+  reference XDK's format and gave 16-bit buffers no byte swap. The sky dome's indices were garbled: collapsed on
+  deko3d (black), garbage on PC Vulkan (grey and streaked, so the PC sky was never a correct reference). Fix in
+  `hooks/resource.cpp`; verified on PC Vulkan with RenderDoc; console check outstanding [untested on hardware].
+- **Name-entry keypad: cause found and fixed** in `sdk/src/kernel/xam/xam_ui_switch.cpp` (the game asks with flags
+  0x30000064; letters were dropped whenever digits were asked) [untested on hardware].
+- **The everyday Switch build** has the renderer hooks again and builds [not run].
+- **Emulator's black 3D scene:** every pass is right up to the final colour-grading draw, which writes zero in
+  Ryujinx; Ryujinx shows one of its four textures missing. The stale-constant theory (section 7.2) is withdrawn: with
+  ring uploads the bloom passes are right, and the pushed-constant verifier reports 0 wrong registers.
+
 ---
 
 ## 1. Purpose and current status

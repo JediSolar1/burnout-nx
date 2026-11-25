@@ -64,6 +64,11 @@ try:
                 seen = set()
                 for used in st.GetReadOnlyResources(stage, False):
                     d = used.descriptor
+                    # burnout-nx (2026-11-25): RDC_ALL=1 lists every slot, empty ones and repeats included
+                    if os.environ.get("RDC_ALL") == "1":
+                        acc = used.access
+                        say("   slot", getattr(acc, "index", "?"), "array", getattr(acc, "arrayElement", "?"),
+                            "resource", int(d.resource), "null" if d.resource == rd.ResourceId.Null() else "")
                     if d.resource == rd.ResourceId.Null() or int(d.resource) in seen:
                         continue
                     seen.add(int(d.resource))

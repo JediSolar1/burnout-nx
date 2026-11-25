@@ -13,11 +13,11 @@ Work in progress. Not a release; there is no package to download.
 
 | Path | State | Evidence |
 | --- | --- | --- |
-| PC, Renut on Vulkan | Intro movie, menus, a Traffic Attack race with HUD, results, back to the event menu, 300 s with no error line | logged run, not repeated on the current revision |
+| PC, Renut on Vulkan | Intro movie, menus, a Traffic Attack race with HUD, replay, results, back to the event menu; 330 s, no error line. The sky dome now draws correctly (it was garbled before the index-buffer fix of 2026-11-25) | reproduced 2026-11-25 (run `sky2`, RenderDoc `sky3`) |
 | PC, SDK's emulated GPU (diagnostic reference) | Boots, videos, save and load, races | logged |
 | PC, Renut on D3D12 | Broken at the race (three pipelines fail, then a crash) | logged |
-| Switch NRO in Ryujinx | Title, save and load, menus, a race. Emulator-only picture faults: movies black, scene often black | logged |
-| Switch NRO on a console | One run of the guard build: boot, movies, new player file, menus, a full race, replay, results. No crash. Faults: sky black, menu backgrounds black, name entry shows a numeric keypad | logged |
+| Switch NRO in Ryujinx | Title, save and load, menus, a race, pause, replay, results; no crash, 0 machine-copy differences. Emulator-only picture fault: the 3D scene is black (the final colour-grading draw writes zero) | reproduced 2026-11-25 (runs `emu_verify10`, `emu_sky11`) |
+| Switch NRO on a console | One run of an earlier guard build: boot, movies, new player file, menus, a full race, replay, results. No crash. Faults then: sky black, menu backgrounds black, name entry a numeric keypad. The sky and keyboard are fixed in source since and not yet tried on a console | logged 2026-11-24 |
 | Machine copies of hot functions | 241 made; 216 reached on PC and up to 215 on ARM, 0 differences | logged |
 | Performance, PGO, release package | Not started | |
 
