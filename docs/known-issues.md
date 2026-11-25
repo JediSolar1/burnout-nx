@@ -7,7 +7,7 @@ expense.
 | # | Issue | Priority | Where seen |
 | --- | --- | --- | --- |
 | 1 | Sky black in races | **Fixed**, confirmed on the console 2026-11-25 (index buffers) | was hardware and PC |
-| 2 | Menu backgrounds black | Fixed in source 2026-11-25 (movies decoded by FFmpeg); shown in the emulator, console check outstanding | hardware, emulator |
+| 2 | Menu backgrounds black | **Fixed**, confirmed on the console 2026-11-25 (movies decoded by FFmpeg; on the branch `base-sync`) | was hardware, emulator |
 | 3 | Name entry shows a numeric keypad | P1, fixed in source 2026-11-25; console check outstanding | hardware |
 | 4 | Bloom down-sample with another draw's constants | P2: with ring uploads the bloom passes are right; pushed-constant verify reports 0 errors | emulator capture |
 | 5 | Movies black; whole 3D scene black (the final colour-grade draw writes zero; no movie quad is drawn) | P2 | emulator only |
@@ -19,6 +19,7 @@ expense.
 | 11 | Custom soundtrack calls log errors; music unchecked | P2 | all |
 | 12 | Only one event type played | P1 | all |
 | 13 | Release packaging: the package script and settings files are Burnout's now; the web installer is not | P1 | n/a |
+| 14 | Split-screen multiplayer drops frames (12 to 18 fps in the owner's session, on the guard build) | P1: main thread at 94.5 %; one speed-up made, not measured on a console | hardware |
 
 ## 1. Sky black in races
 
@@ -109,7 +110,10 @@ expense.
   frame's bytes at GetData. **Verified:** PC mode 2, 240 frames of five movies, 0 samples differ from the
   game's decoder (run `wmv_cmp3`); PC mode 1, the scripted route, 4.6 to 4.9 ms a frame, no error (`wmv_ff1`);
   emulator, the Switch guard build: the Save/Load menu shows its background and the quad-list counter is
-  non-zero from the intro on, where it was 0 (`emu_wmv16`). **Not yet seen on a console.**
+  non-zero from the intro on, where it was 0 (`emu_wmv16`).
+- **Console (2026-11-25, runs `hw4`, everyday build `9EADCFC9...`, docked, 30 fps cap).** The Save/Load menu
+  shows its background (`hw4/ev2_menu2.jpg`) and the owner reports the menus working. FFmpeg takes 16.6 to
+  18.4 ms a frame at 30 frames a second, about half a core; 0 frames failed or damaged.
 - **Earlier plan, superseded.** Run the everyday build on a console (never run; the guard build's checks cost CPU). If the
   menus show, done. If not: measure the decoder (the profile's stack sampling on that thread), then either
   machine copies of its hot functions, or a native WMV3 decode behind `CCalMoviePlayer` (the base had one for
@@ -201,3 +205,23 @@ the machine copies no route reaches.
 
 `dist/switch/README.txt`, `tools/package_switch.ps1`, `tools/forwarder/*` and most of `docs/` outside the
 `burnout-*` pages still describe Beautiful Katamari. The web installer's `game.json` for this game does not exist.
+
+## 14. Split-screen multiplayer drops frames
+
+- **Report (owner, 2026-11-25).** Multiplayer drops frames on the console.
+- **Measured from that session** (`out/console_runs/hw4/owner_renut.log`, `owner_rex_profile.log`; the guard build
+  `24D27459...`, which is slow by design, docked at 1080, stack samples on): 12 to 18 fps for about five minutes;
+  render thread busy 35 to 48 ms a frame in the log's own count, GPU 8 to 9 ms. Per thread: the game's main
+  thread 94.5 % of a core, the audio worker 68 % (`sub_8256D640` half of it, `sub_82582E28` 17 %), the render
+  thread 53 %, the XMA decoder 15 %. The GPU is not the limit; the main thread is.
+- **On the main thread:** `ShadowHeader` 8.3 % (this port's own code: two locks and two hash lookups at every
+  texture and stream bind), `CaptureDelta` 5.4 %, `SetShaderConstantsF` 2.7 %, the mutex calls 4.5 %, then the
+  game's own functions at 1 to 3 % each.
+- **Done (2026-11-25, in source, not measured on a console).** `ShadowHeader`'s common path without a lock: the
+  header-to-shadow pair in a table of atomic words, and the kind a shadow was made for in the shadow's last word
+  (`hooks/resource.cpp`). PC route clean (`shadowfast1`), emulator guard run to the race with 0 differences
+  (`emu_shadow17`). Everyday NRO `1FB23F59...` kept in `out/builds_archive`, not on the console.
+- **Next action.** Repeat the split-screen session on an everyday build with stack samples: the guard build's
+  numbers do not count for speed. Then PGO (needs the owner's word), which is the base's largest known CPU gain,
+  and the audio worker's two functions.
+- **Done when.** Split screen holds its frame cap on a console.
