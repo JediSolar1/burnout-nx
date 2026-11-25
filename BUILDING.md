@@ -25,6 +25,12 @@ Nothing is downloaded by the build (`FETCHCONTENT_FULLY_DISCONNECTED=ON`).
 Paths: keep the repository on a path without spaces. Build folders embed absolute paths, so a moved repository
 needs its build folders configured again.
 
+Cloning on Windows: the longest tracked path is 160 characters, so a clone into a folder whose own path is longer
+than about 95 characters fails half way ("Filename too long", then an empty index). Clone into a short path, or
+with `git clone -c core.longpaths=true <url>`. Checked 2026-11-25: with that option a fresh clone of `main` checks
+out all 23,396 files (465 MB) with a clean status. A fresh clone holds no game input and no generated code: sections
+2 and 3 produce them, and nothing builds before that.
+
 ### Local paths
 
 `tools\pc_env.bat` sets the toolchain. Its defaults are the standard install locations:

@@ -39,6 +39,10 @@ boundaries, call counts, profile sample counts) with the reasoning behind them.
    of numeric literals. Binary: three small files inherited from the base (`app/icon/app.aps`, two forwarder
    `.npdm`). Numeric arrays: the SDK's and renderer's own host shader bytecode, PowerPC estimate tables, locale
    tables and the forwarder metadata, all inherited from the base unchanged. None in a file this port changed.
+   Inside the vendored trees (found by the fresh-clone check of 2026-11-25): six prebuilt third-party files that
+   their upstream projects ship, `VmaSample_Release_vs2022.exe` (twice, under plume's and the SDK's copy of the
+   Vulkan Memory Allocator) and four `dummy_library_*.dll` test fixtures of the Vulkan loader. Not game-derived and
+   not built here; nothing uses them, so they can be deleted if the owner prefers a repository without binaries.
 6. **Secrets and personal details.** All candidates were scanned for token and private-key patterns (none) and for
    user names, home paths, drive layouts and private network addresses. Hits in this port's own pages were replaced
    with placeholders. Remaining hits are in upstream third-party files (documentation examples) and in the base's
