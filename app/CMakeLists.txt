@@ -1007,7 +1007,7 @@ if(REXGLUE_PLATFORM_SWITCH)
     # index, the DLC read in place and the collection screen's tile fix.
     rexglue_switch_add_nro(renut
         NAME "${RENUT_GAME_NAME}"  # port 193: set once, above
-        AUTHOR "ChanseyIsTheBest"
+        AUTHOR "JediSolar"  # burnout-nx (2026-11-25, the owner's request): the port's author; the icon is tools/switch/icon
         VERSION "0.0.1-dev"
         ${RENUT_ICON_ARG})
 endif()
