@@ -76,3 +76,7 @@ boundaries, call counts, profile sample counts) with the reasoning behind them.
 - Do not add CI that needs the game or uploads build outputs.
 - Do not attach NROs, ELFs, shader packages or captures to issues, pull requests or releases.
 - Describe a picture fault in words, with draw and shader identifiers. Do not attach the screenshot.
+
+## The NRO's icon (owner's decision, 2026-11-25)
+
+`tools/switch/icon/burnout_icon.jpg` (256x256) is the game's cover art, supplied by the owner, who decided on 2026-11-25 that it is the one such picture this private repository may hold. It is the only exception to the rule above; nothing else of the game's goes in. Remove it before the repository is ever made public.
