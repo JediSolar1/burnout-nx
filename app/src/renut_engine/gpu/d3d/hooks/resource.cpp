@@ -1109,7 +1109,7 @@ be_u32 *ShadowHeader(u32 foreign, u32 common, bool texture, u32 *shadow_out) {
 // The binds of Renut's own records (BindSwap, after Release).
 std::mutex g_bind_mutex;
 constexpr u32 kBindSlots = 54;
-u32 g_bind_slot[kBindSlots] = {};
+std::atomic<u32> g_bind_slot[kBindSlots];
 std::unordered_map<u32, u32> g_bind_count;
 std::unordered_set<u32> g_bind_deferred;  // released by the game while bound: destroyed at the last unbind
 
@@ -1177,16 +1177,36 @@ u32 Release(u32 resource) {
 void BindSwap(u32 slot, u32 now) {
   if (slot >= kBindSlots)
     return;
+  // burnout-nx (2026-11-25, the console profiles of the race and of a split-screen session: this lock, the count's
+  // map and its allocations were about 5 % of the game's main thread): a shadow of a game-built header is never
+  // destroyed, so its binds need no count, and most binds are of shadows. A shadow is known by its reference word,
+  // set once far from zero (kShadowReferences; a record of Renut's own never comes near it). A bind that neither
+  // brings nor displaces a counted record now takes no lock and touches no map; the slot is an atomic word, so each
+  // caller settles the record its own exchange displaced.
+  const auto uncounted = [](u32 r) { return !r || LoadU32(r + 4) >= (kShadowReferences >> 1); };
+  if (g_bind_slot[slot].load(std::memory_order_relaxed) == now)
+    return;
   u32 destroy = 0;
-  {
+  if (uncounted(now)) {
+    const u32 previous = g_bind_slot[slot].exchange(now, std::memory_order_acq_rel);
+    if (previous == now || uncounted(previous))
+      return;
     std::lock_guard lock(g_bind_mutex);
-    const u32 previous = g_bind_slot[slot];
+    if (const auto it = g_bind_count.find(previous); it != g_bind_count.end()) {
+      if (it->second && --it->second == 0) {
+        g_bind_count.erase(it);
+        if (g_bind_deferred.erase(previous))
+          destroy = previous;
+      }
+    }
+  } else {
+    std::lock_guard lock(g_bind_mutex);
+    const u32 previous = g_bind_slot[slot].exchange(now, std::memory_order_acq_rel);
     if (previous == now)
       return;
-    g_bind_slot[slot] = now;
-    if (now && OwnsHeader(now))  // (a shadow counts too: harmless, its own count never reaches zero)
+    if (OwnsHeader(now))
       ++g_bind_count[now];
-    if (previous) {
+    if (!uncounted(previous)) {
       if (const auto it = g_bind_count.find(previous); it != g_bind_count.end()) {
         if (it->second && --it->second == 0) {
           g_bind_count.erase(it);
