@@ -1041,6 +1041,16 @@ bool ForeignHeader(u32 va) {
 constexpr u32 kShadowCacheSize = 8192;
 std::atomic<uint64_t> g_shadow_cache[kShadowCacheSize];
 inline u32 ShadowCacheIndex(u32 foreign) { return ((foreign >> 2) * 0x9E3779B1u) >> 19; }
+// burnout-nx (2026-11-27, the console profile of the owner's split-screen session on the PGO build: the three
+// Burnout...Header functions 7.0 % of the game's main thread at about 2,800 draws a frame): a header that has a
+// shadow is a game-built one and stays one. Renut's own records all come from its record heap (AllocHeader,
+// records::Make), never from the game's memory, so an address in the table cannot turn into a record of Renut's
+// own; the table answers before the two registry lookups of ForeignHeader.
+inline bool ForeignHeaderFast(u32 va) {
+  if (va && u32(g_shadow_cache[ShadowCacheIndex(va)].load(std::memory_order_relaxed) >> 32) == va)
+    return true;
+  return ForeignHeader(va);
+}
 
 u32 ShadowFor(u32 foreign, u32 size) {
   const uint64_t cached = g_shadow_cache[ShadowCacheIndex(foreign)].load(std::memory_order_relaxed);
@@ -2072,7 +2082,7 @@ BANJO_RENUT_HOOK(sub_82384ED0, D3DQuery_GetData_hook);       // D3DQuery_GetData
 namespace renut::gpu::native {
 
 u32 BurnoutTextureHeader(u32 texture) {
-  if (!ForeignHeader(texture))
+  if (!ForeignHeaderFast(texture))
     return texture;
   const auto *f = GuestPtr<const be_u32>(texture);
   u32 shadow = 0;
@@ -2087,7 +2097,7 @@ u32 BurnoutTextureHeader(u32 texture) {
 }
 
 u32 BurnoutVertexBufferHeader(u32 buffer) {
-  if (!ForeignHeader(buffer))
+  if (!ForeignHeaderFast(buffer))
     return buffer;
   const auto *f = GuestPtr<const be_u32>(buffer);
   u32 shadow = 0;
@@ -2102,7 +2112,7 @@ u32 BurnoutVertexBufferHeader(u32 buffer) {
 }
 
 u32 BurnoutIndexBufferHeader(u32 buffer) {
-  if (!ForeignHeader(buffer))
+  if (!ForeignHeaderFast(buffer))
     return buffer;
   const auto *f = GuestPtr<const be_u32>(buffer);
   if (!f)
