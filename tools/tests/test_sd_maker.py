@@ -162,6 +162,27 @@ class SdMakerTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(package, "renut.toml.bak")))
         self.assertTrue(os.path.isfile(os.path.join(package, "logs", "rex", "stacks_profile.flag")))
 
+    def test_build_path_leaves_no_pc_index(self):
+        # The build itself is replaced: it only does what the PC tools do beside game_root, and hands back an NRO.
+        seen = {}
+
+        def fake_build(repo, game_root, job, deko3d_tools=None):
+            seen["game_root"] = game_root
+            cache = os.path.join(os.path.dirname(game_root), "cache")
+            os.makedirs(cache)
+            with open(os.path.join(cache, "vfs_index_game_root.bin"), "wb") as fh:
+                fh.write(b"pc index")
+            return self.nro
+
+        saved, sd_maker.build_nro = sd_maker.build_nro, fake_build
+        try:
+            package = sd_maker.make_sd(self.image, os.path.join(self.dir, "sd"), Quiet(), build=True)
+        finally:
+            sd_maker.build_nro = saved
+        self.assertTrue(os.path.isfile(os.path.join(seen["game_root"], "default.xex")))   # extracted before the build
+        self.assertFalse(os.path.exists(os.path.join(package, "cache")))
+        self.assertTrue(sd_maker.is_nro(os.path.join(package, "burnout-nx.nro")))
+
     def test_not_an_nro(self):
         with open(self.nro, "wb") as fh:
             fh.write(b"not an nro at all, just some text")

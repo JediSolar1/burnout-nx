@@ -32,7 +32,9 @@ git: `game_root` and the NRO hold the game.
      shaders), the Switch shader package and the everyday Switch build. It needs every tool of BUILDING.md section 1
      (the window's "Check tools" button lists them), about 60 GB of disk and a few hours the first time. Later runs
      skip code generation and the passes (recorded in `out\sd_maker\stamp.json`) and the builds are incremental.
-     The full output of each run is in `out\sd_maker\build_<time>.log`.
+     The full output of each run is in `out\sd_maker\build_<time>.log`. The PC tools read the game through
+     `app\assets` and leave a file index beside it (`cache\vfs_index_game_root.bin`); the tool takes that file out
+     of the destination again, so the console writes its own at the first start.
 4. **Writes `renut.toml`**: player settings (no logs, no counter) or tester settings (frame-rate counter, logs,
    profile files and `logs\rex\stacks_profile.flag`), the same two kinds as [releases.md](releases.md). A
    `renut.toml` already there is kept unless you untick the box.

@@ -590,7 +590,20 @@ def make_sd(image, destination, job, nro_source=None, build=False, repo=REPO, se
     game_root = os.path.join(package_dir, "game_root")
     extract_game(disc, game_root, job)
     if build:
-        nro = build_nro(repo, game_root, job, deko3d_tools=deko3d_tools)
+        # The PC tools that read the game through app/assets (the generator, the PC app) leave their file index next
+        # to the game folder: cache/vfs_index_game_root.bin, with this PC's view of the files. It is not the
+        # console's: when this run made it, it is taken out again so the console writes its own at the first start.
+        index = os.path.join(package_dir, "cache", "vfs_index_game_root.bin")
+        index_was_there = os.path.exists(index)
+        try:
+            nro = build_nro(repo, game_root, job, deko3d_tools=deko3d_tools)
+        finally:
+            if not index_was_there and os.path.isfile(index):
+                os.remove(index)
+                try:
+                    os.rmdir(os.path.dirname(index))
+                except OSError:
+                    pass
     placed, sha = place_nro(nro, package_dir, job)
     write_settings(package_dir, settings, keep_settings, job)
     info = [
