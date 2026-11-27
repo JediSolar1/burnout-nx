@@ -29,6 +29,8 @@ struct Request {
   bool traffic = true;
 };
 
+// The mod's switch (the burnout_single_event key; the game menu's Mods tab).
+bool Enabled();
 // True while the game's main menu is the current menu state (its update ran within the last half second).
 bool AtMainMenu();
 // Queues the event (any thread). It starts at the main menu's next update; elsewhere it waits until the main menu.

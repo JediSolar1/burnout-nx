@@ -778,6 +778,21 @@ void GameMenuDialog::LoadMods() {
       return;
   const std::vector<rex::filesystem::ModInfo> mods = rex::filesystem::ListMods();
   mods_.clear();
+  {
+    // The mods compiled into the program: a key each, live, written to the player's file when not the default.
+    Setting s;
+    s.label = "Single Event Mod  (built in)";
+    s.key = "burnout_single_event";
+    s.always_in_file = false;
+    s.choices = OnOff();
+    s.choices[0].label = Tr(C_ON);
+    s.choices[1].label = Tr(C_OFF);
+    s.default_choice = 0;
+    s.value = s.running = std::max(0, FindChoice(s, CurrentRaw(s)));
+    s.help = "One-player events of any mode on any track, outside the World Tour (after Nahelam's PS2 Single Event "
+             "Mod). Part of the program, not a folder in mods. Off: the Singleplayer tab starts nothing.";
+    mods_.push_back(std::move(s));
+  }
   for (const rex::filesystem::ModInfo& m : mods) {
     Setting s;
     s.label = m.version.empty() ? m.name : m.name + "  " + m.version;
@@ -853,6 +868,8 @@ void GameMenuDialog::MakeSingleRows() {
 }
 
 void GameMenuDialog::StartSingleEvent() {
+  if (!burnout::single_event::Enabled())
+    return;  // switched off in the Mods tab (the footer says so)
   auto value = [&](const char* key) {
     for (const Setting& s : single_)
       if (s.key == key)
@@ -953,12 +970,18 @@ void GameMenuDialog::Save() {
   // burnout-nx (2026-11-27): the Mods tab's rows go to mods.ini (the whole list, in its order), not the player's file.
   bool mods_dirty = false;
   for (Setting& s : mods_) {
+    if (s.key.rfind("mod:", 0) != 0) {  // a built-in mod's key: the player's file
+      collect(s);
+      continue;
+    }
     mods_dirty |= s.dirty;
     s.dirty = false;
   }
   if (mods_dirty) {
     std::vector<rex::filesystem::ModInfo> mods;
     for (const Setting& s : mods_) {
+      if (s.key.rfind("mod:", 0) != 0)
+        continue;
       rex::filesystem::ModInfo m;
       m.folder = s.key.substr(4);  // "mod:"
       m.enabled = s.value == 0;
@@ -1116,7 +1139,7 @@ void GameMenuDialog::OnDraw(ImGuiIO& io) {
       DrawSettingsRows(settings_, false, 0);
     else if (tab_ == kAchievements)
       DrawAchievements();
-    else if (tab_ == kMods && mods_.empty())
+    else if (tab_ == kMods && mods_.empty())  // (never now: the built-in mods' rows)
       DrawNoMods();
     else if (tab_ == kMods)
       DrawSettingsRows(mods_, false, 0);
@@ -1466,6 +1489,8 @@ void GameMenuDialog::DrawFooter(float height) {
   std::string single_help;  // burnout-nx (2026-11-26): the row's help, then where the game is and the last result
   if (tab_ == kSingle && row_[kSingle] < int(single_.size())) {
     single_help = single_[size_t(row_[kSingle])].help;
+    if (!burnout::single_event::Enabled())
+      single_help += "  The Single Event Mod is OFF (Mods tab).";
     single_help += burnout::single_event::AtMainMenu() ? "  The main menu is showing."
                                                         : "  The main menu is NOT showing: a started event waits for it.";
     const std::string last = burnout::single_event::LastResult();

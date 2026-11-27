@@ -17,13 +17,23 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 
 #include <fmt/format.h>
+#include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
 #include <rex/ppc/func.h>
+
+REXCVAR_DEFINE_BOOL(burnout_single_event, true, "Mods",
+                    "The Single Event mod (built in): one-player events of any mode on any track, outside the World "
+                    "Tour. The game menu's Mods tab switches it.");
+REXCVAR_DEFINE_STRING(burnout_single_event_autostart, "", "Mods",
+                      "A test aid: an event started by itself the first time the main menu is reached, as "
+                      "\"mode,location,route,class,car,colour,rivals,traffic\" in the Singleplayer tab's row numbers "
+                      "from 0 (traffic 1 or 0), e.g. \"0,1,0,0,0,0,5,1\". Empty: none.");
 
 REX_EXTERN(__imp__sub_8220E140);  // CB4MainMenuState::Action (this, action, owner, data, user)
 REX_EXTERN(__imp__sub_82206500);  // the developers' event menu state's Action
@@ -136,6 +146,8 @@ void Run(PPCContext& ctx, uint8_t* base, const Request& r) {
 
 }  // namespace
 
+bool Enabled() { return REXCVAR_GET(burnout_single_event); }
+
 bool AtMainMenu() { return NowMs() - g_menu_update_ms.load(std::memory_order_relaxed) < 500; }
 
 void Start(const Request& request) {
@@ -172,6 +184,22 @@ REX_HOOK_RAW(sub_8220E140) {
     return;
   }
   g_menu_update_ms.store(NowMs(), std::memory_order_relaxed);
+  if (!Enabled()) {
+    return;
+  }
+  static bool autostart_done = false;
+  if (!autostart_done) {
+    autostart_done = true;
+    const std::string text = REXCVAR_GET(burnout_single_event_autostart);
+    int v[8] = {};
+    if (!text.empty() &&
+        std::sscanf(text.c_str(), "%d,%d,%d,%d,%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]) == 8) {
+      Request r;
+      r.mode = v[0], r.location = v[1], r.route = v[2], r.car_class = v[3], r.car = v[4], r.colour = v[5];
+      r.rivals = v[6], r.traffic = v[7] != 0;
+      Start(r);
+    }
+  }
   Request request;
   {
     std::lock_guard lock(g_mutex);
