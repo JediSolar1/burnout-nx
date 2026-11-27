@@ -50,3 +50,4 @@ A release holds no game files. Its README tells the user to put their own extrac
 
 | Number | Date | Source | What it is |
 | --- | --- | --- | --- |
+| 0.0.1 (debug-beta, playable-beta) | 2026-11-27 | `main` `178b9556`, `app/out/switch-pgo-use`, PGO cycle 2; stripped ELF SHA-256 `A06A4CA3...` | The first numbered pair: native movie decode, the sky and keyboard fixes, the bind fast paths, a profile trained on split screen and World Tour. Made before this exact code had run on a console; the console check is recorded in `burnout-progress.md` |
