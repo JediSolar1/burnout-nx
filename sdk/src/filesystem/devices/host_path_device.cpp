@@ -277,6 +277,88 @@ Entry* HostPathDevice::ResolvePath(const std::string_view path) {
   return current_entry;
 }
 
+HostPathDevice::OverlayCount HostPathDevice::Overlay(const std::filesystem::path& folder,
+                                                     const std::vector<std::string>& skip_at_top) {
+  OverlayCount count;
+  if (!root_entry_) {
+    return count;
+  }
+  auto global_lock = global_critical_region_.Acquire();
+  OverlayInto(static_cast<HostPathEntry*>(root_entry_.get()), folder, &skip_at_top, 0, &count);
+  g_inputs_in_tree.fetch_add(count.added, std::memory_order_relaxed);
+  return count;
+}
+
+void HostPathDevice::OverlayInto(HostPathEntry* into, const std::filesystem::path& folder,
+                                 const std::vector<std::string>* skip, int depth, OverlayCount* count) {
+  if (depth > 32) {
+    REXFS_WARN("[mods] {} is nested too deep: not read further", rex::path_to_utf8(folder));
+    return;
+  }
+  auto child_infos = rex::filesystem::ListFiles(folder);
+  // Of several files here answering for one game name, the best (AnswerRank's first) is laid last, so it stays.
+  std::stable_sort(child_infos.begin(), child_infos.end(), [](const auto& a, const auto& b) {
+    return AnswerRank(rex::path_to_utf8(a.name)) > AnswerRank(rex::path_to_utf8(b.name));
+  });
+  for (auto& info : child_infos) {
+    const std::string host_name = rex::path_to_utf8(info.name);
+    if (skip && std::any_of(skip->begin(), skip->end(), [&](const std::string& name) {
+          return rex::string::utf8_equal_case(name, host_name);
+        })) {
+      continue;
+    }
+    const auto full_path = folder / info.name;
+    if (info.type == rex::filesystem::FileInfo::Type::kDirectory) {
+      auto* existing = into->GetChild(host_name);
+      if (existing && !(existing->attributes() & kFileAttributeDirectory)) {
+        REXFS_WARN("[mods] {} is a folder where the game has a file: left out", rex::path_to_utf8(full_path));
+        continue;
+      }
+      auto* directory = static_cast<HostPathEntry*>(existing);
+      const bool made = directory == nullptr;
+      if (made) {
+        directory = HostPathEntry::Create(this, into, full_path, info);
+        if (!directory) {
+          continue;
+        }
+        into->children_.push_back(std::unique_ptr<Entry>(directory));
+      }
+      OverlayInto(directory, full_path, nullptr, depth + 1, count);
+      // A folder only a mod has: read in full just now, as PopulateEntry's (and with its rule for an empty list).
+      if (made && !directory->children_.empty()) {
+        directory->children_complete_ = true;
+      }
+      continue;
+    }
+
+    auto* entry = HostPathEntry::Create(this, into, full_path, info);
+    if (!entry) {
+      continue;
+    }
+    std::unique_ptr<Entry> owned(entry);
+    const std::string guest_name = entry->name();  // NAME for NAME.lz4b and the like
+    auto same_name = [&](const std::unique_ptr<Entry>& child) {
+      return child->name().size() == guest_name.size() && rex::string::utf8_equal_case(child->name(), guest_name);
+    };
+    auto& children = into->children_;
+    if (std::any_of(children.begin(), children.end(), [&](const std::unique_ptr<Entry>& child) {
+          return same_name(child) && (child->attributes() & kFileAttributeDirectory);
+        })) {
+      REXFS_WARN("[mods] {} is a file where the game has a folder: left out", rex::path_to_utf8(full_path));
+      continue;
+    }
+    // Every entry answering for this name goes (the game's, an earlier mod's): GetChild takes the first match.
+    const size_t before = children.size();
+    children.erase(std::remove_if(children.begin(), children.end(), same_name), children.end());
+    if (children.size() != before) {
+      ++count->replaced;
+    } else {
+      ++count->added;
+    }
+    children.push_back(std::move(owned));
+  }
+}
+
 void HostPathDevice::PopulateEntry(HostPathEntry* parent_entry) {
   auto child_infos = rex::filesystem::ListFiles(parent_entry->host_path());
   // rr6-nx (2026-11-21): children in AnswerRank's order, so Entry::GetChild finds a re-encoded file before

@@ -4,7 +4,8 @@
 //
 // Tabs: Settings (the player's file's nine keys and rumble), Achievements (the game's own list, names, gamerscores and
 // images, read from its default.xex at run time: nothing of the game's is in the NRO), P1 to P4 Controls (the Switch
-// buttons that press each Xbox 360 button, input_p1_* ... input_p4_*).
+// buttons that press each Xbox 360 button, input_p1_* ... input_p4_*), Mods (burnout-nx, 2026-11-27: the folders in
+// mods/ next to the executable, each On or Off for the next start; rex/filesystem/mods.h).
 //
 // - Opened by A+B+X+Y+L+R held together (switch_input_driver.cpp sends F8, this dialog's bind; F8 on the PC too).
 //   The six buttons still held are ignored until they are released.
@@ -79,11 +80,12 @@ class GameMenuDialog : public rex::ui::ImGuiDialog {
 
  private:
   enum class State { kClosed, kOpening, kOpen, kClosing };
-  enum Tab { kSettings, kAchievements, kP1, kP2, kP3, kP4, kTabCount };
+  enum Tab { kSettings, kAchievements, kP1, kP2, kP3, kP4, kMods, kTabCount };
 
   void Open();
   void BeginClose();
   void LoadValues();
+  void LoadMods();  // burnout-nx (2026-11-27): the Mods tab's rows from the mods folder and mods.ini
   void Change(Setting& s, int step);
   void Apply(Setting& s);
   void Save();
@@ -96,6 +98,7 @@ class GameMenuDialog : public rex::ui::ImGuiDialog {
   void DrawTabs(float width);
   void DrawSettingsRows(std::vector<Setting>& rows, bool controls, int player);
   void DrawAchievements();
+  void DrawNoMods();
   void DrawFooter(float height);
   float FooterHeight(float width) const;
   float FooterKeysHeight() const;  // the footer with the buttons' line alone (the Achievements tab)
@@ -111,6 +114,7 @@ class GameMenuDialog : public rex::ui::ImGuiDialog {
   bool scroll_to_row_ = false;
   std::vector<Setting> settings_;
   std::vector<Setting> controls_[4];
+  std::vector<Setting> mods_;  // a row per mod folder (key "mod:<folder>"), On / Off, read at start (*)
   bool loaded_ = false;
   float row_height_ = 0.0f;
 };

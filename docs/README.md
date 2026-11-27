@@ -9,6 +9,7 @@
 | [local-inputs.md](local-inputs.md) | What is not in the repository and how to supply or generate it; the executable's identity |
 | [testing.md](testing.md) | Procedures, pass criteria, historical results against what was reproduced |
 | [known-issues.md](known-issues.md) | Open faults by priority, with evidence, next action and completion criteria |
+| [mods.md](mods.md) | The mod loader: the `mods` folder's layout, switching mods on and off, how it works |
 | [burnout-notes.md](burnout-notes.md) | Findings and decisions, as they were made |
 | [burnout-progress.md](burnout-progress.md) | The chronological log |
 | [provenance.md](provenance.md) | Where each part came from, licences |

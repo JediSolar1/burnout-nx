@@ -14,6 +14,8 @@
 #include <imgui.h>
 
 #include <rex/cvar.h>
+#include <rex/filesystem.h>
+#include <rex/filesystem/mods.h>  // burnout-nx (2026-11-27): the Mods tab
 #include <rex/logging.h>
 #include <rex/platform.h>
 #include <rex/runtime.h>
@@ -544,6 +546,7 @@ bool Pressed(ImGuiKey a, ImGuiKey b = ImGuiKey_None, ImGuiKey c = ImGuiKey_None,
 std::string TabName(int i) {
   if (i == 0) return Tr(T_TAB_SETTINGS);
   if (i == 1) return Tr(T_TAB_ACHIEVEMENTS);
+  if (i == 6) return "Mods";  // burnout-nx (2026-11-27)
   return TrD(T_TAB_CONTROLS, i - 1);
 }
 
@@ -694,6 +697,7 @@ void GameMenuDialog::Open() {
       Relabel();
   }
   LoadValues();
+  LoadMods();
   rex::ui::SetGameInputBlocked(true);
   state_ = State::kOpening;
   scroll_to_row_ = true;
@@ -760,6 +764,44 @@ void GameMenuDialog::LoadValues() {
     for (Setting& s : player)
       load(s);
   loaded_ = true;
+}
+
+// burnout-nx (2026-11-27): the Mods tab. A row per folder in the mods folder, in mods.ini's order (the load order), On
+// or Off. The game's file tree is built once at start, so every row is a * one: written to mods.ini when the menu
+// closes, taken at the next start. Read again at each opening (a mod may have been copied in), unless a change waits.
+void GameMenuDialog::LoadMods() {
+  for (const Setting& s : mods_)
+    if (s.dirty)
+      return;
+  const std::vector<rex::filesystem::ModInfo> mods = rex::filesystem::ListMods();
+  mods_.clear();
+  for (const rex::filesystem::ModInfo& m : mods) {
+    Setting s;
+    s.label = m.version.empty() ? m.name : m.name + "  " + m.version;
+    s.key = "mod:" + m.folder;
+    s.restart = true;
+    s.choices = OnOff();
+    s.choices[0].label = Tr(C_ON);
+    s.choices[1].label = Tr(C_OFF);
+    s.value = m.enabled ? 0 : 1;
+    s.running = m.running ? 0 : 1;
+    s.default_choice = 0;
+    std::string help = m.description;
+    if (!m.author.empty())
+      help += (help.empty() ? "By " : "  By ") + m.author + ".";
+    if (m.running) {
+      char text[96];
+      std::snprintf(text, sizeof(text), "Loaded: %u game file(s) replaced, %u added.", unsigned(m.replaced), unsigned(m.added));
+      help += (help.empty() ? "" : "  ") + std::string(text);
+    } else {
+      help += (help.empty() ? "" : "  ") + std::string("Not loaded in this run.");
+    }
+    if (m.name != m.folder)
+      help += "  Folder: mods/" + m.folder;
+    s.help = std::move(help);
+    mods_.push_back(std::move(s));
+  }
+  row_[kMods] = std::clamp(row_[kMods], 0, std::max(0, int(mods_.size()) - 1));
 }
 
 void GameMenuDialog::Change(Setting& s, int step) {
@@ -830,6 +872,23 @@ void GameMenuDialog::Save() {
   for (auto& player : controls_)
     for (Setting& s : player)
       collect(s);
+  // burnout-nx (2026-11-27): the Mods tab's rows go to mods.ini (the whole list, in its order), not the player's file.
+  bool mods_dirty = false;
+  for (Setting& s : mods_) {
+    mods_dirty |= s.dirty;
+    s.dirty = false;
+  }
+  if (mods_dirty) {
+    std::vector<rex::filesystem::ModInfo> mods;
+    for (const Setting& s : mods_) {
+      rex::filesystem::ModInfo m;
+      m.folder = s.key.substr(4);  // "mod:"
+      m.enabled = s.value == 0;
+      mods.push_back(std::move(m));
+    }
+    const bool written = rex::filesystem::SaveMods(mods);
+    REXLOG_INFO("game menu: {} mod(s) written to mods.ini{}", mods.size(), written ? "" : ": FAILED");
+  }
   if (edits.empty())
     return;
   const bool ok = UpdateConfigFile(config_path_, edits);
@@ -861,6 +920,8 @@ int GameMenuDialog::RowCount() const {
     rex::system::AchievementManager* manager = Achievements();
     return manager ? int(manager->ListAchievements().size()) : 0;
   }
+  if (tab_ == kMods)
+    return int(mods_.size());
   return int(controls_[tab_ - kP1].size());
 }
 
@@ -909,7 +970,9 @@ void GameMenuDialog::OnDraw(ImGuiIO& io) {
       }
       row = std::clamp(row, 0, rows - 1);
       if (tab_ != kAchievements) {
-        Setting& s = tab_ == kSettings ? settings_[size_t(row)] : controls_[tab_ - kP1][size_t(row)];
+        Setting& s = tab_ == kSettings ? settings_[size_t(row)]
+                     : tab_ == kMods   ? mods_[size_t(row)]
+                                       : controls_[tab_ - kP1][size_t(row)];
         // Confirm by the layout, as ImGui's own (ApplyEntry): the bottom button with the Xbox layout, else A.
         const ImGuiKey confirm = io.ConfigNavSwapGamepadButtons ? ImGuiKey_GamepadFaceRight : ImGuiKey_GamepadFaceDown;
         if (Pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft, ImGuiKey_LeftArrow))
@@ -972,6 +1035,10 @@ void GameMenuDialog::OnDraw(ImGuiIO& io) {
       DrawSettingsRows(settings_, false, 0);
     else if (tab_ == kAchievements)
       DrawAchievements();
+    else if (tab_ == kMods && mods_.empty())
+      DrawNoMods();
+    else if (tab_ == kMods)
+      DrawSettingsRows(mods_, false, 0);
     else
       DrawSettingsRows(controls_[tab_ - kP1], true, tab_ - kP1);
     ImGui::EndChild();
@@ -1139,6 +1206,21 @@ void GameMenuDialog::DrawSettingsRows(std::vector<Setting>& rows, bool controls,
   (void)player;
 }
 
+// burnout-nx (2026-11-27): the Mods tab with no mod folder: where they go.
+void GameMenuDialog::DrawNoMods() {
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const float width = ImGui::GetContentRegionAvail().x;
+  const float font = ImGui::GetFontSize();
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+  const std::string where = rex::path_to_utf8(rex::filesystem::ModsRoot());
+  dl->AddText(ImVec2(p.x + font * 1.1f, p.y + font * 0.6f), U32(kText), "No mods installed.");
+  const std::string text = "Put each mod's folder in " + where + " (its files in a \"files\" folder inside, laid out as "
+                           "game_root is) and start the game again. README.txt there has the details.";
+  dl->AddText(g_text_font, g_text_size, ImVec2(p.x + font * 1.1f, p.y + font * 2.2f), U32(kTextDim), text.c_str(),
+              nullptr, width - font * 2.2f);
+  ImGui::Dummy(ImVec2(width, row_height_ * 3.0f));
+}
+
 void GameMenuDialog::DrawAchievements() {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const float width = ImGui::GetContentRegionAvail().x;
@@ -1277,6 +1359,7 @@ float GameMenuDialog::FooterHeight(float width) const {
   };
   taller(settings_);
   taller(controls_[0]);
+  taller(mods_);
   const bool one_line = TextSize(kNote).x + TextSize(kKeysList).x + font * 1.5f <= width;
   return font * 0.55f + help_h + line * (one_line ? 1.0f : 2.0f);
 }
@@ -1294,12 +1377,14 @@ void GameMenuDialog::DrawFooter(float height) {
   dl->AddLine(ImVec2(p.x - 4.0f, p.y + font * 0.2f), ImVec2(p.x + width + 4.0f, p.y + font * 0.2f), U32(kAccentDim), 2.0f);
   bool warning = false;
   const std::string* help = HelpOf(tab_, row_, settings_, controls_, &warning);
+  if (tab_ == kMods)  // burnout-nx (2026-11-27)
+    help = row_[kMods] < int(mods_.size()) ? &mods_[size_t(row_[kMods])].help : nullptr;
   if (help && !help->empty())
     dl->AddText(g_text_font, g_text_size, ImVec2(p.x + font * 0.3f, p.y + font * 0.45f),
                 U32(warning ? kWarn : kTextDim), help->c_str(), nullptr, width - font * 0.6f);
   // The * note and the buttons, at the bottom.
   const char* keys = tab_ == kAchievements ? kKeysScroll : kKeysList;
-  const bool note = tab_ == kSettings;
+  const bool note = tab_ == kSettings || (tab_ == kMods && !mods_.empty());  // every mod row is a * one
   const bool one_line = TextSize(kNote).x + TextSize(kKeysList).x + font * 1.5f <= width;
   const float keys_y = p.y + height - line + (line - g_text_size) * 0.5f;
   dl->AddText(g_text_font, g_text_size, ImVec2(p.x + width - TextSize(keys).x - font * 0.3f, keys_y), U32(kTextDim),

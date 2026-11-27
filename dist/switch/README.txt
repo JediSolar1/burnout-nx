@@ -20,6 +20,10 @@ sdmc:/switch/burnout-nx/renut.toml         player settings, read over the settin
                                            the short default one (app/burnout_switch.toml).
 sdmc:/switch/burnout-nx/game_root/         the disc's files: default.xex, data/, fe/, tracks/, sound/, ovid/ ...
                                            (extract your ISO; the ISO itself is not read). About 3.8 GB.
+sdmc:/switch/burnout-nx/mods/              mods, one folder each (made at the first start, with a README.txt):
+                                           mods/<mod>/files/... replaces game_root/... while the mod is on. Switched
+                                           on and off in the game menu's Mods tab or in mods/mods.ini, for the next
+                                           start. docs/mods.md.
 sdmc:/switch/burnout-nx/logs/              written by the port: renut_001.log, deko3d.log, rex_stderr.log,
                                            rex/rex_profile.log
 

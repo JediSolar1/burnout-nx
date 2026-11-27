@@ -299,3 +299,21 @@ The game issues its queries in one function, `sub_82161F80` (683 instructions, o
 - **Possible link to the black menu backgrounds (console).** The menu backgrounds are a looping movie (`ovid\BG1_N.xmv`, 93 MB), not a 3D scene. One of the game's three `CreateIndexBuffer` calls is in the movie player (`sub_82481078`, beside the player's callback `0x82480F58`): a 12-byte index buffer filled with 0 to 5 and a 120-byte vertex buffer, the movie's quad. Before the fix those six indices reached the GPU as 0, 256, 512, ..., all past the 6-vertex buffer: on deko3d, where vertex buffers are bound at their size, the quad fetched zeros and drew nothing. That fits a black movie on the Switch path. It does not explain why the intro movies showed on the console (they may take another route), so it is a lead, not a cause: the console run of the fixed build decides it.
   - Checked the same day on PC (RenderDoc `out/rdc/menu1/menu.rdc`, the Save/Load menu over the background movie, and `out/rdc/renut17/movie_frame.rdc`, an intro movie, both through the new `tools/rdc_indexed.py`): the menu's movie quad and the intro's are the same six-index draw [0, 1, 2, 0, 2, 3], from an index buffer that was already right. So the menu background takes the intro movies' route, which works on the console, and the 0-to-5 buffer of `sub_82481078` belongs to some other movie path. **The lead is weak**: the black menu background on the console is still unexplained.
 - **Audit of the other creation hooks against this XDK's arguments** (2026-11-25, from the game's own functions and their callers): `D3DDevice_CreateTexture` (`sub_8237FE78`) takes width, height, depth, levels, usage, format, pool and type in r3 to r10 (callers pass 1, 1, 0, a format, 0 and type 3), the order the hook reads. `D3DDevice_CreateSurface` (`sub_8237FF98`) is called with width, height, format, multisample and 0 in r3 to r7, as the hook reads. `D3DDevice_CreateVertexBuffer` (`sub_823844D0`) takes length and usage and builds the same fetch words (endian 8in32) as the hook. Only CreateIndexBuffer gave a format argument another meaning, now fixed. The shader and declaration creators were checked when they were bound (2026-11-22).
+
+## The mod loader (2026-11-27)
+
+The owner asked for a mod loader with mods under `switch/burnout-nx/mods` that are easy to switch on and off.
+[mods.md](mods.md) has the layout and the rules. The decisions:
+
+- **An overlay on the VFS tree, not copies into `game_root`.** `HostPathDevice` already holds every game file as an
+  entry in memory and a missing name is answered from that tree with no SD access. A mod's files become entries at the
+  same guest paths (`HostPathDevice::Overlay`), so an open costs what it did before and switching a mod off needs no
+  file to be restored.
+- **After `Initialize`, before the device is registered.** The VFS index on the SD is read or written inside
+  `Initialize`; laying mods afterwards keeps the index the game folder's alone.
+- **`mods.ini` is the one switch**, a line per folder, its order the load order (lower wins). The game menu's Mods tab
+  writes it; rows are `*` rows (next start), because the tree is built once.
+- **In the SDK, not the app** (`sdk/src/filesystem/mods.cpp`), so it is game-independent. The names `mods` and
+  `mods_root` are new cvars.
+- Not built into an NRO yet when this was written: checked with a host test on Linux only (see the progress log).
+

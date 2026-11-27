@@ -201,3 +201,13 @@ Resumed 01:09 after the pause. Runs `out/pc_runs/renut11` to `renut40`, builds `
 - **`base-sync` merged into `main`** (2026-11-25, the owner's word; merge commit `723760bb`). `main` is the working branch again.
 - **Binds of shadow headers without the bind count** (2026-11-25, `hooks/resource.cpp` `BindSwap`; from the console profile `hw4/ev3`: the bind lock, its map and the map's allocations were about 5 % of the main thread in a single-player race). A shadow is told by its reference word (`kShadowReferences`); the slot table is atomic. Runs: PC `bindfast1` (420 s, `out/race_script_long.txt`, `burnout_diag_record_quarantine` on: 0 freed-record writes, 0 errors, 0 differences); emulator `emu_bind18` (guard, 230 s, race reached, 0 errors, 0 differences). Everyday NRO `654FEC1B...` built 19:14; not yet on a console.
 - **Console, `hw5` (2026-11-25, about 19:20 CST): inconclusive.** Everyday NRO `654FEC1B...` (the bind change) was uploaded and started; its log `renut_027.log` has 40 s at 57 to 60 fps with no error line and then stops, every screenshot from that launch on came back empty, and connections to port 6000 timed out now and then, though `killGame` three minutes later answered `ok`. Either the console slept or blanked its screen (the virtual controller may not count as activity), or the build hung: not decided. `burnout-nx.nro` was therefore set back to `1FB23F59...`; `654FEC1B...` is beside it as `.bak`, untested. Lessons for the scratch client: on HOME the HOME button returns the cursor to the first tile; long `clickSeq` strings on HOME lose presses; the first connection after an idle spell times out.
+- **Mod loader** (2026-11-27, the owner's request; [mods.md](mods.md)): `sdk/src/filesystem/mods.cpp`,
+  `HostPathDevice::Overlay`, the call in `Runtime::SetupVfs`, and a Mods tab in the game menu (`app/src/game_menu.cpp`).
+  Tested as a host program on Linux built from the SDK's own file-system and core sources (clang, not the project's
+  CMake): a mod's file replaces the game's and is read back through `HostPathEntry::Open`, a file in a new folder is
+  added, the lower of two mods wins, an unlisted folder is appended on, a mod switched off through `SaveMods` gives
+  the game's file back at the next mount (that mount loaded the VFS index), `mods = false` loads none, and a missing
+  mods folder is created with its README. `app/src/game_menu.cpp` passes a syntax-only compile. **Not done:** no PC
+  build, no Switch build, no run of the menu tab, no console run. The PC was compiling a PGO build at the time (one
+  build at a time).
+

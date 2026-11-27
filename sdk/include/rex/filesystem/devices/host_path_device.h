@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include <rex/filesystem/device.h>
 
@@ -75,8 +76,24 @@ class HostPathDevice : public Device {
   uint32_t sectors_per_allocation_unit() const override { return 1; }
   uint32_t bytes_per_sector() const override { return 0x200; }
 
+  /*
+   * burnout-nx (2026-11-27, the mod loader, rex/filesystem/mods.h): the files under `folder` laid over this device's
+   * tree. A file whose game path exists already takes that entry's place (the guest then reads the folder's file);
+   * any other is added, with the folders it needs. Nothing on the disk changes. The files answer for the game's names
+   * as the game folder's do (NAME.lz4b, NAME.hevc ... stand for NAME). `skip_at_top`: names at the top of `folder`
+   * that are not laid over (compared without case). Called after Initialize and before the guest runs: the VFS index
+   * is the game folder's alone and is written before this.
+   */
+  struct OverlayCount {
+    uint32_t replaced = 0;  // files that took a game file's place
+    uint32_t added = 0;     // files the tree did not have
+  };
+  OverlayCount Overlay(const std::filesystem::path& folder, const std::vector<std::string>& skip_at_top);
+
  private:
   void PopulateEntry(HostPathEntry* parent_entry);
+  void OverlayInto(HostPathEntry* into, const std::filesystem::path& folder,
+                   const std::vector<std::string>* skip, int depth, OverlayCount* count);
 
   // On-disk index of the tree (backlog U2, host_path_index.cpp). Read-only devices only.
   bool ActiveIndex() const;
