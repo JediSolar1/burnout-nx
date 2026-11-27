@@ -49,12 +49,12 @@ class Asm:
         self.word(0); self.word(0x98765432); self.word(0x12345678)
         start = len(self.b); body(self); p32(self.b, size_at, len(self.b) - start)
     def finish(self):
-        self.align(); arrays = {}
+        # One array per push, never shared: the game's loader turns each array's indices into pointers in place,
+        # so an array reached from two pushes would be converted twice (the crash of the first console test).
+        self.align()
         for at, consts in self.fix:
-            if consts not in arrays:
-                arrays[consts] = self.here()
-                for c in consts: self.word(c)
-            p32(self.b, at, arrays[consts])
+            p32(self.b, at, self.here())
+            for c in consts: self.word(c)
         return bytes(self.b)
 
 GETVAR, GETMEMBER, SETVAR, CALLMETHOD, POP, END = 0x1C, 0x4E, 0x1D, 0x52, 0x17, 0x00
