@@ -212,3 +212,34 @@ Resumed 01:09 after the pause. Runs `out/pc_runs/renut11` to `renut40`, builds `
 - **Releases 0.0.1** (`tools/make_release.ps1`, `docs/releases.md`): `out/releases/debug-beta-0.0.1` and `playable-beta-0.0.1` from that build, with shortcuts in the folder above the repository. Their `renut.toml` keys (`banjo_show_fps`, `log_file_writer`) have not been checked on a console yet.
 - **Console, `hw10` (2026-11-27): PGO cycle 2 on split screen.** `debug-beta-0.0.1` (`A06A4CA3...`) put on the card (the Singleplayer mod set off in `mods.ini` at the owner's word; the owner's `renut.toml` kept, with `banjo_show_fps` and `log_file_writer` added). The owner's toml now has `input_xbox_layout = false`, so the scripted route confirms with Switch A; with it the route lands in a split-screen race (one car driven by the script). `pgo2` (cycle 2): 0 errors, 33 to 45 fps in the race, 700k to 930k draws per 10 s, main thread pegged. `pgo1b` (cycle 1, `228BA3FD...`, same script): 0 errors, 27 to 44 fps, 570k to 920k draws per 10 s, main thread pegged. The two runs do not line up report for report (the menus took different times), and both reach the same ceiling of about 910k to 920k draws per 10 s, so **no gain from cycle 2 or `ForeignHeaderFast` is shown for split screen**. Main thread in `pgo2`: `CaptureDelta` 8.8 %, `sub_82166B50` 7.1 %, `sub_82167020` 5.4 %, `QueueDraw` 4.9 %, the SetStreamSource hook 4.6 %, SetIndices 2.7 %, SetTexture 2.7 %, `QueuePrefetched` 2.5 %, `BurnoutTextureHeader` 1.9 %. About 11 us of main thread a draw at 1020 MHz.
 - **A second write under a running game** (same run): the owner started the game while the comparison build was active, and the swap back was sent although the title query had answered with a title. No button was pressed. The scratch client now refuses every write while the newest `renut` log is open (listed with size -1); the title query does not tell sphaira from the game.
+
+## 2026-11-27, evening: the SD card maker
+
+- **`tools/burnout_sd_maker.bat`** (owner's request; `tools/sd_maker/`, [sd-maker.md](sd-maker.md)): a window that
+  checks a disc image's `default.xex` by SHA-256, extracts the disc into `switch/burnout-nx/game_root`, takes the NRO
+  from a finished build or builds it on the PC, and writes `renut.toml`. Unit tests: `tools/tests/test_sd_maker.py`,
+  8 passed.
+- **Reuse path, run on the real disc image** (3.85 GB, a raw XDVDFS partition) with `out/releases/playable-beta-0.0.1`:
+  802 files (3.84 GB) extracted, the NRO and the settings placed. Every extracted file compared by SHA-256 with the
+  existing extraction of the same disc: 0 different; the only file not copied is the disc's `$SystemUpdate`. The
+  window was driven through the same path with tester settings (old NRO and `renut.toml` kept as `.bak`) and with a
+  file that is not a disc image (refused with the reader's message).
+- **Build path, from a fresh checkout of `main` in its own worktree** (the first from-scratch run of BUILDING.md
+  section 3; not complete):
+  - the generator configured and built (804 steps, about 16 minutes), and it ran: no operating-system block this time;
+  - code generation from the extracted disc: 185 files written in 36 s, `renut_register.cpp` present;
+  - `tools/post_codegen.py` in full: ended `post_codegen: optimised codegen steps done` after about 15 minutes;
+    `direct_calls.py --check`: 40,245 direct calls present, 0 still convertible;
+  - `renut_shader_dump.py` stopped the run: the PC's Python has no `xxhash` package and a fresh checkout has no
+    `out/python/xxhash.dll`. The tool now runs `tools\build_python_xxhash.bat` when neither is there. By hand
+    after that: 119 containers from the image, 9 more from the game files, 128 in all, as BUILDING.md section 4
+    says; `setup_local_dxc.ps1` prepared DXC from RenderDoc.
+  - **Not run:** the PC build, the Switch shader package and the Switch build of that checkout. The run was not
+    restarted because another thread's Switch build had the PC (one build at a time). So no NRO has been built by
+    the tool yet; the steps it would run are the repository's own scripts, in BUILDING.md's order.
+  - Found on the way: the generator leaves `cache/vfs_index_game_root.bin` beside the game folder it reads, which
+    is the SD package when `app/assets` links to it. The tool removes that file after a build when it was not there
+    before. `tools/deko3d_build_tools.sh` expects a SPIRV-Cross source that this PC no longer has; the test passed
+    `--deko3d-tools` with the existing `out/deko3d_tools` binaries instead.
+  - Every pc_env.bat call prints "'vswhere.exe' is not recognized": harmless noise from `vcvars64.bat`.
+- No console was used.

@@ -534,6 +534,13 @@ def build_nro(repo, game_root, job, deko3d_tools=None):
         _write_stamp(repo, "post_codegen", EXPECTED_XEX_SHA256)
     # 4. The shader containers and the SPIR-V DXC.
     step("shader containers")
+    # The shader tools hash with XXH3: Python's xxhash package, or the repository's own xxHash as a DLL (found in a
+    # from-scratch run on 2026-11-27: a PC without the package stopped here).
+    if not os.path.isfile(os.path.join(repo, "out", "python", "xxhash.dll")):
+        probe = subprocess.run(["cmd", "/d", "/s", "/c", env + 'python -c "import xxhash"'], cwd=repo,
+                               capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if probe.returncode != 0:
+            run.run("XXH3 for the shader tools", r"tools\build_python_xxhash.bat")
     run.run("shader containers in the executable",
             env + r"python tools\renut_shader_dump.py --image out\renut_image.bin --out out\renut_shader_dump")
     run.run("shader containers in the game files", env + r"python tools\burnout_shader_inventory.py --game app\assets")
