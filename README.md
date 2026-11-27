@@ -48,7 +48,7 @@ and the function lists belongs to this exact `default.xex`:
 
 | | |
 | --- | --- |
-| Release | **TODO:** Redump name and region of the disc this executable comes from |
+| Release / region | North America |
 | Title ID | `454107DC` |
 | Media ID | `223759FA` |
 | Discs | 1 of 1 |
