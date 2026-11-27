@@ -224,6 +224,11 @@ the machine copies no route reaches.
 - **PGO (2026-11-27).** The first profile-guided build takes about 15 % off the main thread and 20 % off the
   process in a single-player race on the console (`hw8`; numbers in the progress log). Split screen not yet
   measured with it.
+- **Measured on PGO builds (2026-11-27, `hw8`, `hw10`).** 24 to 45 fps depending on the track, the main thread
+  pegged at about 11 us a draw and 2,800 to 3,000 draws a frame; the GPU needs about 9 ms. A second PGO cycle
+  trained on split screen and a fast path for the bind header checks showed no gain. What is left is the
+  per-draw work itself: `CaptureDelta`, `QueueDraw`, the three bind hooks and the game's own draw loops. Until
+  that is cut, `frame_cap = "30"` is the setting for split screen.
 - **Next action.** Repeat the split-screen session on an everyday build with stack samples: the guard build's
   numbers do not count for speed. Then PGO (needs the owner's word), which is the base's largest known CPU gain,
   and the audio worker's two functions.
