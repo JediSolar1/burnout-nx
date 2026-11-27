@@ -194,8 +194,8 @@ class App:
         self.disc_text.set("Reading the disc image...")
 
         def work(job):
-            disc = sd_maker.DiscImage(image)
             try:
+                disc = sd_maker.DiscImage(image)
                 disc.check_xex(job)
             except sd_maker.MakerError as error:
                 self.queue.put(("disc", str(error)))
