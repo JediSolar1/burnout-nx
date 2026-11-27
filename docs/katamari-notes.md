@@ -6,7 +6,7 @@
 > [ultimate-fixes.md](ultimate-fixes.md) and [changelog.md](changelog.md).
 
 This file records the port: what each step found, with its evidence. The project starts from banjo-nx (Banjo-Kazooie:
-Nuts & Bolts, `D:\Banjo kazooie port\banjo-nx`, read-only): its SDK fork, app, tools, renderer and post-codegen
+Nuts & Bolts, `<BANJO_NX_DIR>`, read-only): its SDK fork, app, tools, renderer and post-codegen
 passes. banjo-nx's docs are the reference for everything taken from it; comments that say "banjo-nx", "sa2-nx",
 "peggle2-nx" or "sasrt-nx" record findings from those ports.
 
@@ -17,10 +17,10 @@ the Switch the main goal; work uninterrupted until 20:00 AEST.
 
 | What | Decision | Why |
 |---|---|---|
-| Game files | `D:\beautifulkatamari\Beautiful Katamari [NTSCU]\Beautiful Katamari [NTSCU].iso`, extracted to `D:\beautifulkatamari\game` | The request named `D:/kingdomkeflings`, but that folder holds A Kingdom for Keflings and another session's `keflings-nx` port (left alone). The Katamari ISO is in this session's working folder. |
-| Port folder | `D:\beautifulkatamari\katamari-nx` (git, local commits only) | next to the game, like `D:\kingdomkeflings\keflings-nx` |
-| Ryujinx data folder | `D:\New folder\ryu-data\katamari` | the port's own, as the request asks |
-| `app/assets` | a junction to `D:\beautifulkatamari\game` | the manifest reads `assets/default.xex`; no second 2.7 GB copy on a D: drive with 7-20 GB free |
+| Game files | `<KATAMARI_DIR>\Beautiful Katamari [NTSCU]\Beautiful Katamari [NTSCU].iso`, extracted to `<KATAMARI_DIR>\game` | The request named `<KEFLINGS_DIR>`, but that folder holds A Kingdom for Keflings and another session's `keflings-nx` port (left alone). The Katamari ISO is in this session's working folder. |
+| Port folder | `<KATAMARI_DIR>\katamari-nx` (git, local commits only) | next to the game, like `<KEFLINGS_DIR>\keflings-nx` |
+| Ryujinx data folder | `<RYU_DATA>\katamari` | the port's own, as the request asks |
+| `app/assets` | a junction to `<KATAMARI_DIR>\game` | the manifest reads `assets/default.xex`; no second 2.7 GB copy on a D: drive with 7-20 GB free |
 | Internal project name | `renut` (as banjo-nx) | banjo-nx's CMake, post-codegen passes and renderer glue name `renut_*` files and targets (the passes take a port's own project name too since port 186); the NRO, its title and the SD folder are katamari-nx |
 | First boot | the SDK's emulated GPU (`gpu_plugin = "xenos"`), Renut compiled out | separates CPU / kernel problems from renderer problems (peggle2-nx's order of work); Renut's hooks are at N&B's addresses and must be moved first |
 | Renut's hooks | compiled but not registered until moved (`KATAMARI_RENUT_HOOKS`, `banjo_renut_select.h`) | an N&B address is an unrelated function in this game |
@@ -83,7 +83,7 @@ the Switch the main goal; work uninterrupted until 20:00 AEST.
 
 banjo-nx's Renut is written for N&B's **title update 3** (XDK 2.0.7978): its hooks are at the update's addresses and
 its device offsets are the update's (some differ from the base game's: IndexBuffer 12436 in the base, 12444 in the
-update). Every comparison below is against banjo-nx's own generated tree (`D:\Banjo kazooie port\banjo-nx\app\generated`)
+update). Every comparison below is against banjo-nx's own generated tree (`<BANJO_NX_DIR>\app\generated`)
 and image dump, never the base game.
 
 ### The hooks (`tools/renut_hook_remap_katamari.py`, `out/renut_map/remap_report.txt`)
@@ -205,7 +205,7 @@ hash-keyed passes (skin-once, light-branch, null-ps, gpr32 lists) name N&B's sha
 
 To do once Renut runs (from sasrt-nx, 2026-10-30): Renut writes no resolve result back to guest memory, so game code
 that reads a GPU result on the CPU (auto-exposure, glare visibility) gets 0. sasrt-nx's fix is
-`sasrt_renut_resolve_readback` ("D:\sonic transformed\sasrt-nx\tools\renut_patches\sasrt_edits.py"). Check whether
+`sasrt_renut_resolve_readback` ("<SASRT_DIR>\sasrt-nx\tools\renut_patches\sasrt_edits.py"). Check whether
 Katamari locks resolve destinations on the CPU (log Renut's `LockSurface` on resolve destinations).
 **Answered (2026-10-30)**: `[katamari] texture lock` (resource.cpp) logs every READ-ONLY lock of a texture or
 surface; in four emulator runs from boot to the practice room (one of 25 minutes) there were none (the only texture
@@ -246,7 +246,7 @@ direct dispatch). The bulk list stays empty: it is made from console profiles (t
 ## The Switch build in Ryujinx (2026-10-30)
 
 First NRO (`app/out/switch/renut.nro`, 47.9 MB; deko3d only, NVK not linked), the user's patched Ryubing with this
-port's own data folder (`D:\New folder\ryu-data\katamari`: banjo's system folders, keys and firmware; its own SD card),
+port's own data folder (`<RYU_DATA>\katamari`: banjo's system folders, keys and firmware; its own SD card),
 `tools/run_ryujinx.ps1`, configs/renut_verify.toml plus the scripted pad and a capture every 15 s.
 
 Run `emu1` (300 s, every Renut verify key on): boot, save probe, the story intro (sky and subtitles), the King's
@@ -399,7 +399,7 @@ background softened as the game intends. banjo-nx (MSAA off) does not hit it; th
 ## DLC (2026-10-31)
 
 The user's 16 DLC packs (`Beautiful_Katamari.rar`: Xbox 360 `LIVE` packages, title 4E4D07DC, content type 2, in the
-usual `content/0000000000000000/4E4D07DC/00000002/` layout; extracted to `D:\beautifulkatamari\dlc`, flat). The SDK's
+usual `content/0000000000000000/4E4D07DC/00000002/` layout; extracted to `<KATAMARI_DIR>\dlc`, flat). The SDK's
 content manager lists marketplace content from `<user data>/renut/0000000000000000/4E4D07DC/00000002/` as unpacked
 folders; reNut upstream's installer (`renut_engine/dlc_install.cpp`, game-agnostic: the running title's type-2 packages
 only; banjo-nx uses it) unpacks the packages in a `dlc` folder next to the NRO at the first start

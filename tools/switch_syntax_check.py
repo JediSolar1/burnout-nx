@@ -7,8 +7,8 @@ import sys
 # for self-initialised locals ('const int ab = ab;', 2026-10-27: GCC reports those only from its optimiser, so
 # -fsyntax-only misses them). Usage: syntax_check.py <object path under the build dir>...
 NINJA = r'C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe'
-BUILD = r'D:/Banjo kazooie port/banjo-nx/app/out/switch-dist'
-SRC = r'D:/Banjo kazooie port/banjo-nx/app/src/'
+BUILD = r'<BANJO_NX_DIR>/app/out/switch-dist'
+SRC = r'<BANJO_NX_DIR>/app/src/'
 SELF_INIT = re.compile(r'^\s*(?:const\s+|static\s+|constexpr\s+)*[A-Za-z_][\w:<>,\s\*&]*?\s[\*&]?(\w+)\s*=\s*\1\s*;', re.M)
 
 

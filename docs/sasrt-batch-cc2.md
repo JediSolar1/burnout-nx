@@ -91,7 +91,7 @@ had UE = everything. reg_liveness's own defuse now returns the operands + r3 / r
 ALL). In leaf_dead_stores.py itself the same fix only adds 37 dead leaf write-backs of 36,014 in SASRT (the vector side,
 which lds does not track, is where it pays), so it was left as is there.
 
-## Where the code is (sasrt-nx, D:\sonic transformed\sasrt-nx)
+## Where the code is (sasrt-nx, <SASRT_DIR>\sasrt-nx)
 
 tools/reg_liveness.py (all of section 1 + 3b), tools/localize_native.py (call_text's per-site / indirect filters,
 live_out_keep's AND of both LiveOuts), tools/post_codegen.py (the reg_liveness and stack_forward steps),

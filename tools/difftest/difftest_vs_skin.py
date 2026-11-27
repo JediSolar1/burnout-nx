@@ -23,7 +23,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, '..'))
 import deko3d_glsl_opt as opt  # noqa: E402
 
-UAM = r'D:/Banjo kazooie port/banjo-nx/out/deko3d_tools/uam-build/uam.exe'
+UAM = r'<BANJO_NX_DIR>/out/deko3d_tools/uam-build/uam.exe'
 SHTOOL = os.path.join(HERE, 'shtool', 'out', 'shtool.exe')
 WORK = tempfile.mkdtemp(prefix='difftest_vs_')
 M32 = 0xFFFFFFFF

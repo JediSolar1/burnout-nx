@@ -5,11 +5,11 @@ import re
 import subprocess
 import sys
 
-sys.path.insert(0, 'D:/Banjo kazooie port/banjo-nx/tools')
+sys.path.insert(0, '<BANJO_NX_DIR>/tools')
 import deko3d_glsl_opt as o  # noqa: E402
 
-BASE = 'D:/Banjo kazooie port/banjo-nx/out/deko3d_shaders/glsl_opt_36'
-VARIANTS = 'D:/New folder/ryu-data/banjo/sdcard/switch/banjo-nx/deko3d_variants.txt'
+BASE = '<BANJO_NX_DIR>/out/deko3d_shaders/glsl_opt_36'
+VARIANTS = '<RYU_DATA>/banjo/sdcard/switch/banjo-nx/deko3d_variants.txt'
 SHADERS = sys.argv[1].split(',')
 TRIALS = sys.argv[2] if len(sys.argv) > 2 else '300'
 specs = {}

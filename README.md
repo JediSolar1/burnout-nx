@@ -1,234 +1,161 @@
-# burnout-nx
+<h1 align="center">burnout-nx</h1>
 
-Burnout Revenge (Xbox 360, title `454107DC`) as a static recompilation for the Nintendo Switch, with a Windows
-Vulkan build as the development and reference platform. The Switch build draws with Renut's Direct3D-level renderer
-on plume's deko3d backend; NVK is not linked.
+<p align="center">
+  <b>Burnout Revenge</b> (Xbox 360) on the Nintendo Switch, as a static recompilation.<br>
+  Built on <a href="https://github.com/ChanseyIsTheBest">ChanseyIsTheBest</a>'s RENUT Ultimate Base · ReXGlue SDK · reNut's renderer on deko3d
+</p>
 
-**This repository holds no game files and nothing made from them.** You supply your own extracted disc; the code
-generator, the shader translator and the builds run on your computer. See [docs/local-inputs.md](docs/local-inputs.md).
+> [!IMPORTANT]
+> **This repository holds no game files and nothing made from them.** You need your own copy of the game. The
+> recompiled code, the shaders and the NRO are all made on your own computer from your own disc, and are never
+> distributed here.
 
-## Status (2026-11-24)
+## About
 
-Work in progress. Not a release; there is no package to download.
+burnout-nx runs the Xbox 360 executable of Burnout Revenge natively on the Switch's ARM CPU. The game's PowerPC
+code is turned into C++ by the ReXGlue code generator, the Xbox kernel, file system, audio, video and input are
+replaced by the SDK's Horizon layer, and the game's Direct3D calls are drawn by reNut's Direct3D-level renderer on
+deko3d. A Windows Vulkan build of the same code is the development and reference platform.
 
-| Path | State | Evidence |
-| --- | --- | --- |
-| PC, Renut on Vulkan | Intro movie, menus, a Traffic Attack race with HUD, replay, results, back to the event menu; 330 s, no error line. The sky dome now draws correctly (it was garbled before the index-buffer fix of 2026-11-25) | reproduced 2026-11-25 (run `sky2`, RenderDoc `sky3`) |
-| PC, SDK's emulated GPU (diagnostic reference) | Boots, videos, save and load, races | logged |
-| PC, Renut on D3D12 | Broken at the race (three pipelines fail, then a crash) | logged |
-| Switch NRO in Ryujinx | Title, save and load, menus, a race, pause, replay, results; no crash, 0 machine-copy differences. Emulator-only picture fault: the 3D scene is black (the final colour-grading draw writes zero) | reproduced 2026-11-25 (runs `emu_verify10`, `emu_sky11`) |
-| Switch NRO on a console | One run of an earlier guard build: boot, movies, new player file, menus, a full race, replay, results. No crash. Faults then: sky black, menu backgrounds black, name entry a numeric keypad. 2026-11-25: the sky is there (13 runs, owner confirmed) and, with the build of the branch `base-sync`, so are the menus' movie backgrounds (movies decoded by FFmpeg). The everyday build runs boot to race at its 30 fps cap. Split screen drops frames (issue 14); the keyboard fix is not yet tried | runs `hw3`, `hw4`, 2026-11-25 |
-| Machine copies of hot functions | 241 made; 216 reached on PC and up to 215 on ARM, 0 differences | logged |
-| Performance, PGO, release package | Not started | |
+**Status: beta.** Boot, intro movies, menus with their video backgrounds, saving and loading, races, replays and
+results run on a real console. Split screen works but is below 30 fps (see [Performance](#performance)). Open
+faults are tracked in [docs/known-issues.md](docs/known-issues.md).
 
-"Logged" means the port's own progress log records the run. What has been reproduced on the current revision is
-listed in [docs/testing.md](docs/testing.md). Open faults and their next steps: [docs/known-issues.md](docs/known-issues.md).
+## Switch folder layout
 
-## Start here
+Copy the `switch` folder of a build to the root of your SD card. It should end up like this:
 
-| You want to | Read |
-| --- | --- |
-| Understand the port | [docs/blueprint.md](docs/blueprint.md): architecture, the four XDK adaptations, every address the renderer depends on |
-| Build it | [BUILDING.md](BUILDING.md) |
-| Supply the game and other local inputs | [docs/local-inputs.md](docs/local-inputs.md) |
-| Test or verify a change | [docs/testing.md](docs/testing.md) |
-| Pick up a fault | [docs/known-issues.md](docs/known-issues.md) |
-| Contribute, including optimisation work | [CONTRIBUTING.md](CONTRIBUTING.md) |
-| Work on it as an AI agent | [AGENTS.md](AGENTS.md) |
-| See findings and the chronological log | [docs/burnout-notes.md](docs/burnout-notes.md), [docs/burnout-progress.md](docs/burnout-progress.md) |
-| Check licences and where each part came from | [docs/provenance.md](docs/provenance.md), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) |
-
-## Quick start
-
-```bat
-rem 1. Put your extracted disc beside the repository and link it in (it must contain default.xex).
-mklink /J app\assets ..\game
-rem 2. Check that it is the executable this port was made for.
-python tools\xex_info.py app\assets\default.xex
-rem 3. Generate, post-process, build and run the PC reference build: BUILDING.md, sections 3 to 5.
+```
+sdmc:/switch/burnout-nx/
+├── burnout-nx.nro        the program
+├── renut.toml            settings (written with defaults on first start if missing)
+├── game_root/            your extracted disc, about 3.8 GB
+│   ├── default.xex
+│   ├── data/  fe/  ovid/  sound/  tracks/  ...
+├── mods/                 one folder per mod, plus mods.ini (made on first start)
+│   ├── mods.ini
+│   └── <Mod Name>/files/...
+└── logs/                 written by the port (renut_*.log, rex_stderr.log)
 ```
 
-The guest executable must be version 0.0.0.4 built with XDK 2.0.2417.0, SHA-256
-`5258c75d9ae649ed4fb71d4e2fe8808545db16092cfe764ea1a2504f5aae2e2d`. Every address in this port belongs to that
-file and to no other build of the game.
+Start it from the homebrew menu in **application mode** (title takeover), not the album applet, which has too
+little memory. The first time, create a player file in game before the menus open.
 
-## How it fits together
+### Game data
 
-`default.xex` (PowerPC) goes through the ReXGlue code generator (`sdk/`) and the post-codegen passes
-(`tools/post_codegen.py`) into `app/generated`, one C++ function per guest function. The SDK replaces the Xbox
-kernel, file system, audio, video and input, with a Horizon layer on the Switch. Renut
-(`app/src/renut_engine/gpu`) replaces the game's whole Direct3D library through hooks bound to this executable's
-functions (`tools/renut_hook_map_burnout.txt`) and draws through plume (deko3d on the Switch, Vulkan on the PC).
-The game's 128 Xenos shaders are translated on your computer by XenosRecomp, SPIRV-Cross and uam.
+The port is built and tested against one release of the game. Every address in the renderer hooks, the hook map
+and the function lists belongs to this exact `default.xex`:
 
-This XDK is older than the one the renderer was written against, and four differences needed their own handling:
-game-built resource headers (shadow headers), inline shader-constant dirty tags, bind counts that keep resources
-alive, and the state call tables. [docs/blueprint.md](docs/blueprint.md) section 4 explains each with its symptom.
+| | |
+| --- | --- |
+| Release / region | North America |
+| Title ID | `454107DC` |
+| Media ID | `223759FA` |
+| Discs | 1 of 1 |
+| Version / XDK | 0.0.0.4 / 2.0.2417.0 |
+| `default.xex` | 7,385,088 bytes, SHA-1 `4e514b68dc5a80165c21b289f4f2cf1390979932` |
 
-## Credits and licence
+Another release, region or title update has different code and will not work. No title update and no DLC are
+used. Extract the disc with an ISO extraction tool (for example extract-xiso, or `tools/extract_iso.py`), keep
+its files as they are, and put them in `game_root/`. `python tools/xex_info.py <path>/default.xex` prints the
+fields above so you can check your copy.
 
-Renut's renderer (reNut and masterspike52, reused with the author's permission), the ReXGlue SDK and Xenia, the
-ultimate base and every port whose fixes it carries, renut-nx, sa2-nx, NetherSX2_nx, battd_nx, bejeweled3-nx and the
-Zuma ports. Source is GPL-3.0 ([LICENSE](LICENSE)); the SDK keeps BSD-3-Clause and XenosRecomp MIT
-([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Not affiliated with Electronic Arts, Criterion Games, Microsoft
-or Nintendo.
+## Performance
 
-The base's own description is kept below. Its statements about Beautiful Katamari do not describe this port.
+Measured on a retail console, docked at 1080p with the frame cap off, using the profile-guided (PGO) build against
+the everyday build of the same source over the same scripted Traffic Attack route:
 
-<h2 align=center>Ultimate base provenance</h2>
-
-<p align=center>The Renut renderer for Nintendo Switch ports of Xbox 360 games, with every universal fix and optimisation of the ports so far in one place.</p>
-
-Each Switch port of an Xbox 360 game here (Banjo-Kazooie: Nuts & Bolts, Kameo, Halo 3, Viva Piñata, Ridge Racer 6, Sonic &
-All-Stars Racing Transformed, Blur, Pac-Man CE DX, Bangai-O HD and the others) carries its own copy of
-[reNut](https://github.com/masterspike52/reNut)'s Direct3D-level renderer on deko3d, and each copy fixed things the others
-never met. This repository puts them together: [katamari-nx](https://github.com/ChanseyIsTheBest/katamari-nx) 1.0.1 with
-the universal fixes and optimisations of the other ports applied to it, port by port, each with its source, its tests and
-its switch. A new port starts from here instead of from one game's copy.
-
-> [!NOTE]
-> As checked in, this builds **Beautiful Katamari**: the game layer (code generation manifest, hooks, keys, hand-written
-> functions) is katamari-nx's. The renderer, the shader translator, plume, the SDK and the tools are the shared part. You
-> need your own copy of a game to build anything; this repository holds no game files and no code generated from a game.
-
-## What's in it
-
-Every fix, with its source port and commit, the evidence for it, how it was tested here and its switch, is in
-[docs/ultimate-fixes.md](docs/ultimate-fixes.md); [docs/changelog.md](docs/changelog.md) has one line per port. In short:
-
-<div align="center">
-
-| Area | What the base has | From |
+| | Everyday build | PGO build |
 | --- | --- | --- |
-| Clipping, geometry, depth | the user clip enable at every command list, the game's clip plane for every vertex shader, both cull bits, vertex kill only when every vertex is killed; strip restarts, export-only shaders, finite vertex floats, missing inputs; the game's depth bias, compressed depth decompressed before a read, the EDRAM depth restore; `invariant gl_Position` so depth-equal passes cover the same pixels | rr6-nx, kameo-nx, vivapinata-nx, keflings-nx, halo3-nx, sasrt-nx, dishonored-nx |
-| Textures, targets, resolves | the fetch constant over SetTexture's pointer, fetch signs, exponents and integer formats, volumes, DXT3A; Kameo's hand-overs, gamma targets, 16-bit fixed targets, one EDRAM view through another, resolves that keep their target, occlusion queries; the 7e3 clamp; zero-level textures watched until their data comes | rr6-nx, kameo-nx, halo3-nx, sasrt-nx, vivapinata-nx, blur-nx, dishonored-nx |
-| Command buffers, memexport | replays inheriting the running device, recorded shader binds, memexport in place, tiles run once for every predicated tile | halo3-nx, sasrt-nx, vivapinata-nx |
-| Shader translator and passes | each fetch's own filters and LOD bias, the cube op, tessellation, indexed literals, raw vertex fetch; the fetch spec, plain fetches, the shader rounds (GPU items with in-run A/B targets), early alpha kill, the vertex fetch types | vivapinata-nx, kameo-nx, sasrt-nx, banjo-nx, feedingfrenzy-nx, dishonored-nx |
-| Renderer speed | small captures, the stream cache, NEON delta masks, the texture memo, specialised pipelines, resolves skipped or copied, the render queue as a lock-free ring, dynamic resolution, SMAA | bangaio-nx, kameo-nx, sasrt-nx, vivapinata-nx, sa2-nx, dishonored-nx |
-| Generated code and machine copies | the post-codegen passes (flush-mode flow, single floats, vector forms, dcbz as DC ZVA, stack forwarding); machine copies of hot functions in place, with whole-program register liveness and a guard that compares them with the original | banjo-nx, sa2-nx, sasrt-nx, blur-nx, katamari-nx |
-| Memory, threads, audio, SDK | a memory governor, guest thread stacks pooled (8 MB each), the SDK in the Switch's LTO and PGO, event waits on an address, lock-free XMA kicks (off), the XMA frame cache, rumble, guest sign-in for players 2-4, the time asleep not reaching the game, multi-disc games, LZ4-packed game files | sasrt-nx, blur-nx, feedingfrenzy2-nx, mk9-nx, ds3-nx, LostOdysseyRecomp |
+| Main thread busy | 70 to 81 % | 59 to 69 % (about 15 % less) |
+| Whole process CPU | 166 to 190 % | 132 to 150 % (about 20 % less) |
+| Three worst 10 s averages | 47.6 / 49.1 / 50.4 fps | 54.5 / 58.0 / 58.8 fps |
 
-</div>
+- **Single player** holds a steady 30 fps under the default 30 fps cap, and runs close to 60 uncapped.
+- **Split screen** averages about **29 fps** (24 to 36) with roughly 2,800 draws a frame. It is **CPU-bound on the
+  game's main thread** (about 97 % of a core), not on the GPU (about 9 ms a frame). Work on it is tracked in
+  [docs/known-issues.md](docs/known-issues.md) (issue 14).
+- The PGO profile has been retrained on single races, split screen and World Tour. One pair of runs per figure, so
+  treat them as indicative.
 
-Each fix keeps its source port's switch name. Nearly all are on by default; [docs/off-by-default.md](docs/off-by-default.md)
-lists the ones that are not and why (a fix one game needs that breaks another's picture, a faster form that is not exact,
-a speed-up the console measured as slower, a trial). Any of them can be set from a game's toml.
+## Features
 
-## Defaults a new port settles
+- **In-game settings menu.** Hold **A+B+X+Y+L+R** together (F8 on PC) to open the game menu: frame cap, display,
+  font and colour options and more, saved to `renut.toml`. The menu comes from
+  [ChanseyIsTheBest](https://github.com/ChanseyIsTheBest)'s RENUT Ultimate Base.
+- **Mod loader.** Files in `mods/<Mod Name>/files/` are read in place of the same paths in `game_root/`, without
+  touching the game folder. Mods are switched on and off in the game menu's **Mods** tab or in `mods/mods.ini`, and
+  load in that file's order. See [docs/mods.md](docs/mods.md).
+- **Single Event mod / Singleplayer menu (work in progress).** Play any one-player mode (Race, Road Rage, Traffic
+  Attack, Crash, Burning Lap, Eliminator) on any track outside World Tour, from a **Singleplayer** tab in the game
+  menu, with a SINGLEPLAYER button on the main menu as an optional mod. See
+  [docs/single-event.md](docs/single-event.md).
+- **Native movie decoding** for the intro and the menus' video backgrounds.
+- **Two release flavours** built from the same binary ([docs/releases.md](docs/releases.md)):
 
-- **SMAA is on** (`banjo_renut_smaa`) but runs only right after the draw whose pixel shader is listed in
-  `banjo_renut_smaa_after_ps`: until a game lists its own final composite (the last full-screen draw before the HUD), the
-  10 s log line says "SMAA ... 0 frames". `banjo_renut_diag_draw_log_s` logs a frame's draws to find it.
-- **MSAA is off** (`msaa_level` 1). A game's own sample count changes its picture: the port's decision.
-- **The keys of off-by-default.md section 1** fix one game's picture and break another's: a game turns one on only after
-  its own comparison shows the same fault.
-- **The machine copies' register liveness** relies on the 360 calling convention: check it on the game with
-  `tools/cc_entry_census.py` and `tools/cc_exit_census.py` ([docs/building.md](docs/building.md)).
-- **Guest thread stacks are 8 MB** (`switch_guest_stack_mb`); a game with deep recursion sets 16.
-- **Translator and pass changes** take effect when the game's shader package is made again; before a console
-  measurement, build its DKSH cache (`tools/deko3d_variant_cache.py`) so a first run does not compile while it draws.
+  | Flavour | For |
+  | --- | --- |
+  | `debug-beta-X.Y.Z` | Testers: frame-rate counter, log files and the profiler on, so logs can be sent back |
+  | `playable-beta-X.Y.Z` | Players: no logs, no counter, no profiling |
 
-## State
+Controls map by position: the Xbox A button is the Switch's B, X is Y, Start is PLUS, the right trigger is ZR.
 
-> [!WARNING]
-> **The base itself (Beautiful Katamari) has not run on a real console.** Ridge Racer 6 has, on the base
-> (2026-11-08: [docs/ultimate-fixes.md](docs/ultimate-fixes.md), "Ridge Racer 6 on the console"), and most later
-> ports carry their source port's console measurements.
+## Building
 
-- Every port builds for the Switch (the everyday NRO, a guard NRO and an LTO + PGO NRO) and for the PC.
-- Each was tested here with Beautiful Katamari: the PC verify (the CPU verify and the guard on every machine copy:
-  0 differences), Ryujinx runs, the shader difftests for the shader passes, as its row in ultimate-fixes.md says. Menus,
-  the hub and a new game through to the practice room run with no errors logged, and the Switch build's picture matches
-  the PC's.
-- Katamari does not record command buffers, use memexport, draw 7e3 targets or bind textures by fetch constant alone, so
-  the fixes for those are only build-tested here; their source ports tested them.
-- The PGO profile in `pgo/` is katamari-nx 1.0.0's (the hooked form, no SDK counts); `pgo-inplace/` (the in-place copies'
-  profile) is empty: a port trains its own.
+You need Windows 10 or 11, the Visual Studio 2022 Build Tools, LLVM clang, [devkitPro](https://devkitpro.org)
+(devkitA64, libnx, deko3d, uam), Python 3.13 with Pillow, RenderDoc 1.46 (for its SPIR-V DXC) and your own
+extracted disc. In outline:
 
-## Starting a port from it
+```bat
+rem 1. Link your extracted disc in and check it
+mklink /J app\assets <path-to-your-extracted-disc>
+python tools\xex_info.py app\assets\default.xex
 
-[docs/porting-a-360-game-prompt.md](docs/porting-a-360-game-prompt.md) is the whole order of work, as a prompt for a
-coding-agent session. In short:
+rem 2. Build the code generator, generate the game code and run the post-codegen passes
+tools\build_host.bat
+powershell -ExecutionPolicy Bypass -File tools\codegen.ps1
+call tools\pc_env.bat && python tools\post_codegen.py
 
-1. Swap the game layer: `app/renut_manifest.toml` (the code generation config), the game's keys and fixes
-   (`app/src/katamari_*`, `app/src/cpu/hot`), its tomls (`app/katamari_switch*.toml`, `tools/make_katamari_tomls.py`,
-   `dist/switch/katamari-nx`) and its icon.
-2. Bind the D3D hooks to your game's own functions. They are bound to Katamari's addresses (XDK 2.0.5632); a game on
-   another XDK needs its own device layout ([docs/xdk-notes.md](docs/xdk-notes.md) has what ports at XDK 2.0.11164 met).
-   Some hook bodies wait for a game's own function ([docs/ultimate-fixes.md](docs/ultimate-fixes.md), "Needs the game's
-   own function address").
-3. Build as [docs/building.md](docs/building.md) describes: the PC build first (it runs the code generator and the
-   post-codegen steps, and builds the shader translator), then the shaders, then the NRO; then the tests.
-4. Settle the defaults above, then make its web installer from
-   [renut_nx_ultimate_installer](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_installer).
+rem 3. Find and prepare the game's shaders
+python tools\renut_shader_dump.py --image out\renut_image.bin --out out\renut_shader_dump
+python tools\burnout_shader_inventory.py
+powershell -ExecutionPolicy Bypass -File tools\setup_local_dxc.ps1
 
-## Build
+rem 4. PC reference build (also builds the shader translator)
+tools\build_pc.bat -- -k 0
 
-Windows, LLVM clang and the VS Build Tools for the PC build; devkitA64, libnx and deko3d from
-[devkitPro](https://devkitpro.org) for the Switch; Python; and your own copy of the game. The whole process is in
-[docs/building.md](docs/building.md).
+rem 5. Switch shaders, then the Switch NRO
+powershell -ExecutionPolicy Bypass -File tools\switch_shaders.ps1
+tools\build_switch.bat -- -k 0
+```
 
-<div align="center">
-
-| Folder | Contents |
-| --- | --- |
-| `app/` | The game layer and the renderer (`app/src/renut_engine/gpu`), the shader translator (`app/thirdparty/reblue-XenosRecomp`), plume, the CMake project ([app/README.md](app/README.md)) |
-| `sdk/` | ReXGlue SDK with the Horizon layer and the code generator changes |
-| `tools/` | Code generation steps, build and test scripts, shader tools, the difftests (`tools/difftest`) |
-| `pgo/` | katamari-nx's PGO profile (counts of which code ran, no game code or data) |
-| `dist/` | The settings of the test builds |
-| `docs/` | The documentation (below; [docs/README.md](docs/README.md) is its index) |
-| `shaders/` | masseffect-nx's old shader tools, not used by Renut's build ([shaders/README.md](shaders/README.md)) |
-
-</div>
-
-## Documentation
-
-| Page | What it is |
-| --- | --- |
-| [docs/README.md](docs/README.md) | The index: where to start for each task, and what each page is |
-| [docs/building.md](docs/building.md) | Building, code generation, the shaders, the Switch builds, PGO, the installer, tests |
-| [docs/porting-a-360-game-prompt.md](docs/porting-a-360-game-prompt.md) | Starting a new port from the base: the order of work and the rules |
-| [docs/ultimate-fixes.md](docs/ultimate-fixes.md) | Every fix the base took, with its source, evidence, tests and switch |
-| [docs/changelog.md](docs/changelog.md) | One line per port |
-| [docs/off-by-default.md](docs/off-by-default.md) | The switches that are off by default, and why |
-| [docs/optimising-functions.md](docs/optimising-functions.md) | The hot-function method: machine copies and hand-written natives (Katamari's numbers) |
-| [docs/hand-and-machine-optimising-guide.md](docs/hand-and-machine-optimising-guide.md) | sasrt-nx's guide to the same, with its later tools |
-| [docs/sasrt-batch-cc2.md](docs/sasrt-batch-cc2.md) | The machine copies' register liveness and stack forwarding, and the calling-convention traps |
-| [docs/xdk-notes.md](docs/xdk-notes.md) | What ports at later XDKs met |
-| [docs/katamari-notes.md](docs/katamari-notes.md), [docs/codegen-crash-fixes.md](docs/codegen-crash-fixes.md) | katamari-nx's notes and crash fixes: the worked example |
-| [renut-nx's docs](https://github.com/ChanseyIsTheBest/renut-nx/tree/master/docs) | The method docs the base was built on: the renderer guide, the enhancements reference, deko3d, PGO and LTO |
+Every step, the guard and PGO builds, staging for the SD card and common failures are in
+[BUILDING.md](BUILDING.md). What you have to supply and what is made locally is listed in
+[docs/local-inputs.md](docs/local-inputs.md). The architecture is in [docs/blueprint.md](docs/blueprint.md).
 
 ## Credits
 
-- **ChanseyIsTheBest** — the ports and this base.
-- **[Tom Clay](https://github.com/rexglue/rexglue-sdk)** — the ReXGlue SDK, built on the work of the
+- **[ChanseyIsTheBest](https://github.com/ChanseyIsTheBest)**: the RENUT Ultimate Base this port is built on, its
+  game settings menu (A+B+X+Y+L+R), and the many Xbox 360 Switch ports whose fixes it carries.
+- **reNut and [masterspike52](https://github.com/masterspike52/reNut)**: the Direct3D-level renderer, reused with its
+  author's permission.
+- **[Tom Clay](https://github.com/rexglue/rexglue-sdk)**: the ReXGlue SDK, built on the work of the
   **[Xenia](https://xenia.jp)** team.
-- **reNut and [masterspike52](https://github.com/masterspike52/reNut)** — reNut's Direct3D-level renderer (reused with its
-  author's permission); reNut's own contributors are credited in [app/README.md](app/README.md).
-- **[StevensND](https://github.com/StevensND/nfsmw-nx)** — nfsmw-nx: the Switch layer of the SDK and much of the method.
-- **[nebadasSwifty](https://github.com/nebadasSwifty/masseffect-nx)** — masseffect-nx.
-- **[hedge-dev](https://github.com/hedge-dev/XenosRecomp)** — XenosRecomp, the Xenos shader translator.
-- **[plume](https://github.com/renderbag/plume)** (from UnleashedRecomp), **[deko3d](https://github.com/devkitPro/deko3d)**
-  and **[uam](https://github.com/devkitPro/uam)** by fincs, with SwitchWakerHD's uam patches.
-- **[devkitPro](https://devkitpro.org) and [switchbrew](https://github.com/switchbrew/libnx)** — devkitA64 and libnx.
-- **[KhronosGroup](https://github.com/KhronosGroup/SPIRV-Cross)** — SPIRV-Cross.
-- The ports whose fixes are here: [renut-nx](https://github.com/ChanseyIsTheBest/renut-nx),
-  [katamari-nx](https://github.com/ChanseyIsTheBest/katamari-nx), [kameo-nx](https://github.com/ChanseyIsTheBest/kameo-nx),
-  [bangaio-nx](https://github.com/ChanseyIsTheBest/bangaio-nx), [pacman-nx](https://github.com/ChanseyIsTheBest/pacman-nx),
-  [keflings-nx](https://github.com/ChanseyIsTheBest/keflings-nx), [sa2-nx](https://github.com/ChanseyIsTheBest/sa2-nx),
-  [futari-nx](https://github.com/ChanseyIsTheBest/futari-nx),
-  [feedingfrenzy-nx](https://github.com/ChanseyIsTheBest/feedingfrenzy-nx), the Halo 3, Viva Piñata, Ridge Racer 6, Sonic &
-  All-Stars Racing Transformed, Blur and Feeding Frenzy 2 ports, [dishonored-nx](https://github.com/cznn999/dishonored-nx)
-  (cznn999), mk9-nx (Thorhax), ds3-nx (VasilkovND) and LostOdysseyRecomp.
-- The other libraries listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **[StevensND](https://github.com/StevensND/nfsmw-nx)**: the Switch layer of the SDK and much of the method.
+- **[hedge-dev](https://github.com/hedge-dev/XenosRecomp)**: XenosRecomp, the Xenos shader translator.
+- **[plume](https://github.com/renderbag/plume)**, **[deko3d](https://github.com/devkitPro/deko3d)** and
+  **[uam](https://github.com/devkitPro/uam)** (fincs), **[devkitPro](https://devkitpro.org)** and
+  **[switchbrew](https://github.com/switchbrew/libnx)**, **[SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross)**.
+- **Nahelam**: the original PS2 Single Event Mod that the Singleplayer menu recreates.
+- The ports whose work the base gathers, and the other libraries listed in
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Where each part came from is in
+  [docs/provenance.md](docs/provenance.md).
 
-## Legal
+## License
 
-No affiliation with Microsoft, Nintendo or any game's publisher. This repository contains no game files and no code
-generated from a game. Users must provide their own legally obtained copy, and everything made from it (`app/generated/`,
-the shaders) is made on their own computer. Running homebrew requires custom firmware, which violates Nintendo's ToS and can
-get a console banned — your call.
+The source is licensed under the GPL-3.0 ([LICENSE](LICENSE)), like the ports it builds on. The ReXGlue SDK keeps
+its BSD-3-Clause licence and XenosRecomp its MIT licence ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
-Source code is provided under the GPL-3.0 License (see [LICENSE](LICENSE)), like the ports it builds on. The SDK keeps its
-BSD-3-Clause license (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+Not affiliated with or endorsed by Electronic Arts, Criterion Games, Microsoft or Nintendo. Burnout Revenge is a
+trademark of its owners. You must provide your own legally obtained copy of the game. Running homebrew requires
+custom firmware, which is against Nintendo's terms of service and can get a console banned: that is your decision.

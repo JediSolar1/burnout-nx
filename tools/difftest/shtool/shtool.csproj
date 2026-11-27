@@ -6,8 +6,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="Ryujinx.Graphics.Shader"><HintPath>D:/New folder/Ryubing-src/ryubing/build/Ryujinx.Graphics.Shader.dll</HintPath></Reference>
-    <Reference Include="Ryujinx.Common"><HintPath>D:/New folder/Ryubing-src/ryubing/build/Ryujinx.Common.dll</HintPath></Reference>
-    <Reference Include="Spv.Generator"><HintPath>D:/New folder/Ryubing-src/ryubing/build/Spv.Generator.dll</HintPath></Reference>
+    <Reference Include="Ryujinx.Graphics.Shader"><HintPath><RYUJINX_BUILD_DIR>/Ryujinx.Graphics.Shader.dll</HintPath></Reference>
+    <Reference Include="Ryujinx.Common"><HintPath><RYUJINX_BUILD_DIR>/Ryujinx.Common.dll</HintPath></Reference>
+    <Reference Include="Spv.Generator"><HintPath><RYUJINX_BUILD_DIR>/Spv.Generator.dll</HintPath></Reference>
   </ItemGroup>
 </Project>
