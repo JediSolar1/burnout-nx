@@ -41,6 +41,8 @@ sdmc:/switch/burnout-nx/
 Start it from the homebrew menu in **application mode** (title takeover), not the album applet, which has too
 little memory. The first time, create a player file in game before the menus open.
 
+Sphaira Forwarders Address space must be 39 bit and 4 cores (RECOMMENDED) 
+
 ### Game data
 
 The port is built and tested against one release of the game. Every address in the renderer hooks, the hook map
