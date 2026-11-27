@@ -221,6 +221,9 @@ the machine copies no route reaches.
   header-to-shadow pair in a table of atomic words, and the kind a shadow was made for in the shadow's last word
   (`hooks/resource.cpp`). PC route clean (`shadowfast1`), emulator guard run to the race with 0 differences
   (`emu_shadow17`). Everyday NRO `1FB23F59...` kept in `out/builds_archive`, not on the console.
+- **PGO (2026-11-27).** The first profile-guided build takes about 15 % off the main thread and 20 % off the
+  process in a single-player race on the console (`hw8`; numbers in the progress log). Split screen not yet
+  measured with it.
 - **Next action.** Repeat the split-screen session on an everyday build with stack samples: the guard build's
   numbers do not count for speed. Then PGO (needs the owner's word), which is the base's largest known CPU gain,
   and the audio worker's two functions.
