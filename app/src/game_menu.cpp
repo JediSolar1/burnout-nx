@@ -1029,6 +1029,7 @@ int GameMenuDialog::RowCount() const {
 }
 
 void GameMenuDialog::OnDraw(ImGuiIO& io) {
+  burnout::single_event::Poll();
   // SINGLEPLAYER on the game's main menu (burnout_single_event.cpp) opens this menu on its page.
   if (state_ == State::kClosed && burnout::single_event::TakeMenuEntry()) {
     Open();

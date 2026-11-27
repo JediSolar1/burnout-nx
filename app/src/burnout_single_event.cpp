@@ -84,6 +84,7 @@ std::mutex g_mutex;
 Request g_request;
 bool g_pending = false;
 std::atomic<bool> g_menu_entry{false};
+std::atomic<uint8_t*> g_base{nullptr};
 std::string g_result;
 std::atomic<int64_t> g_menu_update_ms{-100000};
 
@@ -169,6 +170,30 @@ bool Pending() {
   return g_pending;
 }
 
+// Diagnostics for the event start (2026-11-27, the freeze of the first console test): the menu flow's current
+// state by name whenever it changes, with two flags the retail starts set. Read from the UI thread; a torn read
+// costs one odd line.
+void Poll() {
+  uint8_t* base = g_base.load(std::memory_order_relaxed);
+  if (!base) return;
+  static uint64_t last_id = 0;
+  static uint32_t last_flags = ~0u;
+  uint32_t state;
+  std::memcpy(&state, Host(base, 0x82A59E98u + 4), 4);
+  state = __builtin_bswap32(state);
+  const uint64_t id = state >= 0x82000000u && state < 0x90000000u ? Ld64(base, state) : 0;
+  const uint32_t flags = uint32_t(*Host(base, 0x828465E0u + 0x73FA6u)) | uint32_t(*Host(base, 0x828D3170u + 99)) << 8 |
+                         uint32_t(*Host(base, 0x82A52D50u + 319)) << 16;
+  if (id == last_id && flags == last_flags) return;
+  last_id = id, last_flags = flags;
+  static const char kAlphabet[] = " -/0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_";
+  char name[13] = {};
+  uint64_t v = id;
+  for (int i = 11; i >= 0; --i) name[i] = kAlphabet[v % 40], v /= 40;
+  REXLOG_INFO("single event: menu state '{}' ({:08X}), start flag {}, in-game flag {}, players type {}", name, state,
+              flags & 0xFF, (flags >> 8) & 0xFF, (flags >> 16) & 0xFF);
+}
+
 bool TakeMenuEntry() {
   return g_menu_entry.exchange(false, std::memory_order_relaxed);
 }
@@ -184,6 +209,7 @@ std::string LastResult() {
 REX_HOOK_RAW(sub_8220E140) {
   using namespace burnout::single_event;
   const uint32_t action = ctx.r4.u32;
+  g_base.store(base, std::memory_order_relaxed);
   // Action 5 with r6 == 2 is a button of the page: 0 World Tour, 1 Multiplayer, 2 Xbox Live, 3 Driver Details,
   // 4 Burnout Clips; the game ignores any other. 5 is the SINGLEPLAYER button of the patched menu movie.
   const bool single_button = action == 5 && ctx.r6.u32 == 2 && ctx.r7.u32 == 5;

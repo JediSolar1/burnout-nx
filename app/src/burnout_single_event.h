@@ -43,5 +43,7 @@ std::string LastResult();
 // True once after the player chose SINGLEPLAYER on the game's main menu (the button tools/single_event_menu_patch.py
 // adds, option 5). The game menu opens its Singleplayer page on it.
 bool TakeMenuEntry();
+// Once a frame (any thread): logs the menu flow's state when it changes.
+void Poll();
 
 }  // namespace burnout::single_event
