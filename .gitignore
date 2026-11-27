@@ -97,3 +97,6 @@ pgo-inplace/
 *.a
 *.lz4b
 pgo-inplace-*/
+
+# Visual Studio resource caches (hold the machine-local path of the .rc)
+*.aps

@@ -5,7 +5,7 @@ port's remap of the hooks and the device layout. Each is that port's finding on 
 
 ## XDK 2.0.11164 (blur-nx, 2026-11-10)
 
-Evidence: blur-nx's `docs/blur-notes.md`, "Renut at XDK 2.0.11164" (D:\blur\blur-nx), with the tools named there.
+Evidence: blur-nx's `docs/blur-notes.md`, "Renut at XDK 2.0.11164" (<BLUR_NX_DIR>), with the tools named there.
 
 - **The first release's unused second argument.** D3D_Lock2DSurface, D3D_LockSurface, D3D_LockResource and
   D3DDevice_BeginCommandBuffer take one more argument than at 5632, unused. pacman-nx met three of them at XDK 21250;

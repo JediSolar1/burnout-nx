@@ -6,8 +6,8 @@ shader translator, turned into Python and run on random inputs; the outputs (and
 
 - `shtool/`: decompiles a Maxwell program (SPH + code, as in a DKSH) to GLSL with Ryujinx's translator (the disassembly
   as comments). Build once, against the fork's Ryujinx build:
-  `DOTNET_ROOT="D:\New folder\dotnet10" "D:/New folder/dotnet10/dotnet.exe" build tools/difftest/shtool/shtool.csproj -c Release -o tools/difftest/shtool/out`
-  (the csproj references `D:/New folder/Ryubing-src/ryubing/build/Ryujinx.Graphics.Shader.dll` and friends).
+  `DOTNET_ROOT="<DOTNET_ROOT>" "<DOTNET_ROOT>/dotnet.exe" build tools/difftest/shtool/shtool.csproj -c Release -o tools/difftest/shtool/out`
+  (the csproj references `<RYUJINX_BUILD_DIR>/Ryujinx.Graphics.Shader.dll` and friends).
 - `difftest_ps.py`: the transpiler (shtool's GLSL -> Python) and a suite of small synthetic pixel shaders for uam flag
   A/B tests (`python difftest_ps.py <flags A> <flags B>`).
 - `difftest_game.py`: whole game shaders. `python difftest_game.py <before.glsl> <after.glsl> <trials> [N=value ...]`.

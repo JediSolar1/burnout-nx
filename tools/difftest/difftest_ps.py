@@ -2,18 +2,18 @@
 compiled with UAM_BANJO_FLAGS 7 and 15, decompiled by Ryujinx's translator, run in Python (float32 rounding through
 struct) on random inputs and constants, outputs compared bit for bit."""
 import os, re, struct, subprocess, sys, random, math
-sys.path.insert(0, r'D:/Banjo kazooie port/banjo-nx/tools')
+sys.path.insert(0, r'<BANJO_NX_DIR>/tools')
 import deko3d_glsl_opt as opt
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-UAM = r'D:/Banjo kazooie port/banjo-nx/out/deko3d_tools/uam-build/uam.exe'
+UAM = r'<BANJO_NX_DIR>/out/deko3d_tools/uam-build/uam.exe'
 SHTOOL = os.path.join(HERE, 'shtool', 'out', 'shtool.exe')
 # vivapinata-nx (2026-11-12): this repo's uam (the one the shader cache uses) and, while shtool is not built here,
 # banjo-nx's build of it (the same program); DIFFTEST_UAM / DIFFTEST_SHTOOL name others.
 _VIVA_UAM = os.path.join(os.path.dirname(os.path.dirname(HERE)), 'out', 'deko3d_tools', 'uam-build', 'uam.exe')
 UAM = os.environ.get('DIFFTEST_UAM') or (_VIVA_UAM if os.path.isfile(_VIVA_UAM) else UAM)
 if not os.path.isfile(SHTOOL):
-    SHTOOL = r'D:/Banjo kazooie port/banjo-nx/tools/difftest/shtool/out/shtool.exe'
+    SHTOOL = r'<BANJO_NX_DIR>/tools/difftest/shtool/out/shtool.exe'
 SHTOOL = os.environ.get('DIFFTEST_SHTOOL') or SHTOOL
 HEAD = '''#version 460
 layout(binding = 2, std140) uniform S { uvec4 v[84]; } g_UboShared;

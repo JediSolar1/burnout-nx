@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VARIANTS = 'D:/New folder/ryu-data/banjo/sdcard/switch/banjo-nx/deko3d_variants.txt'
+VARIANTS = '<RYU_DATA>/banjo/sdcard/switch/banjo-nx/deko3d_variants.txt'
 old_dir, new_dir, hashes = sys.argv[1], sys.argv[2], sys.argv[3].split(',')
 trials = sys.argv[4] if len(sys.argv) > 4 else '300'
 spec = {}

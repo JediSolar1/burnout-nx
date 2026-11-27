@@ -16,16 +16,16 @@ port instead, change the base's name and the pages of step 1 of the reading list
 | `<SHORT>` | A short name for the port's folder, notes and Ryujinx data | `pacman` |
 | `<TITLE_ID>` | The game's title ID | `58410A8C` |
 | `<STOP_TIME>` | When the session stops | 6:00 am (AEST) |
-| `<GAME_FILES>` | The game's package or files | `D:\pacman\PAC MAN CE DX\58410A8C\000D0000\<package>` |
-| `<UPDATE_AND_DLC>` | Its title update and DLC packages, or "none" | `D:\pacman\PAC MAN CE DX (1)\PAC MAN CE DX\58410A8C\00000002\AllinOnePack` |
-| `<WORK_DIR>` | The folder this port's files go in | `D:\pacman` |
-| `<BASE_DIR>` | Your copy of renut_nx_ultimate_base | `D:\renut-ultimate\base` |
-| `<INSTALLER_DIR>` | Your copy of renut_nx_ultimate_installer | `D:\renut-ultimate\installer` |
-| `<RENUT_DIR>` | Your copy of renut-nx (the method docs) | `D:\Banjo kazooie port\banjo-nx` |
-| `<RYU_DATA>` | The folder of Ryujinx data folders | `D:\New folder\ryu-data` |
+| `<GAME_FILES>` | The game's package or files | `<PACMAN_DIR>\PAC MAN CE DX\58410A8C\000D0000\<package>` |
+| `<UPDATE_AND_DLC>` | Its title update and DLC packages, or "none" | `<PACMAN_DIR>\PAC MAN CE DX (1)\PAC MAN CE DX\58410A8C\00000002\AllinOnePack` |
+| `<WORK_DIR>` | The folder this port's files go in | `<PACMAN_DIR>` |
+| `<BASE_DIR>` | Your copy of renut_nx_ultimate_base | `<BASE_DIR>` |
+| `<INSTALLER_DIR>` | Your copy of renut_nx_ultimate_installer | `<INSTALLER_DIR>` |
+| `<RENUT_DIR>` | Your copy of renut-nx (the method docs) | `<BANJO_NX_DIR>` |
+| `<RYU_DATA>` | The folder of Ryujinx data folders | `<RYU_DATA>` |
 | `<SD_FOLDER>` | The one folder on the console's SD card this port may touch | `sdmc:/switch/pacman-nx` |
-| `<CONSOLE_IP>` | The console's address on your network (it runs sys-botbase and sys-ftpd-light: Appendix A) | `192.168.0.20` |
-| `<RENDERDOC_DIR>` | RenderDoc 1.46, the portable 64-bit build (Appendix B) | `D:\tools\RenderDoc_1.46_64` |
+| `<CONSOLE_IP>` | The console's address on your network (it runs sys-botbase and sys-ftpd-light: Appendix A) | `192.168.x.x` |
+| `<RENDERDOC_DIR>` | RenderDoc 1.46, the portable 64-bit build (Appendix B) | `<RENDERDOC_DIR>` |
 
 ```text
 Port the Xbox 360 game <GAME> to PC and the Nintendo Switch with ReXGlue, starting from the ultimate base

@@ -22,7 +22,7 @@ banjo-nx's own changes to Renut's files (the ARM work, the uniform-buffer consta
 tools/renut_patches/banjo.patch, which the import applies after the rewrite. After editing the imported files, save
 them into the patch with --save-patch (it diffs the tree against a fresh rewrite of the same Renut checkout).
 
-Usage: python tools/renut_gpu_import.py --renut "D:/Banjo kazooie port/reNut" [--dry-run | --save-patch | --no-patch]
+Usage: python tools/renut_gpu_import.py --renut "<RENUT_DIR>" [--dry-run | --save-patch | --no-patch]
 Running it again over an imported tree gives the same result (the copy is replaced each time).
 """
 import argparse

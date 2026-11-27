@@ -15,25 +15,25 @@ prompt again: it takes the base's later ports with `tools/ult_port_sync.py --ran
 |---|---|---|
 | `<GAME>` | The game's name | Sonic Adventure 2 |
 | `<SHORT>` | The port's short name, for its notes and data folders | `sa2` |
-| `<PORT_DIR>` | The port's git checkout (the original project) | `D:\sonic adventure 2\sa2-nx` |
+| `<PORT_DIR>` | The port's git checkout (the original project) | `<SA2_DIR>\sa2-nx` |
 | `<SHIPPED>` | Its shipped branch, its last release and that commit | `main`, 1.0.6 (`baf523b`) |
-| `<WORKTREE>` | The new git worktree the rebase is done in | `D:\sonic adventure 2\sa2-nx-ult` |
+| `<WORKTREE>` | The new git worktree the rebase is done in | `<SA2_DIR>\sa2-nx-ult` |
 | `<TITLE_ID>` | The game's title ID | `58411202` |
 | `<XDK>` | The Direct3D library version the game links (`tools/xex_info.py default.xex`, or the port's notes) | `2.0.21076` |
-| `<GAME_FILES>` | The extracted game files the port's manifest reads | `D:\sonic adventure 2\sa2-nx\assets\game_root` |
+| `<GAME_FILES>` | The extracted game files the port's manifest reads | `<SA2_DIR>\sa2-nx\assets\game_root` |
 | `<UPDATE_AND_DLC>` | Its title update and DLC, or "none" | the Battle DLC, `...\58411202\00000002\SonicAdventure2Battle` |
-| `<REFERENCE_NRO>` | The last release's NRO: the reference for every comparison | `D:\sonic adventure 2\sa2-nx\out\release_1.0.6\sa2.nro` |
+| `<REFERENCE_NRO>` | The last release's NRO: the reference for every comparison | `<SA2_DIR>\sa2-nx\out\release_1.0.6\sa2.nro` |
 | `<PLAYER_FILES>` | What a player's install holds, which must keep working | `switch/sa2-nx`: `sa2.nro`, `sa2.toml` |
 | `<SD_FOLDER>` | The one folder on the console's SD card this port may touch | `sdmc:/switch/sa2-nx` |
-| `<CONSOLE_IP>` | The console's address on your network (Appendix A of the porting prompt) | `192.168.0.20` |
-| `<RYU_FROM>` | The port's own Ryujinx data folder | `D:\New folder\ryu-data\sa2` |
-| `<RYU_NEW>` | The rebase's Ryujinx data folder, made from it | `D:\New folder\ryu-data\sa2-ult` |
+| `<CONSOLE_IP>` | The console's address on your network (Appendix A of the porting prompt) | `192.168.x.x` |
+| `<RYU_FROM>` | The port's own Ryujinx data folder | `<RYU_DATA>\sa2` |
+| `<RYU_NEW>` | The rebase's Ryujinx data folder, made from it | `<RYU_DATA>\sa2-ult` |
 | `<PORT_DOCS>` | The port's own notes on its game, renderer and CPU work | `docs\sa2-notes.md`, `renut-renderer.md`, `cpu-rounds.md` |
-| `<PORT_INSTALLER>` | The port's web installer checkout, or "none" | `D:\sonic adventure 2\sa2-nx-installer` |
+| `<PORT_INSTALLER>` | The port's web installer checkout, or "none" | `<SA2_DIR>\sa2-nx-installer` |
 | `<CENSUS_SCENES>` | The gameplay that stresses the CPU and the floats | the speed stages, the treasure hunts, the shooting stages, a boss, the kart race, Chao Garden, a long session |
-| `<BASE_DIR>` | Your copy of renut_nx_ultimate_base | `D:\renut-ultimate\base` |
-| `<INSTALLER_DIR>` | Your copy of renut_nx_ultimate_installer | `D:\renut-ultimate\installer` |
-| `<RENDERDOC_DIR>` | RenderDoc 1.46, the portable 64-bit build (Appendix B of the porting prompt) | `D:\tools\RenderDoc_1.46_64` |
+| `<BASE_DIR>` | Your copy of renut_nx_ultimate_base | `<BASE_DIR>` |
+| `<INSTALLER_DIR>` | Your copy of renut_nx_ultimate_installer | `<INSTALLER_DIR>` |
+| `<RENDERDOC_DIR>` | RenderDoc 1.46, the portable 64-bit build (Appendix B of the porting prompt) | `<RENDERDOC_DIR>` |
 
 ```text
 Rebase the Xbox 360 game <GAME>'s Switch port (<PORT_DIR>, <SHIPPED>) on the ultimate base (renut_nx_ultimate_base),

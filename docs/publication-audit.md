@@ -36,7 +36,7 @@ boundaries, call counts, profile sample counts) with the reasoning behind them.
 4. **Provenance.** Each candidate was compared with the base snapshot the port was copied from: 23,293 identical,
    63 modified, 20 new ([provenance.md](provenance.md)). The 83 changed or new files were read individually.
 5. **Embedded data.** Every candidate outside the vendored trees was scanned for binary content and for long runs
-   of numeric literals. Binary: three small files inherited from the base (`app/icon/app.aps`, two forwarder
+   of numeric literals. Binary: three small files inherited from the base (`app/icon/app.aps`, removed 2026-11-27 because it held a machine-local path; two forwarder
    `.npdm`). Numeric arrays: the SDK's and renderer's own host shader bytecode, PowerPC estimate tables, locale
    tables and the forwarder metadata, all inherited from the base unchanged. None in a file this port changed.
    Inside the vendored trees (found by the fresh-clone check of 2026-11-25): six prebuilt third-party files that
