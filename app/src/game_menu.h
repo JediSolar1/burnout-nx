@@ -80,7 +80,7 @@ class GameMenuDialog : public rex::ui::ImGuiDialog {
 
  private:
   enum class State { kClosed, kOpening, kOpen, kClosing };
-  enum Tab { kSettings, kAchievements, kP1, kP2, kP3, kP4, kMods, kTabCount };
+  enum Tab { kSettings, kAchievements, kP1, kP2, kP3, kP4, kMods, kSingle, kTabCount };
 
   void Open();
   void BeginClose();
@@ -99,6 +99,8 @@ class GameMenuDialog : public rex::ui::ImGuiDialog {
   void DrawSettingsRows(std::vector<Setting>& rows, bool controls, int player);
   void DrawAchievements();
   void DrawNoMods();
+  void MakeSingleRows();  // burnout-nx (2026-11-26): the Singleplayer tab (burnout_single_event.h)
+  void StartSingleEvent();
   void DrawFooter(float height);
   float FooterHeight(float width) const;
   float FooterKeysHeight() const;  // the footer with the buttons' line alone (the Achievements tab)
@@ -114,6 +116,7 @@ class GameMenuDialog : public rex::ui::ImGuiDialog {
   bool scroll_to_row_ = false;
   std::vector<Setting> settings_;
   std::vector<Setting> controls_[4];
+  std::vector<Setting> single_;  // the Singleplayer tab: an event's choices and its Start row; kept in memory only
   std::vector<Setting> mods_;  // a row per mod folder (key "mod:<folder>"), On / Off, read at start (*)
   bool loaded_ = false;
   float row_height_ = 0.0f;

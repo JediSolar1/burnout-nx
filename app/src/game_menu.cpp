@@ -1,5 +1,6 @@
 // blur-nx (2026-11-18): the game menu (game_menu.h).
 #include "game_menu.h"
+#include "burnout_single_event.h"  // burnout-nx (2026-11-26): the Singleplayer tab
 
 #include <algorithm>
 #include <cfloat>
@@ -547,6 +548,7 @@ std::string TabName(int i) {
   if (i == 0) return Tr(T_TAB_SETTINGS);
   if (i == 1) return Tr(T_TAB_ACHIEVEMENTS);
   if (i == 6) return "Mods";  // burnout-nx (2026-11-27)
+  if (i == 7) return "Singleplayer";  // burnout-nx (2026-11-26)
   return TrD(T_TAB_CONTROLS, i - 1);
 }
 
@@ -698,6 +700,7 @@ void GameMenuDialog::Open() {
   }
   LoadValues();
   LoadMods();
+  MakeSingleRows();
   rex::ui::SetGameInputBlocked(true);
   state_ = State::kOpening;
   scroll_to_row_ = true;
@@ -804,7 +807,82 @@ void GameMenuDialog::LoadMods() {
   row_[kMods] = std::clamp(row_[kMods], 0, std::max(0, int(mods_.size()) - 1));
 }
 
+// burnout-nx (2026-11-26): the Singleplayer tab. An event's choices, as the rows of the game's own developer event
+// menu name them, and a Start row. The rows live in memory only (nothing is written to the player's file). Start
+// queues the event and closes the menu; the game starts it from its main menu (burnout_single_event.cpp).
+constexpr const char* kSingleStartKey = "#se_start";
+void GameMenuDialog::MakeSingleRows() {
+  if (!single_.empty())
+    return;
+  auto row = [&](const char* label, const char* key, const char* help, std::vector<std::string> names, int value) {
+    Setting s;
+    s.label = label;
+    s.key = key;
+    s.help = help;
+    for (std::string& n : names)
+      s.choices.push_back(C(n, n, n));
+    s.value = s.running = s.default_choice = value;
+    single_.push_back(std::move(s));
+  };
+  row("Mode", "se:mode", "The event's kind. Crash wants a Crash route; the others a Long or Short one.",
+      {"Race", "Road Rage", "Traffic Attack", "Burning Lap", "Eliminator", "Crash", "Race (no Crashbreaker)"}, 0);
+  row("Location", "se:location", "Where the event is held.",
+      {"B3 Downtown", "Detroit", "Florida", "West Coast", "Montana", "San Francisco", "Tuscany", "Rome", "Switzerland",
+       "Hong Kong", "Tokyo", "Tokyo Upper"}, 1);
+  row("Route", "se:route", "The location's route. Not every location has every route: one it lacks is refused.",
+      {"Long Forwards", "Long Reverse", "Short Forwards", "Short Reverse", "Crash Forwards", "Crash Reverse"}, 0);
+  row("Car class", "se:class", "The class your car comes from.",
+      {"Muscle USA", "Muscle European", "Muscle Far East", "Race USA", "Race European", "Race Far East", "Crash USA",
+       "Crash European", "Crash Far East"}, 0);
+  std::vector<std::string> cars;
+  for (int rank = 1; rank <= 4; ++rank)
+    for (const char* slot : {"A", "B", "C", "S1", "S2", "S3", "W1", "W2", "W3"})
+      cars.push_back(std::to_string(rank) + slot);
+  row("Car", "se:car", "The car's slot in its class (rank 1 to 4; A to C, Special 1 to 3, World 1 to 3). A slot the "
+      "class leaves empty, or a locked car, is refused.", std::move(cars), 0);
+  row("Colour", "se:colour", "Your car's colour.", {"1", "2", "3", "4", "5", "6", "7", "8"}, 0);
+  row("Rivals", "se:rivals", "How many opponents (the game picks their cars from yours' class).",
+      {"0", "1", "2", "3", "4", "5"}, 5);
+  row("Traffic", "se:traffic", "Traffic on the road.", {"On", "Off"}, 0);
+  Setting start;
+  start.label = "Start event";
+  start.key = kSingleStartKey;
+  start.help = "Starts the event from the game's main menu. Open this menu while the main menu is showing.";
+  start.choices.push_back(C("Press to start", "", ""));
+  single_.push_back(std::move(start));
+}
+
+void GameMenuDialog::StartSingleEvent() {
+  auto value = [&](const char* key) {
+    for (const Setting& s : single_)
+      if (s.key == key)
+        return s.value;
+    return 0;
+  };
+  burnout::single_event::Request r;
+  r.mode = value("se:mode");
+  r.location = value("se:location");
+  r.route = value("se:route");
+  r.car_class = value("se:class");
+  r.car = value("se:car");
+  r.colour = value("se:colour");
+  r.rivals = value("se:rivals");
+  r.traffic = value("se:traffic") == 0;
+  burnout::single_event::Start(r);
+  BeginClose();
+}
+
 void GameMenuDialog::Change(Setting& s, int step) {
+  if (s.key == kSingleStartKey) {
+    if (step > 0)
+      StartSingleEvent();
+    return;
+  }
+  if (s.key.rfind("se:", 0) == 0) {  // a Singleplayer row: the choice only
+    const int n = int(s.choices.size());
+    s.value = (s.value + step % n + n) % n;
+    return;
+  }
   if (s.key == kResetKey) {
     for (auto& player : controls_)
       if (&player.back() == &s)
@@ -922,6 +1000,8 @@ int GameMenuDialog::RowCount() const {
   }
   if (tab_ == kMods)
     return int(mods_.size());
+  if (tab_ == kSingle)
+    return int(single_.size());
   return int(controls_[tab_ - kP1].size());
 }
 
@@ -972,6 +1052,7 @@ void GameMenuDialog::OnDraw(ImGuiIO& io) {
       if (tab_ != kAchievements) {
         Setting& s = tab_ == kSettings ? settings_[size_t(row)]
                      : tab_ == kMods   ? mods_[size_t(row)]
+                     : tab_ == kSingle ? single_[size_t(row)]
                                        : controls_[tab_ - kP1][size_t(row)];
         // Confirm by the layout, as ImGui's own (ApplyEntry): the bottom button with the Xbox layout, else A.
         const ImGuiKey confirm = io.ConfigNavSwapGamepadButtons ? ImGuiKey_GamepadFaceRight : ImGuiKey_GamepadFaceDown;
@@ -1039,6 +1120,8 @@ void GameMenuDialog::OnDraw(ImGuiIO& io) {
       DrawNoMods();
     else if (tab_ == kMods)
       DrawSettingsRows(mods_, false, 0);
+    else if (tab_ == kSingle)
+      DrawSettingsRows(single_, false, 0);
     else
       DrawSettingsRows(controls_[tab_ - kP1], true, tab_ - kP1);
     ImGui::EndChild();
@@ -1360,6 +1443,7 @@ float GameMenuDialog::FooterHeight(float width) const {
   taller(settings_);
   taller(controls_[0]);
   taller(mods_);
+  taller(single_);
   const bool one_line = TextSize(kNote).x + TextSize(kKeysList).x + font * 1.5f <= width;
   return font * 0.55f + help_h + line * (one_line ? 1.0f : 2.0f);
 }
@@ -1379,6 +1463,16 @@ void GameMenuDialog::DrawFooter(float height) {
   const std::string* help = HelpOf(tab_, row_, settings_, controls_, &warning);
   if (tab_ == kMods)  // burnout-nx (2026-11-27)
     help = row_[kMods] < int(mods_.size()) ? &mods_[size_t(row_[kMods])].help : nullptr;
+  std::string single_help;  // burnout-nx (2026-11-26): the row's help, then where the game is and the last result
+  if (tab_ == kSingle && row_[kSingle] < int(single_.size())) {
+    single_help = single_[size_t(row_[kSingle])].help;
+    single_help += burnout::single_event::AtMainMenu() ? "  The main menu is showing."
+                                                        : "  The main menu is NOT showing: a started event waits for it.";
+    const std::string last = burnout::single_event::LastResult();
+    if (!last.empty())
+      single_help += "  Last: " + last + ".";
+    help = &single_help;
+  }
   if (help && !help->empty())
     dl->AddText(g_text_font, g_text_size, ImVec2(p.x + font * 0.3f, p.y + font * 0.45f),
                 U32(warning ? kWarn : kTextDim), help->c_str(), nullptr, width - font * 0.6f);

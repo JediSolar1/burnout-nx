@@ -227,6 +227,8 @@ set(RENUT_SOURCES
     src/cpu/burnout_crash_stack.cpp
     # burnout-nx (2026-11-25): the movies' video by FFmpeg (the base's katamari_wmv_ffmpeg.cpp with this game's addresses)
     src/cpu/burnout_wmv_ffmpeg.cpp
+    # burnout-nx (2026-11-26): single events started through the developers' event menu state (docs/single-event.md)
+    src/burnout_single_event.cpp
     src/cpu/banjo_forms_selfcheck.cpp
     # blur-nx (2026-11-11, port 90): timings of a few processor forms at boot (blur_microbench, off).
     src/cpu/blur_microbench.cpp

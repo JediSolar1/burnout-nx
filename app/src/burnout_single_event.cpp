@@ -1,0 +1,183 @@
+// burnout-nx (2026-11-26): single events (burnout_single_event.h).
+//
+// The executable still holds the developers' event menu: fifteen rows ("Game Mode", "Track", "Number of Cars",
+// "Traffic" ...) built by sub_822023D8, their choices applied to a small block at 0x825F7A80 by sub_822026E8, and a
+// menu state whose Action handler (sub_82206500, action 5 with r6 = 0) turns that block into the game's menu choices
+// (0x82A52D50: track, one-player mode, AI cars, the player's car and colour, five rivals, traffic) and asks the menu
+// flow for the game state (MF_GAMESTATE). Nothing in the retail flow reaches that state. Here the block is filled as
+// sub_822026E8 fills it and the handler is called, from the main menu state's own update (sub_8220E140, action 4), so
+// on the game's thread and with the main menu current, which is where the developers' menu sat.
+//
+// The ids are the game's 12-character names packed base 40; a track's is its location's plus its route's, a car's its
+// class's plus its number's. They are read from the executable's own tables, as sub_822026E8 reads them.
+//
+// STATUS: written from static reading of the executable. Not yet built or run.
+#include "burnout_single_event.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <mutex>
+
+#include <fmt/format.h>
+#include <rex/hook.h>
+#include <rex/logging.h>
+#include <rex/ppc/func.h>
+
+REX_EXTERN(__imp__sub_8220E140);  // CB4MainMenuState::Action (this, action, owner, data, user)
+REX_EXTERN(__imp__sub_82206500);  // the developers' event menu state's Action
+REX_EXTERN(__imp__sub_822D2568);  // car list: is this id a car (list, id)
+REX_EXTERN(__imp__sub_822D2710);  // car list: may this car be used (list, id)
+REX_EXTERN(__imp__sub_822D64E0);  // track list: is this id a track (list, id)
+
+namespace burnout::single_event {
+namespace {
+
+constexpr uint32_t kDebugBlock = 0x825F7A80;   // +4 mode, +8 track, +16 car, +24 colour, +28 AI cars, +32..35 flags, +36 event
+constexpr uint32_t kTables = 0x82037884;       // r29 of sub_822026E8
+constexpr uint32_t kLocationIds = kTables - 2020;
+constexpr uint32_t kRouteIds = kTables - 1924;
+constexpr uint32_t kClassIds = kTables - 1876;
+constexpr uint32_t kCarIds = kTables - 1804;
+constexpr uint32_t kGame = 0x828465E0;         // r28 of sub_822026E8
+constexpr uint32_t kCarList = kGame + 0x30000 + 12464;
+constexpr uint32_t kTrackList = kGame + 0x30000 + 20656;
+// The developers' menu's mode numbers for Mode's values.
+constexpr int kDebugMode[kModeCount] = {0, 3, 2, 4, 5, 1, 7};
+constexpr const char* kModeName[kModeCount] = {"Race", "Road Rage", "Traffic Attack", "Burning Lap", "Eliminator",
+                                               "Crash", "Race (no Crashbreaker)"};
+
+inline uint8_t* Host(uint8_t* base, uint32_t va) {
+#if REX_PLATFORM_WIN32
+  return base + va + (va >= 0xE0000000u ? 0x1000u : 0u);  // as cpu/burnout_wmv_ffmpeg.cpp
+#else
+  return base + va;
+#endif
+}
+uint64_t Ld64(uint8_t* base, uint32_t va) {
+  uint64_t v;
+  std::memcpy(&v, Host(base, va), 8);
+  return __builtin_bswap64(v);
+}
+void St64(uint8_t* base, uint32_t va, uint64_t v) {
+  v = __builtin_bswap64(v);
+  std::memcpy(Host(base, va), &v, 8);
+}
+void St32(uint8_t* base, uint32_t va, uint32_t v) {
+  v = __builtin_bswap32(v);
+  std::memcpy(Host(base, va), &v, 4);
+}
+void St8(uint8_t* base, uint32_t va, uint8_t v) { *Host(base, va) = v; }
+
+std::mutex g_mutex;
+Request g_request;
+bool g_pending = false;
+std::string g_result;
+std::atomic<int64_t> g_menu_update_ms{-100000};
+
+int64_t NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+void SetResult(std::string text) {
+  REXLOG_INFO("single event: {}", text);
+  std::lock_guard lock(g_mutex);
+  g_result = std::move(text);
+}
+
+bool GuestBool(PPCFunc* function, PPCContext& ctx, uint8_t* base, uint32_t list, uint64_t id) {
+  ctx.r3.u64 = list;
+  ctx.r4.u64 = id;
+  function(ctx, base);
+  return (ctx.r3.u32 & 0xFF) != 0;
+}
+
+// On the game's thread, the main menu current.
+void Run(PPCContext& ctx, uint8_t* base, const Request& r) {
+  auto in = [](int v, int count) { return v >= 0 && v < count; };
+  if (!in(r.mode, kModeCount) || !in(r.location, kLocations) || !in(r.route, kRoutes) ||
+      !in(r.car_class, kCarClasses) || !in(r.car, kCars) || !in(r.colour, kColours) || !in(r.rivals, kMaxRivals + 1)) {
+    SetResult("not started: a value out of range");
+    return;
+  }
+  const uint64_t track = Ld64(base, kLocationIds + 8 * uint32_t(r.location)) + Ld64(base, kRouteIds + 8 * uint32_t(r.route));
+  const uint64_t car = Ld64(base, kCarIds + 8 * uint32_t(r.car)) + Ld64(base, kClassIds + 8 * uint32_t(r.car_class));
+  // The developers' menu's own checks (sub_822026E8): without them a missing car or track is asked of the loader.
+  if (!GuestBool(__imp__sub_822D2568, ctx, base, kCarList, car) ||
+      !GuestBool(__imp__sub_822D2710, ctx, base, kCarList, car)) {
+    SetResult("not started: this class has no such car (or it is locked)");
+    return;
+  }
+  if (!GuestBool(__imp__sub_822D64E0, ctx, base, kTrackList, track)) {
+    SetResult("not started: this location has no such route");
+    return;
+  }
+  St32(base, kDebugBlock + 4, uint32_t(kDebugMode[r.mode]));
+  St64(base, kDebugBlock + 8, track);
+  St64(base, kDebugBlock + 16, car);
+  St32(base, kDebugBlock + 24, uint32_t(r.colour));
+  St32(base, kDebugBlock + 28, uint32_t(r.rivals));
+  St8(base, kDebugBlock + 32, 0);  // "New Flow" off
+  St8(base, kDebugBlock + 33, r.traffic ? 1 : 0);
+  St8(base, kDebugBlock + 34, 0);
+  St8(base, kDebugBlock + 35, 0);
+  St32(base, kDebugBlock + 36, 0);  // event number
+  ctx.r3.u64 = kDebugBlock;
+  ctx.r4.u64 = 5;  // eGtStateActionEvent
+  ctx.r5.u64 = 0;
+  ctx.r6.u64 = 0;
+  ctx.r7.u64 = 0;
+  __imp__sub_82206500(ctx, base);
+  SetResult(fmt::format("started: {}, location {}, route {}, class {}, car {}, {} rival(s), traffic {}", kModeName[r.mode],
+                        r.location, r.route, r.car_class, r.car, r.rivals, r.traffic ? "on" : "off"));
+}
+
+}  // namespace
+
+bool AtMainMenu() { return NowMs() - g_menu_update_ms.load(std::memory_order_relaxed) < 500; }
+
+void Start(const Request& request) {
+  std::lock_guard lock(g_mutex);
+  g_request = request;
+  g_pending = true;
+  g_result = "waiting for the main menu";
+}
+
+void Cancel() {
+  std::lock_guard lock(g_mutex);
+  if (g_pending) g_result = "cancelled";
+  g_pending = false;
+}
+
+bool Pending() {
+  std::lock_guard lock(g_mutex);
+  return g_pending;
+}
+
+std::string LastResult() {
+  std::lock_guard lock(g_mutex);
+  return g_result;
+}
+
+}  // namespace burnout::single_event
+
+// The main menu state's Action. Reached through the state's table only (0x8203948C), so no direct call bypasses this.
+REX_HOOK_RAW(sub_8220E140) {
+  using namespace burnout::single_event;
+  const uint32_t action = ctx.r4.u32;
+  __imp__sub_8220E140(ctx, base);
+  if (action != 4) {  // eGtStateActionUpdate
+    return;
+  }
+  g_menu_update_ms.store(NowMs(), std::memory_order_relaxed);
+  Request request;
+  {
+    std::lock_guard lock(g_mutex);
+    if (!g_pending) return;
+    g_pending = false;
+    request = g_request;
+  }
+  Run(ctx, base, request);
+}
