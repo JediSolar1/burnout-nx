@@ -40,5 +40,8 @@ void Cancel();
 bool Pending();
 // What became of the last request, for the menu's footer ("" before the first).
 std::string LastResult();
+// True once after the player chose SINGLEPLAYER on the game's main menu (the button tools/single_event_menu_patch.py
+// adds, option 5). The game menu opens its Singleplayer page on it.
+bool TakeMenuEntry();
 
 }  // namespace burnout::single_event

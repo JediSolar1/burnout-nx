@@ -83,6 +83,7 @@ void St8(uint8_t* base, uint32_t va, uint8_t v) { *Host(base, va) = v; }
 std::mutex g_mutex;
 Request g_request;
 bool g_pending = false;
+std::atomic<bool> g_menu_entry{false};
 std::string g_result;
 std::atomic<int64_t> g_menu_update_ms{-100000};
 
@@ -168,6 +169,10 @@ bool Pending() {
   return g_pending;
 }
 
+bool TakeMenuEntry() {
+  return g_menu_entry.exchange(false, std::memory_order_relaxed);
+}
+
 std::string LastResult() {
   std::lock_guard lock(g_mutex);
   return g_result;
@@ -179,7 +184,14 @@ std::string LastResult() {
 REX_HOOK_RAW(sub_8220E140) {
   using namespace burnout::single_event;
   const uint32_t action = ctx.r4.u32;
+  // Action 5 with r6 == 2 is a button of the page: 0 World Tour, 1 Multiplayer, 2 Xbox Live, 3 Driver Details,
+  // 4 Burnout Clips; the game ignores any other. 5 is the SINGLEPLAYER button of the patched menu movie.
+  const bool single_button = action == 5 && ctx.r6.u32 == 2 && ctx.r7.u32 == 5;
+  if (action == 5 && ctx.r6.u32 == 2 && ctx.r7.u32 > 4)
+    REXLOG_INFO("single event: main menu option {}", ctx.r7.u32);
   __imp__sub_8220E140(ctx, base);
+  if (single_button && Enabled())
+    g_menu_entry.store(true, std::memory_order_relaxed);
   if (action != 4) {  // eGtStateActionUpdate
     return;
   }

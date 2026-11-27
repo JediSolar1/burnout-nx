@@ -25,6 +25,38 @@ way `sub_822026E8` does, runs the same car and track checks, and calls the handl
 state's update (`sub_8220E140`), so on the game's thread with the main menu current. The hooked function is reached
 through its state table only, so no direct call bypasses the hook.
 
+## The main menu's SINGLEPLAYER button (written 2026-11-27, not yet run)
+
+`tools/single_event_menu_patch.py <game>/fe/FeMain.bin <out>/FeMain.bin` writes a copy of the game's menu bundle whose
+main menu has a sixth button, SINGLEPLAYER, between MULTIPLAYER and DRIVER DETAILS. The copy is the game's own data:
+it goes into a mod folder (`mods/Singleplayer Menu/files/fe/FeMain.bin`, see [mods.md](mods.md)) and never into this
+repository. With the mod off the menu is the game's own.
+
+How: `FeMain.bin` is a bundle of named packages (magic `9592E537`, a count, a table of name and offset pairs); the
+package `mainmenu` holds an EA Apt movie (big endian, the layout OpenSAGE documents) and its constant file. Frame 0
+places five instances of the imported `SmallMenuOption`, 40 units apart, each with an init script that sets `m_label`
+and `m_tabIndex`; the class `MainMenu` gives each a handler that calls `MenuScreenManager.SelectedOption(n)`, which
+reaches the main menu state (`sub_8220E140`, action 5, r6 = 2, r7 = n; the game answers 0 to 4). The tool adds, in the
+package's 1.5 KiB of unused tail: one more placed instance named `btnOptions` (a name the game's script already
+registers a focus handler for), its init script, and a frame script whose handlers send option 5 and set the help
+line. The constant file has no room, so three of the control class's debug-trace strings become the label, the help
+text and the number 5. The port's hook on `sub_8220E140` takes option 5 and opens the Singleplayer page.
+
+Not yet checked on a running game: that a label without a `$` string id is shown as written, and that the script's
+`MenuScreenManager.SelectedOption(5)` arrives as r7 = 5.
+
+## The freeze of stage 1 on the console (2026-11-27, build of commit 46a1ad62)
+
+The owner's test: starting an event from the Singleplayer tab left the game frozen. The log of that session shows the
+request accepted at the main menu, then the loading screen, the track's and the car's files read (6 s), and then two
+minutes of about 835 draws a frame at 60 fps with no further message: the stage is loaded and drawn but the event
+never begins. Cause not found yet. What is known from the code: the debug handler builds a one-stage event of its
+own (`+552` of the choices), sets "one player, single event" (`+316` = 1, the mode in `+320`) and asks for the game
+state; the retail starts also call `sub_821F6898` and set two flags the debug handler leaves alone
+(`sub_82210CC0`, action 8). The PS2 mod reaches the same one-player mode through the Multiplayer pages and has to
+correct, among others, which in-game menu package the stage loads (`CB4OnePlayerStage::Prepare`); a missing package
+would fit a stage that waits for ever. To be settled with a PC run (`burnout_single_event_autostart`).
+
 ## Still to do
 
 - The entry in the game's own main menu, titled Singleplayer, with a Create Game page in the game's look (the menus
