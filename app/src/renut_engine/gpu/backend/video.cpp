@@ -24,6 +24,9 @@
 #include <io.h>
 #include <share.h>
 #endif
+#if defined(__SWITCH__)
+#include <switch.h>  // burnout-nx (2026-11-27): svcGetInfo, InfoType_DebuggerAttached
+#endif
 
 #include <plume_render_interface.h>
 #include <plume_render_interface_builders.h>
@@ -134,6 +137,8 @@ REXCVAR_DEFINE_BOOL(pacman_renut_double_buffer, false, "PacMan/Renderer",
                     "waits a whole one. Takes effect at start")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
+REXCVAR_DECLARE(bool, banjo_frame_tap);  // burnout-nx (2026-11-27): gpu/banjo_renut_deko3d.cpp
+
 namespace renut::gpu {
 
 // banjo-nx (2026-10-19, CPU proposal 5): State() is inline (video.h): a load of this pointer, set by the first call.
@@ -148,6 +153,15 @@ VideoState &StateSlow() {
 namespace {
 
 constexpr plume::RenderFormat kSwapChainFormat = plume::RenderFormat::B8G8R8A8_UNORM;
+
+// burnout-nx (2026-11-27, banjo_frame_tap): switch-frame-tap has only A8B8G8R8 (R8G8B8A8 in memory) verified, so
+// the frame-tap build presents that. deko3d's pipelines do not depend on the target's format, so the present pipeline
+// and the frame capture (present.cpp, kCaptureFormat) keep B8G8R8A8; Vulkan keeps its format.
+plume::RenderFormat SwapChainFormat() {
+  if (IsDeko3D() && REXCVAR_GET(banjo_frame_tap))
+    return plume::RenderFormat::R8G8B8A8_UNORM;
+  return kSwapChainFormat;
+}
 
 bool BuildUtilityLayout(VideoState &s) {
   plume::RenderDescriptorSetBuilder textures;
@@ -1213,8 +1227,18 @@ bool Video::CreateHostDevice() {
   // of queueing behind one already waiting for it; a frame that misses a refresh then waits a whole one.
   static const bool double_buffer = REXCVAR_GET(pacman_renut_double_buffer);
   const uint32_t images = double_buffer ? 2u : kFramesInFlight + 1;
-  plume::RenderSwapChainDesc swap_desc(render_window, kSwapChainFormat, images, false, kFramesInFlight);
-  RGPU_INFO("Swapchain: {} images{}", images, double_buffer ? " (pacman_renut_double_buffer)" : "");
+  plume::RenderSwapChainDesc swap_desc(render_window, SwapChainFormat(), images, false, kFramesInFlight);
+  RGPU_INFO("Swapchain: {} images{}{}", images, double_buffer ? " (pacman_renut_double_buffer)" : "",
+            SwapChainFormat() != kSwapChainFormat ? " (banjo_frame_tap: R8G8B8A8, uncompressed)" : "");
+#if defined(__SWITCH__)
+  {
+    // burnout-nx (2026-11-27): whether switch-frame-tap (or any debugger) is attached, for the testers' logs.
+    u64 attached = 0;
+    if (R_SUCCEEDED(svcGetInfo(&attached, InfoType_DebuggerAttached, INVALID_HANDLE, 0)))
+      RGPU_INFO("Debugger attached: {}{}", attached ? "yes" : "no",
+                attached && !REXCVAR_GET(banjo_frame_tap) ? " (banjo_frame_tap is off: the stream may show garbage)" : "");
+  }
+#endif
   s.swap_chain = s.queue->createSwapChain(swap_desc);
   // plume's Vulkan swapchain is created lazily by resize().
   if (s.swap_chain && IsVulkan())

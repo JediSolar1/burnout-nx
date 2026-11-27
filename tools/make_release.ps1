@@ -52,6 +52,8 @@ banjo_renut_render_height_docked = 720
 # Tester settings: the frame-rate counter, and the log and profile files this build is for.
 banjo_show_fps = true
 log_file_writer = true
+# Lets switch-frame-tap stream or record the screen to a PC (uncompressed R8G8B8A8 frames; a little GPU bandwidth).
+banjo_frame_tap = true
 "@
     New-Item -ItemType Directory -Force (Join-Path $sd "logs\rex") | Out-Null
     [IO.File]::WriteAllText((Join-Path $sd "logs\rex\stacks_profile.flag"), "1", $utf8)
@@ -78,6 +80,10 @@ Notes
   - The frame-rate counter is shown on purpose. Stack sampling is on (logs/rex/stacks_profile.flag) and costs a little
     speed; delete that file to turn it off.
   - The port's own menu opens with A+B+X+Y+L+R held together.
+  - Recording a session for us: this build works with switch-frame-tap (a sysmodule that streams the screen to a PC
+    over USB or the network; github.com/TomasUribe/switch-frame-tap). Install it as its README says, start the game
+    from the homebrew menu in application mode, and record with the viewer (R). The log line "Debugger attached: yes"
+    means it is streaming. To turn it off, set banjo_frame_tap = false in renut.toml.
   - If the console sleeps during a session the log simply stops there.
 "@
 } else {

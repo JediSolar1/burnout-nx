@@ -1286,6 +1286,10 @@ namespace plume {
         // Port 165 (from fnxf_xiii, its notes of 2026-10-25 and 10-29): the display refreshes each swapchain image is
         // held for with vsync on (1-4; 2 paces a 30 fps game evenly from the display itself).
         uint32_t swapInterval = 1;
+        // burnout-nx (2026-11-27, switch-frame-tap): hardware compression on the swapchain images. A tool that reads
+        // the presented buffer from memory (switch-frame-tap reads it with svcReadDebugProcessMemory and hands it to
+        // the VIC) sees the raw bytes, which on a compressed image are not the picture. banjo_frame_tap turns it off.
+        bool presentCompression = true;
         // sasrt-nx (2026-10-30): a multisampled pipeline gets the standard sample positions for its sample count
         // (dkMultisampleStateSetLocations with none given, as nouveau's gm200_validate_sample_locations). deko3d's
         // dkMultisampleStateDefaults puts every sample at the pixel's centre and dkCmdBufBindMultisampleState always

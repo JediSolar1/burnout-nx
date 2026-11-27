@@ -31,6 +31,12 @@ REXCVAR_DEFINE_INT32(banjo_deko3d_swap_interval, 1, "Banjo/Enhancements",
                      "deko3d: the display refreshes each image is held for with vsync on, 1-4 (fnxf_xiii's frame "
                      "interval: 2 shows a 30 fps game evenly at 60 Hz, paced by the display itself). 1: as before")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// burnout-nx (2026-11-27): switch-frame-tap (a sysmodule that streams the screen to a PC by reading the presented
+// buffer from memory) wants an uncompressed, A8B8G8R8 swapchain; see plume Deko3DOptions::presentCompression and
+// kSwapChainFormat in backend/video.cpp. The debug-beta renut.toml turns it on. Costs a little GPU bandwidth at present.
+REXCVAR_DEFINE_BOOL(banjo_frame_tap, false, "Banjo/Diagnostics",
+                    "Switch: present uncompressed R8G8B8A8 images so switch-frame-tap can capture them")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // Port 161 (from fnxf_xiii, its note of 2026-11-05): see DiagLogWriter.
 REXCVAR_DEFINE_BOOL(banjo_deko3d_log_writer, true, "Banjo/Enhancements",
                     "deko3d.log's progress lines (memory blocks, compile threads, swapchain) written and flushed by a "
@@ -764,6 +770,7 @@ void InstallShaderCache() {
   options.leanBarriers = Deko3DBarrierLeanOn();
   options.copyRunBarriers = REXCVAR_GET(banjo_deko3d_copy_run_barriers);  // port 161 (from fnxf_xiii)
   options.swapInterval = uint32_t(std::clamp<int32_t>(REXCVAR_GET(banjo_deko3d_swap_interval), 1, 4));  // port 165
+  options.presentCompression = !REXCVAR_GET(banjo_frame_tap);  // burnout-nx (2026-11-27)
   options.asyncVariants = Deko3DAsyncVariantsOn();  // banjo-nx (2026-10-21)
   // The uam thread on the background compile core, below the game's threads (2026-10-18).
   options.compileCore = Deko3DCompileCore();

@@ -7,7 +7,7 @@ recompiled game code, so they are never committed, uploaded or attached anywhere
 
 | Kind | For | What differs |
 | --- | --- | --- |
-| `debug-beta-X.Y.Z` | Testers who play through the game and send their logs back | Frame-rate counter shown, log files written, the profiler and stack sampling on, a README that lists the files to send |
+| `debug-beta-X.Y.Z` | Testers who play through the game and send their logs back | Frame-rate counter shown, log files written, the profiler and stack sampling on, `banjo_frame_tap` on (screen streaming and recording with switch-frame-tap, see `docs/frame-tap.md`), a README that lists the files to send |
 | `playable-beta-X.Y.Z` | People who only want to play | No log files, no counter, no profiling |
 
 Both kinds of one number are packed from the **same** `renut.stripped.elf`, so a tester's profile describes exactly

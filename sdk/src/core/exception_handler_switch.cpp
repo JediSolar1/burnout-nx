@@ -137,6 +137,19 @@ uint32_t g_rex_exc_neon_fix = 1;
  */
 bool (*g_rex_hot_read_hook)(uint64_t host_address) = nullptr;
 uint64_t g_rex_hot_read_unwatches = 0;
+
+/*
+ * burnout-nx (2026-11-27, switch-frame-tap): handle our own faults while a debugger is attached.
+ *
+ * libnx's entry (and the copy below) gives up on every fault when svcGetInfo(InfoType_DebuggerAttached) says a
+ * debugger is attached, unless __nx_exception_ignoredebug is set; libnx defines it weak and 0 (init.o, "V"). The
+ * port does not treat faults as errors: uncommitted guest memory, watched pages and the MMIO handlers all resume
+ * through this handler. switch-frame-tap, a sysmodule that streams the screen, attaches to the running application
+ * with svcDebugActiveProcess to read the finished frame, so under it the first such fault would end the game. A
+ * debugger still sees every exception first (the kernel reports it before calling us); this only decides what the
+ * process does when the debugger passes it on. Set before main because faults can come before any setting is read.
+ */
+uint32_t __nx_exception_ignoredebug = 1;
 }
 
 static_assert(sizeof(ThreadExceptionDump) <= REX_EXC_DUMP,
