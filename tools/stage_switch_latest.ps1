@@ -44,3 +44,5 @@ $shortcut.TargetPath = $stage
 $shortcut.Description = "Latest burnout-nx Switch build laid out for the SD card"
 $shortcut.Save()
 Write-Output "Staged $nro -> $sd; shortcut: $lnk"
+# 2026-11-26 (the owner's request): every staged NRO is also kept in out\builds_archive, with the status as its note.
+try { & (Join-Path $PSScriptRoot "archive_switch_build.ps1") -Build $Build -Notes $Status } catch { Write-Warning "Build archive: $_" }

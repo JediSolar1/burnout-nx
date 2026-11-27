@@ -37,4 +37,11 @@ if not "%GUARD_FORMS%"=="" findstr /x /i /c:"SASRT_HOT_GUARD_FORMS:BOOL=%GUARD_F
 if not "%BANJO_RECONFIGURE%"=="" (
   cmake %BANJO_RECONFIGURE% "%BUILD_DIR%" || exit /b 1
 )
-cmake --build "%BUILD_DIR%" -j %JOBS% %*
+cmake --build "%BUILD_DIR%" -j %JOBS% %* || exit /b 1
+rem burnout-nx (2026-11-26, the owner's request): keep every NRO built, with a README, in out\builds_archive
+rem (tools\archive_switch_build.ps1; an NRO already archived is skipped). NO_ARCHIVE=1 skips it; ARCHIVE_NOTES (env)
+rem is written in the README. A failure here never fails the build.
+if not "%NO_ARCHIVE%"=="1" if exist "%BUILD_DIR%\renut.nro" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0archive_switch_build.ps1" -Build "%BUILD_DIR%" -Notes "%ARCHIVE_NOTES%"
+)
+exit /b 0
