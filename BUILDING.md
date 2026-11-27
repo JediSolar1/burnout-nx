@@ -160,6 +160,10 @@ sdmc:/switch/burnout-nx/
 Start it from the homebrew menu in application mode. A player file has to be created in game before the menus
 open. Buttons map by position (Xbox A is the Switch's B). Logs are written to `sdmc:/switch/burnout-nx/logs/`.
 
+`tools\burnout_sd_maker.bat` opens a window that does all of this from a disc image: it checks the image's
+`default.xex`, extracts the disc into `game_root`, takes the NRO from a finished build or runs sections 3 to 7 itself,
+and writes `renut.toml`. See [docs/sd-maker.md](docs/sd-maker.md).
+
 Release packaging (`tools\package_switch.ps1`, the web installer) is not adapted to this game yet.
 
 ## 9. Common failures
