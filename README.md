@@ -48,7 +48,7 @@ and the function lists belongs to this exact `default.xex`:
 
 | | |
 | --- | --- |
-| Release / region | North America |
+| Release / region | USA |
 | Title ID | `454107DC` |
 | Media ID | `223759FA` |
 | Discs | 1 of 1 |
