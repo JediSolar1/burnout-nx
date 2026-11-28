@@ -13,6 +13,16 @@ recompiled game code, so they are never committed, uploaded or attached anywhere
 Both kinds of one number are packed from the **same** `renut.stripped.elf`, so a tester's profile describes exactly
 the code players run. Only the version text in the NRO and the `renut.toml` beside it differ.
 
+## Names from 0.1.0 on (the owner's word, 2026-11-27)
+
+| Name | Made from | For |
+| --- | --- | --- |
+| `release-candidate-X.Y.Z` | The everyday build (`app/out/switch`), packed with `-Kind playable` | Players: no log files, no counter, no profiling |
+| `debug-beta-X.Y.Z` | The PGO recording build (`app/out/switch-pgo-gen`, `-DBANJO_PGO=generate -DBANJO_SWITCH_LTO=ON`), packed with `-Kind debug` | The owner's training session: it runs slowly by design; HOME writes `pgo/banjo_pgo_<N>.stream` on the card, which feeds the next optimised build |
+
+So from 0.1.0 the two releases of one number are **not** the same machine code: the recording build carries the
+profile counters. The 0.0.x pairs below followed the older table above.
+
 ## Numbering (the owner's rule, 2026-11-27)
 
 `X.Y.Z`, the same number for both kinds of one release:
@@ -51,3 +61,5 @@ A release holds no game files. Its README tells the user to put their own extrac
 | Number | Date | Source | What it is |
 | --- | --- | --- | --- |
 | 0.0.1 (debug-beta, playable-beta) | 2026-11-27 | `main` `178b9556`, `app/out/switch-pgo-use`, PGO cycle 2; stripped ELF SHA-256 `A06A4CA3...` | The first numbered pair: native movie decode, the sky and keyboard fixes, the bind fast paths, a profile trained on split screen and World Tour. Made before this exact code had run on a console; the console check is recorded in `burnout-progress.md` |
+| 0.1.0 (release-candidate) | 2026-11-27 | branch `claude/base-sync-393` `de3f6d85`, `app/out/switch` (everyday, no PGO); NRO SHA-256 `12AFCA0A...`, stripped ELF `DE721791...`; archive b016 | The base's ports 284 to 393 on top of 0.0.1. PC race with the copy guard and the emulator run of the guard build of the same source: 0 differences. Not run on a console when made |
+| 0.1.0 (debug-beta) | 2026-11-28 | the same commit `de3f6d85`, `app/out/switch-pgo-gen` (PGO recording build, LTO); NRO SHA-256 `CD44E4C4...`, stripped ELF `D5DFF49C...`; archive b017 | The recording build for PGO cycle 3. Slow by design. HOME writes the `pgo/` streams. Not run anywhere when made |
