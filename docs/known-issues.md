@@ -206,6 +206,11 @@ the machine copies no route reaches.
 `dist/switch/README.txt`, `tools/package_switch.ps1`, `tools/forwarder/*` and most of `docs/` outside the
 `burnout-*` pages still describe Beautiful Katamari. The web installer's `game.json` for this game does not exist.
 
+A local tool covers the player's side since 2026-11-27: `tools/burnout_sd_maker.bat` ([sd-maker.md](sd-maker.md))
+makes `switch/burnout-nx/` (NRO, `renut.toml`, `game_root`) from a disc image, with the NRO built on the PC or taken
+from a finished build. It is not the web installer: that one ships an NRO built without the game's shaders and makes
+the shaders in the browser, which this port's build does not do yet.
+
 ## 14. Split-screen multiplayer drops frames
 
 - **Report (owner, 2026-11-25).** Multiplayer drops frames on the console.

@@ -217,3 +217,34 @@ Resumed 01:09 after the pause. Runs `out/pc_runs/renut11` to `renut40`, builds `
 - **Not done yet after the sync:** the Switch guard build and its emulator run, the everyday Switch build, any console run, and the 0.1.0 releases. In those same paths words 2 to 4 are still read as the base's state, fetch and misc tags (`TagChunks`); here words 2 and 3 are constant tags, so a set bit marks more chunks than needed: safe, possibly slower. Unmeasured.
 - **PGO after the sync:** the profiles in `pgo-inplace/` were trained on the draw path as it was before; the base rewrote much of `queued.cpp` and `render/draw.cpp`, so a `-DBANJO_PGO=use` build would find no profile for the hot draw functions. Releases from this branch are everyday builds until a new training cycle.
 - **Switch guard build after the sync** (2026-11-27 19:49 CST, `app/out/switch-guard`, commit `ee3ba3ef`, NRO SHA-256 `68C8ED1BE649...`, archive b015): built with no error. Built only: not run in the emulator or on a console. The build was a second attempt of a helper script that started while `queued.cpp` was being edited; a final incremental pass rebuilt only the build stamp, so the objects match the committed source.
+
+## 2026-11-27, evening: the SD card maker
+
+- **`tools/burnout_sd_maker.bat`** (owner's request; `tools/sd_maker/`, [sd-maker.md](sd-maker.md)): a window that
+  checks a disc image's `default.xex` by SHA-256, extracts the disc into `switch/burnout-nx/game_root`, takes the NRO
+  from a finished build or builds it on the PC, and writes `renut.toml`. Unit tests: `tools/tests/test_sd_maker.py`,
+  8 passed.
+- **Reuse path, run on the real disc image** (3.85 GB, a raw XDVDFS partition) with `out/releases/playable-beta-0.0.1`:
+  802 files (3.84 GB) extracted, the NRO and the settings placed. Every extracted file compared by SHA-256 with the
+  existing extraction of the same disc: 0 different; the only file not copied is the disc's `$SystemUpdate`. The
+  window was driven through the same path with tester settings (old NRO and `renut.toml` kept as `.bak`) and with a
+  file that is not a disc image (refused with the reader's message).
+- **Build path, from a fresh checkout of `main` in its own worktree** (the first from-scratch run of BUILDING.md
+  section 3; not complete):
+  - the generator configured and built (804 steps, about 16 minutes), and it ran: no operating-system block this time;
+  - code generation from the extracted disc: 185 files written in 36 s, `renut_register.cpp` present;
+  - `tools/post_codegen.py` in full: ended `post_codegen: optimised codegen steps done` after about 15 minutes;
+    `direct_calls.py --check`: 40,245 direct calls present, 0 still convertible;
+  - `renut_shader_dump.py` stopped the run: the PC's Python has no `xxhash` package and a fresh checkout has no
+    `out/python/xxhash.dll`. The tool now runs `tools\build_python_xxhash.bat` when neither is there. By hand
+    after that: 119 containers from the image, 9 more from the game files, 128 in all, as BUILDING.md section 4
+    says; `setup_local_dxc.ps1` prepared DXC from RenderDoc.
+  - **Not run:** the PC build, the Switch shader package and the Switch build of that checkout. The run was not
+    restarted because another thread's Switch build had the PC (one build at a time). So no NRO has been built by
+    the tool yet; the steps it would run are the repository's own scripts, in BUILDING.md's order.
+  - Found on the way: the generator leaves `cache/vfs_index_game_root.bin` beside the game folder it reads, which
+    is the SD package when `app/assets` links to it. The tool removes that file after a build when it was not there
+    before. `tools/deko3d_build_tools.sh` expects a SPIRV-Cross source that this PC no longer has; the test passed
+    `--deko3d-tools` with the existing `out/deko3d_tools` binaries instead.
+  - Every pc_env.bat call prints "'vswhere.exe' is not recognized": harmless noise from `vcvars64.bat`.
+- No console was used.
