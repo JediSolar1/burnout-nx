@@ -72,7 +72,7 @@ the everyday build of the same source over the same scripted Traffic Attack rout
 | Main thread busy | 70 to 81 % | 59 to 69 % (about 15 % less) |
 | Whole process CPU | 166 to 190 % | 132 to 150 % (about 20 % less) |
 | Three worst 10 s averages | 47.6 / 49.1 / 50.4 fps | 54.5 / 58.0 / 58.8 fps |
-
+Not much testing has been done, however max OC on Handheld mode runs 60 FPS always
 - **Single player** holds a steady 30 fps under the default 30 fps cap, and runs close to 60 uncapped.
 - **Split screen** averages about **29 fps** (24 to 36) with roughly 2,800 draws a frame. It is **CPU-bound on the
   game's main thread** (about 97 % of a core), not on the GPU (about 9 ms a frame). Work on it is tracked in
