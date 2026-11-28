@@ -183,6 +183,152 @@ class SdMakerTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(package, "cache")))
         self.assertTrue(sd_maker.is_nro(os.path.join(package, "burnout-nx.nro")))
 
+    # ----- the run with its checks (the window's path) -----
+    def options(self, **kw):
+        kw.setdefault("nro_source", self.nro)
+        kw.setdefault("work", os.path.join(self.dir, "work folder"))
+        return sd_maker.Options(self.image, kw.pop("destination", os.path.join(self.dir, "sd card é (1)")), **kw)
+
+    def test_run_reports_stages_files_and_paths_with_spaces(self):
+        stages = []
+        job = sd_maker.Job(log=lambda text: None, stage=lambda i, n, name: stages.append((i, n, name)))
+        result = sd_maker.run(self.options(mode="tester"), job)
+        self.assertEqual([name for _, _, name in stages],
+                         ["Checking", "Extracting the disc", "Writing the NRO and settings", "Verifying"])
+        self.assertEqual(stages[-1][:2], (4, 4))
+        package = result["package"]
+        self.assertIn("sd card é (1)", package)
+        self.assertEqual([os.path.basename(os.path.normpath(p)) for p, _ in result["files"]],
+                         ["burnout-nx.nro", "renut.toml", "game_root"])
+        with open(os.path.join(package, "renut.toml"), encoding="utf-8") as fh:
+            self.assertIn("banjo_show_fps = true", fh.read())
+        self.assertTrue(os.path.isfile(os.path.join(package, "logs", "rex", "stacks_profile.flag")))
+        self.assertFalse(os.path.exists(os.path.join(package, "sd_maker.lock")))
+        with open(os.path.join(package, "sd_maker_info.txt"), encoding="utf-8") as fh:
+            self.assertIn("mode:     Tester", fh.read())
+
+    def test_modes_map_to_the_two_settings_kinds(self):
+        self.assertEqual(self.options(mode="release").settings, "player")
+        self.assertEqual(self.options(mode="player").settings, "player")
+        self.assertEqual(self.options(mode="tester").settings, "tester")
+        with self.assertRaises(sd_maker.MakerError):
+            self.options(mode="debug")
+        with self.assertRaises(sd_maker.MakerError):
+            self.options(compression="zip")
+
+    def errors(self, options):
+        findings, _ = sd_maker.preflight(options, Quiet())
+        return [f for f in findings if f.level == "error"]
+
+    def test_preflight_passes_and_writes_nothing(self):
+        options = self.options()
+        self.assertEqual(self.errors(options), [])
+        self.assertFalse(os.path.exists(options.destination))
+
+    def test_preflight_names_every_missing_choice(self):
+        found = self.errors(sd_maker.Options("", "", nro_source=None))
+        text = " | ".join(f.text for f in found)
+        self.assertIn("No disc image", text)
+        self.assertIn("No output location", text)
+        self.assertIn("No game program", text)
+        self.assertTrue(all(f.fix for f in found))
+
+    def test_preflight_space_and_write_access(self):
+        saved = sd_maker.free_bytes
+        sd_maker.free_bytes = lambda path: 1000
+        try:
+            found = self.errors(self.options())
+        finally:
+            sd_maker.free_bytes = saved
+        self.assertTrue(any("Not enough free space" in f.text for f in found), [str(f) for f in found])
+        blocker = os.path.join(self.dir, "a file")
+        with open(blocker, "w") as fh:
+            fh.write("x")
+        found = self.errors(self.options(destination=os.path.join(blocker, "under a file")))
+        self.assertTrue(any("Cannot write" in f.text for f in found), [str(f) for f in found])
+
+    def test_preflight_bad_disc_and_bad_nro_carry_what_to_do(self):
+        sd_maker.EXPECTED_XEX_SHA256 = "0" * 64
+        found = self.errors(self.options())
+        self.assertTrue(any("not the one the port was made from" in f.text and "North America" in f.fix
+                            for f in found), [str(f) for f in found])
+        sd_maker.EXPECTED_XEX_SHA256 = hashlib.sha256(self.xex).hexdigest()
+        found = self.errors(self.options(nro_source=os.path.join(self.dir, "nowhere")))
+        self.assertTrue(any("No NRO" in f.text for f in found))
+
+    def test_preflight_build_needs_the_source(self):
+        found = self.errors(self.options(nro_source=None, build=True, repo=self.dir))
+        self.assertTrue(any("needs the burnout-nx source" in f.text for f in found), [str(f) for f in found])
+
+    def test_run_stops_at_the_checks(self):
+        options = self.options(nro_source=os.path.join(self.dir, "nowhere"))
+        with self.assertRaises(sd_maker.MakerError) as caught:
+            sd_maker.run(options, Quiet())
+        self.assertTrue(caught.exception.hint)
+        self.assertFalse(os.path.exists(options.destination))
+
+    def test_no_success_before_the_output_is_verified(self):
+        options = self.options()
+        saved = sd_maker.write_settings
+        sd_maker.write_settings = lambda *a, **k: None          # a run that leaves renut.toml out
+        try:
+            with self.assertRaisesRegex(sd_maker.MakerError, "did not pass its check"):
+                sd_maker.run(options, Quiet())
+        finally:
+            sd_maker.write_settings = saved
+        result = sd_maker.run(options, Quiet())                 # the same run again completes it
+        self.assertEqual(len(result["files"]), 3)
+
+    def test_second_run_on_the_same_folder_is_refused(self):
+        options = self.options()
+        os.makedirs(options.package_dir)
+        with open(os.path.join(options.package_dir, "sd_maker.lock"), "w") as fh:
+            fh.write(str(os.getppid()))                         # a live process that is not this one
+        with self.assertRaisesRegex(sd_maker.MakerError, "Another SD maker run"):
+            sd_maker.run(options, Quiet())
+        with open(os.path.join(options.package_dir, "sd_maker.lock"), "w") as fh:
+            fh.write("999999999")                               # a stale lock is taken over
+        sd_maker.run(options, Quiet())
+
+    @unittest.skipUnless(sd_maker.compression_tools()["lz4"], "needs Python's lz4 module")
+    def test_packed_game_root_and_work_folder(self):
+        options = self.options(compression="pack", clean_work=True)
+        stages = []
+        job = sd_maker.Job(log=lambda text: None, stage=lambda i, n, name: stages.append(name))
+        result = sd_maker.run(options, job)
+        self.assertIn("Compressing the game files", stages)
+        root = os.path.join(result["package"], "game_root")
+        self.assertTrue(os.path.isfile(os.path.join(root, "data", "a.bin.lz4b")))       # 5000 equal bytes pack
+        self.assertFalse(os.path.exists(os.path.join(root, "data", "a.bin")))
+        self.assertTrue(os.path.isfile(os.path.join(root, "data", "sub", "b.bin")))     # under 4 KB: as it is
+        with open(os.path.join(root, "default.xex"), "rb") as fh:
+            self.assertEqual(fh.read(), self.xex)
+        self.assertFalse(os.path.exists(options.work))          # the tool's own work copy, deleted as asked
+        # A plain copy is not mixed into a compressed game_root.
+        found = self.errors(self.options(compression="off"))
+        self.assertTrue(any("compressed copy" in f.text for f in found), [str(f) for f in found])
+
+    def test_work_folder_of_someone_else_is_never_deleted(self):
+        other = os.path.join(self.dir, "my files")
+        os.makedirs(other)
+        with open(os.path.join(other, "keep.txt"), "w") as fh:
+            fh.write("mine")
+        self.assertFalse(sd_maker.clean_work(other, Quiet()))
+        self.assertTrue(os.path.isfile(os.path.join(other, "keep.txt")))
+        with self.assertRaises(sd_maker.MakerError):
+            sd_maker._mark_work(other)
+
+    def test_finished_builds_and_layout(self):
+        repo = os.path.join(self.dir, "repo")
+        os.makedirs(os.path.join(repo, "nro"))
+        with open(os.path.join(repo, "nro", "burnout-nx.nro"), "wb") as fh:
+            fh.write(b"\0" * 16 + b"NRO0")
+        found = sd_maker.finished_builds(repo)
+        self.assertEqual(len(found), 1)
+        self.assertIn("nro folder", found[0][1])
+        lines = sd_maker.output_layout(os.path.join(self.dir, "card"))
+        self.assertIn(os.path.join("card", "switch", "burnout-nx", "burnout-nx.nro"), lines[0])
+
     def test_not_an_nro(self):
         with open(self.nro, "wb") as fh:
             fh.write(b"not an nro at all, just some text")

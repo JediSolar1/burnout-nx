@@ -258,3 +258,27 @@ Resumed 01:09 after the pause. Runs `out/pc_runs/renut11` to `renut40`, builds `
 - PC run media_pc1 (base-sync PC build, compressed game_root): the intro movie hung without an H.265 decoder; fixed with a black-picture fallback in burnout_wmv_ffmpeg.cpp (not re-run on PC).
 - devkitPro switch-ffmpeg 7.1 (nvtegra) and switch-libopus 1.3 installed (owner's OK); everyday build b018 and guard build b019 link nxvideo. Not run in Ryujinx or on a console.
 - Console run by the owner (renut_029 everyday b018, renut_030 guard b019, compressed game_root): all movies on NVDEC with every frame decoded; menu movie 4.2-6.1 ms a frame (WMV3 had 16.7-22.6); first start full scan 1.8 s, second start from the index 0.18 s; races reached, no errors. Details in docs/media-compression-burnout.md section 5.
+
+## 2026-11-28: the SD card maker's window reworked (owner's request)
+
+- **Window** (`tools/sd_maker/sd_maker_gui.py`): five steps (disc image, output location with "Find SD cards" and the
+  paths that will be made, build mode, compression, Build), an Advanced options window (NRO source, movie encoder,
+  work folder, keeping `renut.toml`), and a log panel with the stage, a stopwatch, copy, save and Open Output Folder.
+  General Release and Tester are the two settings kinds of `releases.md`; no build flag was invented for them.
+- **Core** (`sd_maker.py`): `preflight` (disc, write access, free space, NRO source or build tools, compression
+  tools, a second run on the same folder), `verify_output` before a run is called done, failures with advice,
+  compression as off / pack (`--movies keep`) / full (`--movies hevc --encoder nvenc|x265`), a marked work folder
+  that only the tool's own copy is deleted from. `make_sd` keeps working for older callers.
+- **Bundle** (`tools/sd_maker/make_bundle.py`): a zip of the installer's own files (14 files, about 72 KB), no game
+  data, no NRO, no Python. What a player still needs and what remains before a public release: `sd-maker.md`.
+- **Run here:** `tools/tests/test_sd_maker.py` 21 tests passed. The real window driven by a script (message boxes
+  recorded, not shown) on the real disc image with `playable-beta-0.0.1`'s NRO, Tester mode, into a folder whose
+  path has spaces, parentheses and an accent: 802 files (3.84 GB) in 9 s, the result check passed, inputs locked
+  during the run, a second Build ignored, percentage shown only during the copy, log saved and copied, cancel
+  handled; with nothing chosen and with a file that is not a disc image it stopped with the reason and what to do.
+  The bundle extracted to a path with spaces, parentheses and "&" and started by its `.bat` from another folder:
+  the window's self-test passed.
+- **Not run:** the window on a real SD card (none in the PC's reader), "Smaller" and "Smallest" on the real disc
+  through the window (another thread's build had the PC; the packed path ran in the unit test on a small image),
+  the build-from-disc path past the shader containers (as on 2026-11-27), and nobody has looked at the window on a
+  small or high-DPI screen (no screenshots are taken on this PC).
