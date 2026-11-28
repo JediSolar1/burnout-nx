@@ -95,9 +95,18 @@ The settings and each movie's ladder are in `game_root/media_manifest.json`.
   picture is answered with a black picture, so the player keeps its clock. The PC was not run again with the fix (the
   owner asked to go on with the Switch).
 - Switch: everyday (archive b018) and guard (b019) builds with nxvideo linked (devkitPro's `switch-ffmpeg` 7.1 with
-  nvtegra, `switch-libopus` 1.3). Not run in Ryujinx (owner's call) or on a console. To check on the console: the intro
-  and menu movies (`[wmv] ... movie closed (H.265): N frames, N decoded by NVDEC` in the log), a race load, a race
-  restart, the first start (full scan) and the second (index), load times against the plain game_root.
+  nvtegra, `switch-libopus` 1.3). Not run in Ryujinx (owner's call).
+- Console (the owner, 2026-11-28 02:15 and 02:32 CST, OLED; the first run partly overclocked, the second at CPU 1581 /
+  GPU 768 / memory 1600 MHz; logs `renut_029.log` everyday, `renut_030.log` guard, quoted here, kept locally):
+  - Every movie opened on NVDEC and closed with every frame decoded: intros 81, 122, 118, 74 / 60 frames, "0 not,
+    0 damaged"; no black-picture fallback line. The menu background (`BG1_N.xmv`) ran 307-308 frames in 10 s (the
+    rate the game asks for, the same as with WMV3: 305-307 in the earlier hw9 logs) at 4.2-6.1 ms a frame, against
+    16.7-22.6 ms a frame for FFmpeg's WMV3 decode in the hw9 and pr14_freeze logs. All pictures copied out by the VIC.
+  - First start: the old index (made for the plain game_root) did not match, full scan of 873 entries in 1,824 ms, new
+    index written. Second start: from the index in 182 ms.
+  - Both runs reached races and the menus again (draw counts of 0.4-1.2 million per 10 s); no error lines, no crash.
+    The guard build reported no differing calls. Frame rates were not compared with a control (different clocks), so
+    nothing here is a speed claim. `[io] SLOW` reads of `BG1_N.xmv` and `data\Global.txd` appear as they did before.
 
 ## 6. Making a compressed game_root
 
