@@ -31,6 +31,8 @@
 REXCVAR_DEFINE_STRING(renut_dlc_folder, "dlc", "Nuts&Bolts/DLC",
     "Folder of DLC packages (Xbox Live content files) reNut installs when the game starts, relative to "
     "reNut's folder.");
+REXCVAR_DECLARE(bool, deadpool_dlc_enabled);  // sdk/src/system/xam/content_manager.cpp (deadpool-nx)
+
 namespace renut::dlc {
 
 namespace {
@@ -127,6 +129,8 @@ void SetUserDataRoot(const fs::path &root) {
 
 void InstallPackages(rex::Runtime *runtime) {
     if (!runtime || !runtime->kernel_state())
+        return;
+    if (!REXCVAR_GET(deadpool_dlc_enabled))
         return;
     fs::path folder = rex::to_path(REXCVAR_GET(renut_dlc_folder));
     if (folder.is_relative())

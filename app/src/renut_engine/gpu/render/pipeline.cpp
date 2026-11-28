@@ -314,6 +314,14 @@ uint32_t OutputTrimMask(const PipelineKey &key) {
 
 namespace {
 
+// renut-ultimate (port 284's hardening): the one place that says when a pipeline's vertex shader writes no clip
+// distance (sasrt_gpu_clip_spec: key bit 3 clear, constant 929 = 0 below). The geometry shader's choice
+// (ilomilo_renut_gs_no_clip) asks the same, so the two cannot disagree: a vertex shader that writes the clip
+// distance always gets the geometry shaders that pass it on.
+inline bool VertexShaderWritesNoClip(const PipelineKey &key) {
+  return key.vertex_shader && !(key.reserved & 8u);
+}
+
 // Any thread: reads only what device creation set up.
 std::unique_ptr<plume::RenderPipeline> Build(const PipelineKey &key, const PipelineInputs &inputs) {
   // banjo-nx (a test, banjo_renut_diag_build_delay_ms): console-slow compiles on the PC.
@@ -327,10 +335,16 @@ std::unique_ptr<plume::RenderPipeline> Build(const PipelineKey &key, const Pipel
   desc.pipelineLayout = s.draw_layout.get();
   desc.vertexShader = inputs.vertex_shader;
   desc.pixelShader = inputs.pixel_shader;
+  // ilomilo-nx (2026-11-25, ilomilo_renut_gs_no_clip): key bit 3 of reserved clear is exactly when the vertex shader
+  // gets constant 929 = 0 below (sasrt_gpu_clip_spec: no plane), so it writes no clip distance: the geometry shader
+  // then writes none either (the usual one passed the unwritten output on, which Ryujinx clipped with).
+  const bool gs_no_clip = VertexShaderWritesNoClip(key);
   if (key.rectangle_list)
-    desc.geometryShader = s.rectangle_list_gs.get();
+    desc.geometryShader = gs_no_clip && s.rectangle_list_noclip_gs ? s.rectangle_list_noclip_gs.get()
+                                                                   : s.rectangle_list_gs.get();
   if (key.point_sprite)
-    desc.geometryShader = s.point_sprite_gs.get();
+    desc.geometryShader = gs_no_clip && s.point_sprite_noclip_gs ? s.point_sprite_noclip_gs.get()
+                                                                 : s.point_sprite_gs.get();
   desc.primitiveTopology = key.topology;
 
   // PA_SU_SC_MODE_CNTL: cull front 0, cull back 1, front face clockwise 2.
@@ -343,7 +357,9 @@ std::unique_ptr<plume::RenderPipeline> Build(const PipelineKey &key, const Pipel
                                              : plume::RenderCullMode::NONE;
   desc.frontFace = (key.mode_control & 4) ? plume::RenderFrontFace::CLOCKWISE
                                           : plume::RenderFrontFace::COUNTER_CLOCKWISE;
-  desc.depthClipEnabled = true;
+  // ilomilo-nx (2026-11-25, ilomilo_renut_clip_disable / ilomilo_renut_rect_depth_clamp; renut-ultimate port 289):
+  // mode_control bit 3 (MakeKey): depth clamped there instead of clipped.
+  desc.depthClipEnabled = !(key.mode_control & 8u);
   // rr6-nx (2026-11-03, rr6_depth_bias): set per draw (SetDrawDepthBias), so no value of it makes a pipeline.
   desc.dynamicDepthBiasEnabled = banjo::renut_gpu::DepthBiasOn() && s.device->getCapabilities().dynamicDepthBias;
 
@@ -433,8 +449,15 @@ std::unique_ptr<plume::RenderPipeline> Build(const PipelineKey &key, const Pipel
     spec[spec_count++] = plume::RenderSpecConstant(925, key.reserved >> 8);
     // blur-nx (2026-11-17, blur_renut_target_bias_rgb): the colour scaled by the bias too (shader_common.h, constant 927).
     // One value for the whole run, so not in the key: a variant is keyed by the values of the constants it declares.
-    if (banjo::renut_gpu::TargetBiasRgbOn())
-      spec[spec_count++] = plume::RenderSpecConstant(927, 1);
+    // dmc_devil-nx (dmc_renut_target_wide_alpha): bits 4-7, the targets whose biased alpha stays unclamped (sasrt_words[7]
+    // bits 24-27), beside bit 0; never with asura-nx's fixed16 value 2 (its GLSL pass compares 927 == 2), whose draw
+    // keeps the clamp. The key off (bits 24-27 never set): the base's value.
+    if (banjo::renut_gpu::TargetBiasRgbOn() && banjo::renut_gpu::DmcWideAlphaOn() && !(key.sasrt_words[7] & 0x10000u) &&
+        (key.sasrt_words[7] & 0x0F000000u))
+      spec[spec_count++] = plume::RenderSpecConstant(927, 1u | (((key.sasrt_words[7] >> 24) & 0xFu) << 4));
+    else if (banjo::renut_gpu::TargetBiasRgbOn())
+      spec[spec_count++] = plume::RenderSpecConstant(927, (key.sasrt_words[7] & 0x10000u) ? 2u : 1u);  // asura-nx: 2
+                                                    // fixed16 (bit 16 is set only with asura_renut_fixed16_bias)
   }
   // banjo-nx (banjo_gpu_output_trim): the colour channels the pixel shader leaves 0.
   if (key.output_trim) {
@@ -460,7 +483,7 @@ std::unique_ptr<plume::RenderPipeline> Build(const PipelineKey &key, const Pipel
   // sasrt-nx (2026-11-08, sasrt_gpu_clip_spec; the second GPU round): a draw without a user clip plane (key bit 3
   // clear): the vertex shader without its clip distance (constant 929 = 0, pass clipspec); plume_deko3d sets the clip slot
   // off for the pipeline (Deko3DGraphicsPipeline::noUserClip).
-  if (key.vertex_shader && !(key.reserved & 8u)) {
+  if (VertexShaderWritesNoClip(key)) {
     spec[spec_count++] = plume::RenderSpecConstant(929, 0);
     sasrt::gpu_round::Count(sasrt::gpu_round::kClipSpec, 1, 1);  // pipelines built without it (the 10 s line, /n)
   }
@@ -761,6 +784,32 @@ bool FetchSpecialised(const PipelineKey &key) {
   }
   return false;
 }
+
+// ssasr-nx (2026-11-25, the user's GPU goal: "pixel identical gpu changes ... GPU ms down to 33.33ms"): the console's
+// race (rc2_1 run 4) drew about 530 shader stages with their generic variants (1,874 instructions and 43 registers
+// for the heaviest pixel shader against 311 and 34 for its own), their own variants queued behind
+// banjo_deko3d_background_compile_share's rests: about 0.3 compiles a second, half an hour of play for one track's
+// variants. A pipeline a draw asked for whose key has the GPU rounds' words (the alpha function, the plain fetches and
+// the 1x fold, the third and fifth rounds' words) is built as the fetch-specialised ones are: its missing variants
+// compiled at once on the prebuild worker (no rest), the draws on the generic pipeline meanwhile as before. Same
+// pixels: a pipeline draws the same with its generic or its own variants; only when its own arrive changes. Not for the
+// pipeline list's boot prebuild (no draw has asked for those yet).
+REXCVAR_DEFINE_BOOL(ssasr_gpu_round_urgent, true, "SSASR/GPU",
+                    "deko3d renderer: a specialised pipeline a draw asked for (alpha function, plain fetches, 1x, "
+                    "stacked 3D, fetch conversion words) compiles its missing shader variants at once on the prebuild "
+                    "worker, not behind the background compile share's rests (same pixels: only when the draws get "
+                    "their own variants changes). false: as before (banjo_deko3d_background_compile_share)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+bool RoundSpecialised(const PipelineKey &key) {
+  if (key.alpha_func || key.fetch_pad)
+    return true;
+  for (const uint32_t w : key.sasrt_words) {
+    if (w)
+      return true;
+  }
+  return false;
+}
+std::atomic<uint64_t> g_round_urgent_builds{0};
 
 struct Job {
   PipelineKey key{};
@@ -1136,7 +1185,12 @@ void PrebuildWorker() {
     // banjo-nx (2026-11-01): a pipeline with the draw's own vertex fetch or patch kind (banjo_gpu_fetch_spec: here the terrain) is
     // built with its own variants, compiled now on this thread (plume::Deko3DSetUrgentVariants); the draws use the generic
     // pipeline meanwhile. Queued in the background, a console run might never get to it (banjo-nx: one variant every 30-40 s).
-    const bool urgent = FetchSpecialised(job.key);
+    const bool fetch_urgent = FetchSpecialised(job.key);
+    static const bool round_urgent_on = REXCVAR_GET(ssasr_gpu_round_urgent);  // ssasr-nx (2026-11-25)
+    const bool round_urgent = !fetch_urgent && round_urgent_on && job.for_draw && RoundSpecialised(job.key);
+    const bool urgent = fetch_urgent || round_urgent;
+    if (round_urgent)
+      g_round_urgent_builds.fetch_add(1, std::memory_order_relaxed);
     const auto build_start = std::chrono::steady_clock::now();
     lock.unlock();
 #if defined(PLUME_DEKO3D)
@@ -1148,7 +1202,7 @@ void PrebuildWorker() {
     plume::Deko3DSetDrawVariants(false);
     plume::Deko3DSetUrgentVariants(false);
 #endif
-    if (urgent) {
+    if (fetch_urgent) {  // ssasr-nx (2026-11-25): not the round's urgent builds (counted, in the 10 s line)
       const auto *vs_entry = static_cast<const ShaderCacheEntry *>(job.key.vertex_shader);
       const auto &t = job.key.fetch_types;
       RGPU_INFO("fetch spec (banjo_gpu_fetch_spec): VS {:016X}'s pipeline with patch kind {} and fetch types "
@@ -1266,10 +1320,36 @@ SpecState SpecialisedPipeline(const PipelineKey &key, uint64_t hash, const HostV
   return SpecState::Pending;
 }
 
+// asura-nx (v1.0.0): while a specialised pipeline builds, the generic one a draw takes keeps sasrt_words[7] bits 28-31
+// (constant 990, the 7e3 clamp) and bit 16 (constant 927 = 2, asura_renut_fixed16_bias): "so generic fallbacks stay
+// non-specialised while preserving clamping". false: every spec word cleared, as before (a 7e3 target drew unclamped
+// until its variant was built).
+// Port 390 (2026-11-28, the user: "turn this off please"): off by default. A clamped generic is not one the prebuild
+// makes ahead, so a draw that needs one waits for its compile: a Gears of War port logged "BLOCKING (a draw waits)"
+// stalls of the render thread up to 492 ms (bursts near a second with the compiles on core 3) at doors, path choices
+// and short cutscenes, where new shaders come. Off, the draw takes the plain generic the prebuild already has, and a 7e3
+// target goes unclamped only for the frames its own variant takes.
+REXCVAR_DEFINE_BOOL(asura_renut_generic_keeps_clamps, false, "Banjo/Renut",
+                    "From asura-nx: the generic pipeline a draw takes while its variant builds keeps the 7e3 and 16-bit "
+                    "fixed-point clamps (more generic variants in the DKSH cache; a clamped generic the prebuild has not "
+                    "made makes the draw wait for its compile). Off by default (port 390): the plain generic, as before. "
+                    "Read at start")
+    .lifecycle(::rex::cvar::Lifecycle::kInitOnly);
+inline uint32_t AsuraGenericKeptWord7() {
+  // dmc_devil-nx (dmc_renut_target_wide_alpha): bits 24-27 kept as well, with both keys on (0xF0010000 otherwise).
+  static const uint32_t keep = REXCVAR_GET(asura_renut_generic_keeps_clamps)
+                                   ? (0xF0010000u | (banjo::renut_gpu::DmcWideAlphaOn() ? 0x0F000000u : 0u))
+                                   : 0u;
+  return keep;
+}
+
 bool Specialised(const PipelineKey &key) {
   if (key.alpha_func || key.tess_kind || key.fetch_pad)  // port 44: fetch_pad, constant 926
     return true;
-  for (const uint32_t w : key.sasrt_words) {  // sasrt-nx (2026-11-08, the third round)
+  const uint32_t kept7 = AsuraGenericKeptWord7();  // asura-nx: 0 with the key off
+  for (uint32_t i = 0; i < 20; ++i) {  // sasrt-nx (2026-11-08, the third round)
+    // asura-nx: the clamps a generic fallback keeps are not a specialisation.
+    const uint32_t w = (i == 7) ? (key.sasrt_words[7] & ~kept7) : key.sasrt_words[i];
     if (w)
       return true;
   }
@@ -1517,6 +1597,8 @@ static plume::RenderPipeline *GetPipelineSlow(const PipelineKey &key, const Pipe
     generic.tess_kind = 0;
     generic.fetch_pad = 0;  // port 44 (sasrt_gpu_plain_fetches)
     std::memset(generic.sasrt_words, 0, sizeof(generic.sasrt_words));  // sasrt-nx (2026-11-08, the third round)
+    if (const uint32_t kept7 = AsuraGenericKeptWord7())  // asura-nx: keep 990 clamp7e3 & 927 fixed16
+      generic.sasrt_words[7] = key.sasrt_words[7] & kept7;
     plume::RenderPipeline *pipeline = GetPipelineLocked(generic, inputs);
     if (state == SpecState::Pending) {
       SpecPending &p = g_spec_pending[hash];
@@ -1670,5 +1752,8 @@ PipelineCounts PipelineCountsLocked() {
   }
   return counts;
 }
+
+// ssasr-nx (2026-11-25): ssasr_gpu_round_urgent's pipelines so far (the deko3d 10 s line).
+uint64_t SsasrRoundUrgentBuilds() { return g_round_urgent_builds.load(std::memory_order_relaxed); }
 
 } // namespace renut::gpu

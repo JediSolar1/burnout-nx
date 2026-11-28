@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """banjo-nx (2026-10-22): which recompiled game functions to localize in bulk, from console profiles.
 
-The method is bejeweled3-nx's (D:/peggle 2/bejeweled3-nx/docs/optimising-functions.md, "Bulk localization"): every
+The method is bejeweled3-nx's (<BEJEWELED_DIR>/bejeweled3-nx/docs/optimising-functions.md, "Bulk localization"): every
 function that still runs as generated code and has at least --min-samples console-profile samples (all threads)
 becomes a localized copy (tools/localize_native.py --bulk), except
   - tiny leaves: at most --tiny guest instructions and no call (the generator already inlines them into their callers,

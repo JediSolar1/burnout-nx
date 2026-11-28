@@ -36,7 +36,7 @@ boundaries, call counts, profile sample counts) with the reasoning behind them.
 4. **Provenance.** Each candidate was compared with the base snapshot the port was copied from: 23,293 identical,
    63 modified, 20 new ([provenance.md](provenance.md)). The 83 changed or new files were read individually.
 5. **Embedded data.** Every candidate outside the vendored trees was scanned for binary content and for long runs
-   of numeric literals. Binary: three small files inherited from the base (`app/icon/app.aps`, two forwarder
+   of numeric literals. Binary: three small files inherited from the base (`app/icon/app.aps`, removed 2026-11-27 because it held a machine-local path; two forwarder
    `.npdm`). Numeric arrays: the SDK's and renderer's own host shader bytecode, PowerPC estimate tables, locale
    tables and the forwarder metadata, all inherited from the base unchanged. None in a file this port changed.
    Inside the vendored trees (found by the fresh-clone check of 2026-11-25): six prebuilt third-party files that
@@ -80,3 +80,5 @@ boundaries, call counts, profile sample counts) with the reasoning behind them.
 ## The NRO's icon (owner's decision, 2026-11-25)
 
 `tools/switch/icon/burnout_icon.jpg` (256x256) is the game's cover art, supplied by the owner, who decided on 2026-11-25 that it is the one such picture this private repository may hold. It is the only exception to the rule above; nothing else of the game's goes in. Remove it before the repository is ever made public.
+
+Format (2026-11-27, regenerated from the owner's 1254x1254 upload): 256x256, baseline (non-progressive) JPEG, 4:2:0, a JFIF header only (no EXIF or other APPn segments), about 44 KB. elf2nro embeds it in the NRO's asset section with the NACP, and sphaira forwarders installed from the NRO take their HOME menu icon from it, so keep any replacement in this format.

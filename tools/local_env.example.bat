@@ -16,7 +16,7 @@ rem devkitPro, with forward slashes (devkitA64, libnx, deko3d, uam)
 rem set "DEVKITPRO=C:/devkitPro"
 
 rem RenderDoc 1.46: its dxcompiler.dll emits SPIR-V and its plugins\spirv folder has glslangValidator and spirv-cross
-rem set "RENDERDOC_DIR=D:\tools\RenderDoc_1.46_64"
+rem set "RENDERDOC_DIR=<RENDERDOC_DIR>"
 
 rem Parallel compile jobs for the Switch builds (6 by default; 3 if the compiler crashes at random)
 rem set "JOBS=6"

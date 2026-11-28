@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = 'D:/Banjo kazooie port/banjo-nx'
+ROOT = '<BANJO_NX_DIR>'
 sys.path.insert(0, ROOT + '/tools')
 import deko3d_shader_stats as st  # noqa: E402
 
