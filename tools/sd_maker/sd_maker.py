@@ -5,7 +5,7 @@ they copy to the Switch's SD card.
     <destination>/switch/burnout-nx/
         burnout-nx.nro      the port, built on this PC from the disc's default.xex, or a finished build of the same code
         renut.toml          the player settings (an existing one is kept)
-        game_root/          the extracted disc
+        game_root/          the extracted disc, or with --compress its compressed copy (tools/burnout_media)
         sd_maker_info.txt   what was made, from what, when
 
 The disc is checked before anything is written: an Xbox 360 XDVDFS image whose default.xex is the one this port was
@@ -26,6 +26,8 @@ The GUI is sd_maker_gui.py (tools/burnout_sd_maker.bat starts it). The same step
     python tools/sd_maker/sd_maker.py make <image.iso> <destination> --nro-from <build folder | release | file.nro>
     python tools/sd_maker/sd_maker.py make <image.iso> <destination> --build [--repo <checkout>]
     python tools/sd_maker/sd_maker.py prereqs [--repo <checkout>]
+    add --compress to either make: the disc is extracted to a work folder on this PC and game_root is its compressed
+    copy (H.265 movies when ffmpeg is on PATH, LZ4 blocks; docs/media-compression-burnout.md), about 1.5 GB smaller.
 """
 
 import argparse
@@ -578,8 +580,45 @@ def build_nro(repo, game_root, job, deko3d_tools=None):
 # The whole job
 # ---------------------------------------------------------------------------------------------------------------
 
+def compress_available():
+    """(lz4 module present, ffmpeg on PATH): what the compression step can do on this PC."""
+    try:
+        import lz4.block  # noqa: F401
+        lz4_ok = True
+    except ImportError:
+        lz4_ok = False
+    return lz4_ok, shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+
+
+def compress_game(extracted, game_root, job):
+    """tools/burnout_media/compress_game_root.py from the extracted disc into game_root. Without the lz4 module the
+    extracted disc is used as it is; without ffmpeg the movies stay WMV3 (both still play)."""
+    lz4_ok, ffmpeg_ok = compress_available()
+    if not lz4_ok:
+        job.log("Compression skipped: Python's lz4 module is missing (pip install lz4). game_root is the plain disc.")
+        return False
+    if not ffmpeg_ok:
+        job.log("ffmpeg / ffprobe are not on PATH: the movies stay WMV3, the other files are packed.")
+    cmd = [sys.executable, "-I", os.path.join(TOOLS, "burnout_media", "compress_game_root.py"), extracted, game_root,
+           "--movies", "hevc" if ffmpeg_ok else "keep"]
+    job.log("Compressing into %s" % game_root)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                            errors="replace")
+    for line in proc.stdout:
+        if job.cancel_event.is_set():
+            proc.kill()
+            raise Cancelled()
+        line = line.rstrip()
+        if line:
+            job.log(line)
+    if proc.wait() != 0:
+        raise MakerError("The compression step failed (see the lines above and %s)." %
+                         os.path.join(game_root, "media_manifest.json"))
+    return True
+
+
 def make_sd(image, destination, job, nro_source=None, build=False, repo=REPO, settings="player", keep_settings=True,
-            deko3d_tools=None):
+            deko3d_tools=None, compress=False, work=None):
     """Checks the disc, extracts it to <destination>/switch/burnout-nx/game_root, gets the NRO (built here or from a
     finished build) and writes renut.toml and sd_maker_info.txt. Returns the package folder."""
     if not build and not nro_source:
@@ -595,7 +634,14 @@ def make_sd(image, destination, job, nro_source=None, build=False, repo=REPO, se
     if not build:
         nro = find_nro(nro_source)  # fail before the long copy when the choice is wrong
     game_root = os.path.join(package_dir, "game_root")
-    extract_game(disc, game_root, job)
+    # With compress the disc goes to a work folder first (the build reads it there) and game_root is its compressed
+    # copy; the work folder stays for later runs (a rerun redoes only what changed).
+    extracted = os.path.abspath(work or os.path.join(REPO, "out", "sd_maker", "extracted")) if compress else game_root
+    extract_game(disc, extracted, job)
+    if compress:
+        compressed = compress_game(extracted, game_root, job)
+        if not compressed:
+            extract_game(disc, game_root, job)
     if build:
         # The PC tools that read the game through app/assets (the generator, the PC app) leave their file index next
         # to the game folder: cache/vfs_index_game_root.bin, with this PC's view of the files. It is not the
@@ -603,7 +649,7 @@ def make_sd(image, destination, job, nro_source=None, build=False, repo=REPO, se
         index = os.path.join(package_dir, "cache", "vfs_index_game_root.bin")
         index_was_there = os.path.exists(index)
         try:
-            nro = build_nro(repo, game_root, job, deko3d_tools=deko3d_tools)
+            nro = build_nro(repo, extracted, job, deko3d_tools=deko3d_tools)
         finally:
             if not index_was_there and os.path.isfile(index):
                 os.remove(index)
@@ -620,6 +666,7 @@ def make_sd(image, destination, job, nro_source=None, build=False, repo=REPO, se
         "NRO:      %s, SHA-256 %s, %s" % (NRO_NAME, sha, "built on this PC from the disc" if build else
                                           "from a finished build: %s" % os.path.basename(os.path.normpath(nro_source))),
         "settings: renut.toml (%s)" % settings,
+        "game:     %s" % ("compressed (game_root/media_manifest.json)" if compress else "the disc's files as they are"),
         "",
         "Copy the 'switch' folder to the root of the SD card (merge it with the one there), then start Burnout Revenge",
         "from the homebrew menu opened in application mode (hold R while starting a game). Never share this folder:",
@@ -648,6 +695,8 @@ def main(argv=None):
     p.add_argument("--deko3d-tools", help="a folder with spirv-cross-build/ and uam-build/ to copy instead of building")
     p.add_argument("--settings", choices=("player", "tester"), default="player")
     p.add_argument("--replace-settings", action="store_true", help="replace an existing renut.toml (kept as .bak)")
+    p.add_argument("--compress", action="store_true", help="game_root as a compressed copy (H.265 movies, LZ4 blocks)")
+    p.add_argument("--work", help="with --compress: where the disc is extracted first (default out/sd_maker/extracted)")
     args = parser.parse_args(argv)
     job = Job()
     try:
@@ -663,7 +712,7 @@ def main(argv=None):
         else:
             make_sd(args.image, args.destination, job, nro_source=args.nro_from, build=args.build,
                     repo=os.path.abspath(args.repo), settings=args.settings, keep_settings=not args.replace_settings,
-                    deko3d_tools=args.deko3d_tools)
+                    deko3d_tools=args.deko3d_tools, compress=args.compress, work=args.work)
     except MakerError as error:
         print("error: %s" % error, file=sys.stderr)
         return 1

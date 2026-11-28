@@ -34,6 +34,7 @@ class App:
         self.repo = tk.StringVar(value=sd_maker.REPO)
         self.settings = tk.StringVar(value="player")
         self.keep_settings = tk.BooleanVar(value=True)
+        self.compress = tk.BooleanVar(value=False)
         self.disc_text = tk.StringVar(value="Choose your own Burnout Revenge (Xbox 360) disc image.")
         self.status = tk.StringVar(value="")
 
@@ -92,6 +93,12 @@ class App:
                         value="tester").grid(row=0, column=1, sticky="w", **pad)
         ttk.Checkbutton(box, text="Keep a renut.toml that is already there", variable=self.keep_settings).grid(
             row=0, column=2, sticky="w", **pad)
+        lz4_ok, ffmpeg_ok = sd_maker.compress_available()
+        ttk.Checkbutton(box, text="Compress the game (about 1.5 GB smaller; %s)" % (
+            "H.265 movies and LZ4 blocks" if lz4_ok and ffmpeg_ok else
+            "LZ4 blocks, movies kept: no ffmpeg on PATH" if lz4_ok else "unavailable: pip install lz4"),
+            variable=self.compress, state="normal" if lz4_ok else "disabled").grid(
+            row=1, column=0, columnspan=3, sticky="w", **pad)
 
         row = ttk.Frame(frame)
         row.grid(row=4, column=0, sticky="ew", **pad)
@@ -219,11 +226,11 @@ class App:
                                  "hours the first time and uses the whole PC. Start it?" % self.repo.get()):
             return
         nro_source, repo = self.nro_source.get().strip(), os.path.abspath(self.repo.get().strip())
-        settings, keep = self.settings.get(), self.keep_settings.get()
+        settings, keep, compress = self.settings.get(), self.keep_settings.get(), self.compress.get()
 
         def work(job):
             return sd_maker.make_sd(image, dest, job, nro_source=nro_source or None, build=build, repo=repo,
-                                    settings=settings, keep_settings=keep)
+                                    settings=settings, keep_settings=keep, compress=compress)
 
         self.run(work)
 
