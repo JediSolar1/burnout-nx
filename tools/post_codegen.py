@@ -227,7 +227,7 @@ def main():
         # step above, so each copy matches the function the build compiles. The list is app/src/cpu/hot/localized.txt;
         # direct_calls.py (above) has already sent the callers of those functions through their hooks.
         # 2026-10-22: and the bulk list (app/src/cpu/hot/localized_bulk.txt, from the console profiles: tools/switch_hot_bulk.py).
-        run(tool('localize_native.py'), '--list', '--bulk')
+        run(tool('localize_native.py'), '--gen', gen, '--list', '--bulk')
         # cpu_aggressive B: the XAudio limiter's copy computes log10 only where the dB value is read (the recompiled
         # original stays as it is: the hook's guard compares the two). Switch back: BANJO_HOT_LAZY_LOG10=OFF
         # (-DBANJO_LAZY_LOG10_ON=0) or the key banjo_cpu_native_sub_82B6A678.
@@ -296,7 +296,7 @@ def main():
     if old_text != text:
         with open(path, 'w', encoding='utf-8', newline='\n') as f:
             f.write(text)
-    keep_unchanged_times(GEN)
+    keep_unchanged_times(gen)
     print('post_codegen: optimised codegen steps done')
 
 
