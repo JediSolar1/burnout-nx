@@ -14,8 +14,9 @@
 //   status      sub_824BFE58 (0 OK ... to an HRESULT)
 // V = C+32; V+32 width, +36 height, +68 the WMV9 decoder, +72 the pts, +80 / +84 / +88 the sequence header, +108 the
 // frame's I420 size: the offsets of the base's games. None of the five is called directly or is a machine copy.
-// The base's notes on the wrapper are in its file; nxvideo (H.265 on NVDEC) is kept as the base has it and is unused
-// here (no re-encoded movies).
+// The base's notes on the wrapper are in its file; nxvideo (H.265 on NVDEC) is kept as the base has it. 2026-11-28: it
+// plays the compressed game_root's movies (tools/burnout_media/hevc_asf_pack.py: H.265 access units in the original
+// ASF, the stream still declared WMV3; docs/media-compression-burnout.md).
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -541,7 +542,21 @@ REX_HOOK_RAW(sub_824C0358) {
       status = kStatusOk;
     } else
 #endif
-    {
+    if (m.hevc && frame_size) {
+      // burnout-nx media compression (2026-11-28): an H.265 frame no decoder gave a picture for (the PC build, which
+      // has no H.265 decoder, or nxvideo refusing a frame) is answered with a black picture, so the player keeps its
+      // clock and the movie ends on time with its sound. Answering "no more output" left the intro movie waiting for
+      // ever on the PC (run media_pc1: the game loop at 2,500 fps on the first movie, never reaching the menus).
+      uint8_t *p = Host(base, buf);
+      std::memset(p, 16, size_t(w) * h);
+      std::memset(p + size_t(w) * h, 128, size_t(frame_size) - size_t(w) * h);
+      rex::memory::MarkStoreCardsAt(base, buf, frame_size);
+      St32(base, pcb, frame_size);
+      status = kStatusOk;
+      static std::atomic<bool> said{false};
+      if (!said.exchange(true))
+        REXLOG_WARN("[wmv] H.265 frames without a picture are shown black (no H.265 decoder for them)");
+    } else {
       St32(base, pcb, 0);
     }
     St32(base, p7, 0);
