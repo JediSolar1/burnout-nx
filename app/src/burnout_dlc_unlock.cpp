@@ -34,10 +34,11 @@ REXCVAR_DEFINE_BOOL(burnout_unlock_dlc_cars, true, "Burnout/Game",
                     "The 11 Xbox Live Marketplace cars (Alienware, Dolby, Monster, Plantronics, Spike TV, Xbox Live, "
                     "Yellowcard and their variants) owned from the start, as if every package were installed. A player "
                     "file saved with this on keeps them when it is turned off");
-REXCVAR_DEFINE_BOOL(burnout_dlc_cars_now, true, "Burnout/Game",
-                    "With burnout_unlock_dlc_cars: the marketplace cars can be picked at once in every mode. false: the "
-                    "game's own rule for an installed package (in World Tour a marketplace car comes with the car it "
-                    "is a version of, once that car is won)");
+REXCVAR_DEFINE_BOOL(burnout_dlc_cars_now, false, "Burnout/Game",
+                    "With burnout_unlock_dlc_cars: the marketplace cars can be picked at once in every mode. false (the "
+                    "owner's default from 0.2.0): the game's own rule for an installed package, the cars are earned "
+                    "in play (in World Tour a marketplace car comes with the car it is a version of, once that car is "
+                    "won)");
 
 REX_EXTERN(__imp__sub_820FB200);  // load the owned bytes from the player file (r3: the profile manager)
 REX_EXTERN(__imp__sub_820FED78);  // a new player file: everything cleared

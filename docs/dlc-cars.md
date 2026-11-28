@@ -2,12 +2,12 @@
 
 The owner's request (2026-11-28): unlock all DLC by default, the seven sponsor cars (Alienware, Dolby, Monster,
 Plantronics, Spike TV, Xbox Live, Yellowcard). Done in `app/src/burnout_dlc_unlock.cpp`, behind two keys of
-`renut.toml`, both on by default:
+`renut.toml` (the defaults below are 0.2.0's; 2026-11-28 morning both were on):
 
 | Key | Default | What it does |
 | --- | --- | --- |
 | `burnout_unlock_dlc_cars` | true | Every marketplace car owned, as if every package were installed |
-| `burnout_dlc_cars_now` | true | With the first: the cars can be picked at once in every mode. false keeps the game's own rule for an installed package (below) |
+| `burnout_dlc_cars_now` | false | With the first: true makes the cars pickable at once in every mode. false (the owner's choice from 0.2.0: "the DLCs will be obtainable by completing their respective challenges") keeps the game's own rule for an installed package (below): the cars are earned in play |
 
 Turning `burnout_unlock_dlc_cars` off later does not take the cars away from a player file that was saved with it
 on: the game stores "owned" in the player file, as it would after a download.
