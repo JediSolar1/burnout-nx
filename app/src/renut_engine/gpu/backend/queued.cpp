@@ -1018,6 +1018,19 @@ bool DeltasVerifyOn() {
   return banjo::renut_gpu::Latch().deltas_verify;  // bangaio-nx (2026-10-29): latched (with the deltas on)
 }
 
+// burnout-nx (2026-11-27, the sync to the base's ports 284-393): a device's dirty float-constant groups, with this XDK's
+// inline setters' tag words (d3d.h, kBurnoutInlineConstantTags). The base's later capture paths (the delta chain's
+// MarkedDelta forms, CompareAllStage, the layout guard of port 391) read words 0 and 1 alone: on the first PC race
+// the guard then saw constants change with no mark and turned the marked deltas off (run sync393_pc3).
+[[gnu::always_inline]] inline uint64_t PendingVertexGroups(const d3d::Device *device) {
+  return uint64_t(device->m_Pending[0]) |
+         (d3d::kBurnoutInlineConstantTags ? uint64_t(device->m_Pending[d3d::kBurnoutVertexTagWord]) : 0);
+}
+[[gnu::always_inline]] inline uint64_t PendingPixelGroups(const d3d::Device *device) {
+  return uint64_t(device->m_Pending[1]) |
+         (d3d::kBurnoutInlineConstantTags ? uint64_t(device->m_Pending[d3d::kBurnoutPixelTagWord]) : 0);
+}
+
 // The original draw calls consume the device's dirty masks as they write
 // their packets; a snapshot taken after this has them clear, as the command
 // buffer ops' do.
@@ -1046,7 +1059,7 @@ void ClearPending(d3d::Device *device, u32 device_va) {
       native::g_log_raw |= bits;
   }
   // Port 391: the marks this whole capture consumes still count for the layout guard's window on this device.
-  g_layout_guard.Fold(device, uint64_t(device->m_Pending[0]), uint64_t(device->m_Pending[1]));
+  g_layout_guard.Fold(device, PendingVertexGroups(device), PendingPixelGroups(device));  // burnout-nx
   for (auto &mask : device->m_Pending)
     mask = 0;
 }
@@ -1761,8 +1774,8 @@ inline uint64_t ChangedGroups(uint64_t dirty, const u8 *bytes, const u8 *shadow,
   const uint64_t tag_states = uint64_t(device->m_Pending[2]), tag_fetch = uint64_t(device->m_Pending[3]),
                  tag_misc = uint64_t(device->m_Pending[4]);
   const uint64_t tagged = native::TagChunks(tag_states, tag_fetch, tag_misc) & kReadTouchBits;
-  const uint64_t vs = c.vs | uint64_t(device->m_Pending[0]);
-  const uint64_t ps = c.ps | uint64_t(device->m_Pending[1]);
+  const uint64_t vs = c.vs | PendingVertexGroups(device);  // burnout-nx: with the inline tag words
+  const uint64_t ps = c.ps | PendingPixelGroups(device);
   c.vs = c.ps = 0;
   for (auto &mask : device->m_Pending)
     mask = 0;
@@ -1983,8 +1996,8 @@ bool StagingOn() {
   const uint64_t st = uint64_t(device->m_Pending[2]), ft = uint64_t(device->m_Pending[3]),
                  mt = uint64_t(device->m_Pending[4]);  // (N18's census reads them after the clear below)
   const uint64_t tagged = native::TagChunks(st, ft, mt) & kReadTouchBits;
-  const uint64_t vs = c.vs | uint64_t(device->m_Pending[0]);
-  const uint64_t ps = c.ps | uint64_t(device->m_Pending[1]);
+  const uint64_t vs = c.vs | PendingVertexGroups(device);  // burnout-nx: with the inline tag words
+  const uint64_t ps = c.ps | PendingPixelGroups(device);
   c.vs = c.ps = 0;
   for (auto &mask : device->m_Pending)
     mask = 0;
@@ -2057,8 +2070,8 @@ bool StagingOn() {
 // failed): the masks as there, every read chunk staged for a compare, the groups taken whole.
 [[gnu::hot]] void CompareAllStage(d3d::Device *device, const u8 *bytes, DrawCapture *capture) {
   DeltaChain &c = g_delta;
-  const uint64_t vs = c.vs | uint64_t(device->m_Pending[0]);
-  const uint64_t ps = c.ps | uint64_t(device->m_Pending[1]);
+  const uint64_t vs = c.vs | PendingVertexGroups(device);  // burnout-nx: with the inline tag words
+  const uint64_t ps = c.ps | PendingPixelGroups(device);
   c.vs = c.ps = 0;
   for (auto &mask : device->m_Pending)
     mask = 0;
@@ -2394,7 +2407,7 @@ void LayoutGuardInit() {
   if (g_layout_guard.period != 0) {
     const layout_guard::Result r =
         g_layout_guard.Note(device, reinterpret_cast<const u8 *>(device) + kDeltaVertexF,
-                            c.vs | uint64_t(device->m_Pending[0]), c.ps | uint64_t(device->m_Pending[1]));
+                            c.vs | PendingVertexGroups(device), c.ps | PendingPixelGroups(device));  // burnout-nx
     if (r != layout_guard::Result::kNone) [[unlikely]]
       LayoutGuardReport(r);
   }
