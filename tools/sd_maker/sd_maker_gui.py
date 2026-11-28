@@ -94,7 +94,7 @@ class App:
         ttk.Checkbutton(box, text="Keep a renut.toml that is already there", variable=self.keep_settings).grid(
             row=0, column=2, sticky="w", **pad)
         lz4_ok, ffmpeg_ok = sd_maker.compress_available()
-        ttk.Checkbutton(box, text="Compress the game (about 1.5 GB smaller; %s)" % (
+        ttk.Checkbutton(box, text="Compress the game (about 1.1 GB smaller; %s)" % (
             "H.265 movies and LZ4 blocks" if lz4_ok and ffmpeg_ok else
             "LZ4 blocks, movies kept: no ffmpeg on PATH" if lz4_ok else "unavailable: pip install lz4"),
             variable=self.compress, state="normal" if lz4_ok else "disabled").grid(

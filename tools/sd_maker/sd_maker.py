@@ -27,7 +27,7 @@ The GUI is sd_maker_gui.py (tools/burnout_sd_maker.bat starts it). The same step
     python tools/sd_maker/sd_maker.py make <image.iso> <destination> --build [--repo <checkout>]
     python tools/sd_maker/sd_maker.py prereqs [--repo <checkout>]
     add --compress to either make: the disc is extracted to a work folder on this PC and game_root is its compressed
-    copy (H.265 movies when ffmpeg is on PATH, LZ4 blocks; docs/media-compression-burnout.md), about 1.5 GB smaller.
+    copy (H.265 movies when ffmpeg is on PATH, LZ4 blocks; docs/media-compression-burnout.md), about 1.1 GB smaller.
 """
 
 import argparse
