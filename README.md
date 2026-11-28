@@ -85,7 +85,7 @@ Not much testing has been done, however max OC on Handheld mode runs 60 FPS alwa
 - **In-game settings menu.** Hold **A+B+X+Y+L+R** together (F8 on PC) to open the game menu: frame cap, display,
   font and colour options and more, saved to `renut.toml`. The menu comes from
   [ChanseyIsTheBest](https://github.com/ChanseyIsTheBest)'s RENUT Ultimate Base.
-- **Mod loader.** Files in `mods/<Mod Name>/files/` are read in place of the same paths in `game_root/`, without
+- **Mod loader. (WORK-IN-PROGRESS/NOT TESTED)** Files in `mods/<Mod Name>/files/` are read in place of the same paths in `game_root/`, without
   touching the game folder. Mods are switched on and off in the game menu's **Mods** tab or in `mods/mods.ini`, and
   load in that file's order. See [docs/mods.md](docs/mods.md).
 - **Single Event mod / Singleplayer menu (work in progress).** Play any one-player mode (Race, Road Rage, Traffic
