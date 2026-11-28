@@ -80,7 +80,26 @@ The settings and each movie's ladder are in `game_root/media_manifest.json`.
 - Mods (PR #14, not on this branch): a mod file overlays a game name; if the loader looks names up through the same
   device, a packed game file is still answered by its `.lz4b`. To be checked when the two branches meet.
 
-## 5. Making a compressed game_root
+## 5. Validation so far (2026-11-28)
+
+- Host: every `.lz4b` decompressed and compared block by block when written (194 files); the SDK's own reader
+  (`tools/test_lz4_blocks.cpp` against `sdk/src/filesystem/lz4_blocks.cpp`) read 19 packed files whole and with 2,000
+  random reads each (parts of blocks, runs across block boundaries, past the end): all equal. Every movie passed
+  `hevc_asf_pack.py`'s check: same media objects in the same order and times, audio objects and header objects byte
+  for byte, one access unit per frame with a delimiter first, IDR first, decoded frame count equal to the original's.
+  66 movies met the floor at 35 %, one at 50 %, `BG1_N.xmv` at 65 %; lowest mean PSNR 37.2 dB.
+- Staging: 804 files, no `NAME` beside `NAME.lz4b`, no partial files, no failures.
+- PC (run `media_pc1`, the base-sync PC build, compressed game_root): mounted with a full scan in 129 ms and wrote the
+  index; the `.lz4b` files opened as their originals. The PC build has no H.265 decoder and the intro movie then waited
+  for ever (the game loop at about 2,500 fps on it). Fixed in `burnout_wmv_ffmpeg.cpp`: an H.265 frame without a
+  picture is answered with a black picture, so the player keeps its clock. The PC was not run again with the fix (the
+  owner asked to go on with the Switch).
+- Switch: everyday (archive b018) and guard (b019) builds with nxvideo linked (devkitPro's `switch-ffmpeg` 7.1 with
+  nvtegra, `switch-libopus` 1.3). Not run in Ryujinx (owner's call) or on a console. To check on the console: the intro
+  and menu movies (`[wmv] ... movie closed (H.265): N frames, N decoded by NVDEC` in the log), a race load, a race
+  restart, the first start (full scan) and the second (index), load times against the plain game_root.
+
+## 6. Making a compressed game_root
 
 ```
 python tools/burnout_media/compress_game_root.py <game folder> <new game_root> [--jobs 3]
