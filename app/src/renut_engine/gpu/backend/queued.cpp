@@ -5,6 +5,7 @@
 #include "renut_engine/gpu/host_batch.h"  // blur-nx (2026-11-18, the Renut host batch)
 #include "renut_engine/gpu/ssasr_host50.h"  // ssasr-nx (2026-11-26, batch 4)
 #include "renut_engine/gpu/backend/latched_switch.h"  // ssasr-nx (2026-11-27, loads batch L107)
+#include "renut_engine/gpu/backend/delta_layout_guard.h"  // port 391 (2026-11-28)
 
 #include <algorithm>
 #include <array>
@@ -89,6 +90,20 @@ REXCVAR_DEFINE_BOOL(deadpool_delta_copies, true, "Banjo/Enhancements",
                     "the render thread; PrefetchDeltaLines (banjo_renut_delta_prefetch) primes one line in four of the "
                     "guest device's compared runs and none of the shadow, and only when the chain is on this device. "
                     "The same bytes. false: the base's copies and prefetches")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 391 (2026-11-28, the user: "Yes, add the guard"; backend/delta_layout_guard.h): a Gears of War port's float
+// constants lay where d3d.h's Device does not put them, and every delta path drew with the wrong bytes (a grey picture)
+// while every verify passed. The guard looks every Nth capture of the chain's device: a constant group that changed with
+// no dirty mark trips it (an error line; the marked deltas and the group copies off for the run).
+REXCVAR_DEFINE_INT32(renut_delta_layout_guard, 256, "Banjo/Enhancements",
+                     "The delta chain's float constant layout guard: every Nth capture (1-65536) checks that each "
+                     "constant group whose bytes changed was marked dirty (an 8 KB compare and copy a look); one that was "
+                     "not means the constants are not where d3d.h's Device puts them for this game's XDK: logged, and "
+                     "the marked deltas and group copies turned off. 0: off (once a port's layout is known right)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(renut_delta_layout_guard_looks, 1024, "Banjo/Enhancements",
+                     "With renut_delta_layout_guard: the clean looks (with changed groups seen) after which it stops "
+                     "looking for the rest of the run (1024 at 256: about 262,000 captures). 0: it looks all run")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // bangaio-nx (2026-10-29, v6): see PrefetchDeltaLines.
 REXCVAR_DEFINE_BOOL(banjo_renut_delta_prefetch, true, "Banjo/Enhancements",
@@ -498,6 +513,42 @@ std::atomic<uint64_t> g_grow_uses[kGrowSites], g_grow_count[kGrowSites], g_grow_
   if (need > v.capacity()) [[unlikely]]
     v.reserve((need + step - 1) / step * step);
 }
+// ssasr-nx (2026-11-27, N18's census again, after T1; port 388, with the port's map in place of ssasr-nx's two sets):
+// the game thread's staged copies: raw chunks a staged draw, the draws a state tag made compare the 17 render-state
+// chunks, the draws whose state tags were word 2's alone (the only ones a map can narrow) and how often each of word
+// 2's tags came in them (the candidates for a map), and of those the draws whose tags are all in
+// ssasr_tags_narrow_map, with the chunks the narrowed sets would have copied instead.
+std::atomic<uint64_t> g_n18_draws{0}, g_n18_raw_chunks{0}, g_n18_state_tagged{0}, g_n18_states_alone{0},
+    g_n18_in_map{0}, g_n18_chunks_now{0}, g_n18_chunks_narrow{0};
+std::atomic<uint64_t> g_n18_tag_draws[64];
+std::string N18Report() {
+  const uint64_t draws = g_n18_draws.exchange(0, std::memory_order_relaxed);
+  const uint64_t raw = g_n18_raw_chunks.exchange(0, std::memory_order_relaxed);
+  const uint64_t tagged = g_n18_state_tagged.exchange(0, std::memory_order_relaxed);
+  const uint64_t alone = g_n18_states_alone.exchange(0, std::memory_order_relaxed);
+  const uint64_t in_map = g_n18_in_map.exchange(0, std::memory_order_relaxed);
+  const uint64_t now = g_n18_chunks_now.exchange(0, std::memory_order_relaxed);
+  const uint64_t narrow = g_n18_chunks_narrow.exchange(0, std::memory_order_relaxed);
+  uint64_t per_tag[64];
+  for (int t = 0; t < 64; ++t) per_tag[t] = g_n18_tag_draws[t].exchange(0, std::memory_order_relaxed);
+  std::string top;  // the four most frequent of word 2's tags in those draws
+  for (int k = 0; k < 4; ++k) {
+    int best = -1;
+    for (int t = 0; t < 64; ++t)
+      if (per_tag[t] && (best < 0 || per_tag[t] > per_tag[best])) best = t;
+    if (best < 0) break;
+    top += fmt::format("{}2.{} {:.0f} %", top.empty() ? "" : ", ", best,
+                       alone ? 100.0 * double(per_tag[best]) / double(alone) : 0.0);
+    per_tag[best] = 0;
+  }
+  return fmt::format("; N18 census: {} staged draws, {:.1f} raw chunks each; {} with a state tag ({:.0f} %), {} of them "
+                     "word 2's alone (tags: {}); {} with the map's tags alone ({:.0f} % of the tagged): their compare "
+                     "sets {:.1f} chunks, narrowed {:.1f}",
+                     draws, draws ? double(raw) / double(draws) : 0.0, tagged,
+                     draws ? 100.0 * double(tagged) / double(draws) : 0.0, alone, top.empty() ? "none" : top, in_map,
+                     tagged ? 100.0 * double(in_map) / double(tagged) : 0.0, in_map ? double(now) / double(in_map) : 0.0,
+                     in_map ? double(narrow) / double(in_map) : 0.0);
+}
 std::string GrowReport() {
   static const char *const kNames[kGrowSites] = {"whole", "rebase", "marked", "staged", "delta", "UP vertices",
                                                  "UP indices", "deferred vertices"};
@@ -765,9 +816,14 @@ inline void ShortChunkCopy(u8 *dst, const u8 *src, u32 size) {
   for (u32 k = 0; k < size; ++k)
     dst[k] = src[k];
 }
+// Port 391: set once when the layout guard trips (LayoutGuardReport); read by the paths it turns off. The guard itself
+// (backend/delta_layout_guard.h) is touched only under the chain's serialisation (CaptureDelta, ClearPending and
+// ForgetSnapshotDeltas: g_delta.mutex while the deltas are on).
+std::atomic<bool> g_layout_mismatch{false};
+layout_guard::Guard g_layout_guard;
 inline bool DeltaCopiesOn() {
   static const bool on = REXCVAR_GET(deadpool_delta_copies);
-  return on;
+  return on && !g_layout_mismatch.load(std::memory_order_relaxed);  // port 391: off at a layout trip
 }
 constexpr DeltaRuns kDeltaAllRuns = MakeDeltaRuns(kDeltaAllChunks);
 constexpr DeltaRuns kDeltaReadRuns = MakeDeltaRuns(kDeltaReadChunks);
@@ -989,6 +1045,8 @@ void ClearPending(d3d::Device *device, u32 device_va) {
     if (slot == native::g_log_slot) [[unlikely]]
       native::g_log_raw |= bits;
   }
+  // Port 391: the marks this whole capture consumes still count for the layout guard's window on this device.
+  g_layout_guard.Fold(device, uint64_t(device->m_Pending[0]), uint64_t(device->m_Pending[1]));
   for (auto &mask : device->m_Pending)
     mask = 0;
 }
@@ -1557,7 +1615,8 @@ inline bool DeltaMarksSink(u32 device_va) {
 // ssasr-nx (2026-11-27, batch 5 H6): inline (a call twice a draw: 0.05-0.09 ms a frame in the console tables).
 [[gnu::always_inline]] inline bool MarkedDeltasOn(u32 device_va) {
   return ::ssasr::host50::On(2) && DeltasNarrowOn() &&
-         !::ssasr::host50::g_marks_failed.load(std::memory_order_relaxed) && DeltaMarksSink(device_va);
+         !::ssasr::host50::g_marks_failed.load(std::memory_order_relaxed) &&
+         !g_layout_mismatch.load(std::memory_order_relaxed) && DeltaMarksSink(device_va);  // port 391
 }
 void TakeDeltaMarks(u32 device_va) {
   if (::ssasr::host50::On(2) && DeltaMarksSink(device_va))
@@ -1921,9 +1980,9 @@ bool StagingOn() {
   uint64_t &marks = DeltaMarksOf(device_va);
   const uint64_t touched = marks & kReadTouchBits;
   marks = 0;
-  const uint64_t tagged = native::TagChunks(uint64_t(device->m_Pending[2]), uint64_t(device->m_Pending[3]),
-                                            uint64_t(device->m_Pending[4])) &
-                          kReadTouchBits;
+  const uint64_t st = uint64_t(device->m_Pending[2]), ft = uint64_t(device->m_Pending[3]),
+                 mt = uint64_t(device->m_Pending[4]);  // (N18's census reads them after the clear below)
+  const uint64_t tagged = native::TagChunks(st, ft, mt) & kReadTouchBits;
   const uint64_t vs = c.vs | uint64_t(device->m_Pending[0]);
   const uint64_t ps = c.ps | uint64_t(device->m_Pending[1]);
   c.vs = c.ps = 0;
@@ -1945,6 +2004,29 @@ bool StagingOn() {
   sh.vs = vs;
   sh.ps = ps;
   sh.marked = tagged | touched;
+  if (h50::CensusOn()) [[unlikely]] {  // ssasr-nx (2026-11-27): N18's census after T1 (port 388: the port's map)
+    g_n18_draws.fetch_add(1, std::memory_order_relaxed);
+    g_n18_raw_chunks.fetch_add(uint64_t(std::popcount(sh.compare | sh.blind | sh.check)), std::memory_order_relaxed);
+    if (st | mt | (ft >> 32)) {
+      g_n18_state_tagged.fetch_add(1, std::memory_order_relaxed);
+      if (st && mt == 0 && (ft >> 32) == 0) {
+        g_n18_states_alone.fetch_add(1, std::memory_order_relaxed);
+        for (uint64_t bits = st; bits; bits &= bits - 1)
+          g_n18_tag_draws[std::countr_zero(bits)].fetch_add(1, std::memory_order_relaxed);
+        if (native::g_narrow_tags && (st & ~native::g_narrow_tags) == 0) {
+          uint64_t narrow_tag = 0;
+          for (uint64_t bits = st; bits; bits &= bits - 1)
+            narrow_tag |= native::g_narrow_chunks[std::countr_zero(bits)];
+          for (uint32_t bits = uint32_t(ft); bits; bits &= bits - 1)
+            narrow_tag |= native::kFetchTagChunks.chunks[31 - std::countr_zero(bits)];
+          g_n18_in_map.fetch_add(1, std::memory_order_relaxed);
+          g_n18_chunks_now.fetch_add(uint64_t(std::popcount(sh.compare | sh.blind)), std::memory_order_relaxed);
+          g_n18_chunks_narrow.fetch_add(uint64_t(std::popcount(((narrow_tag & kReadTouchBits) | touched))),
+                                        std::memory_order_relaxed);
+        }
+      }
+    }
+  }
   sh.groups_compared = h50::On(5) ? 1 : 0;
   // ssasr-nx (2026-11-27, the thread batch F1): the chunks only the setters wrote, rebuilt on the worker from the log
   // (none when it overflowed, or this is not its device); at a sparse check they are staged raw too and compared.
@@ -2264,11 +2346,58 @@ void FinishStagedCapture(void *arg) {
   }
 }
 
+// Port 391 (2026-11-28): the float constants' layout guard (backend/delta_layout_guard.h), on the chain's captures
+// (CaptureDelta's callers serialise them, as the chain itself).
+static_assert(kDeltaPixelF == kDeltaVertexF + layout_guard::kStageBytes);
+void LayoutGuardInit() {
+  const int32_t period = REXCVAR_GET(renut_delta_layout_guard), looks = REXCVAR_GET(renut_delta_layout_guard_looks);
+  g_layout_guard.period = period <= 0 ? 0u : uint32_t(std::min<int32_t>(period, 65536));
+  g_layout_guard.retire_after = looks <= 0 ? 0u : uint32_t(looks);
+}
+[[gnu::cold, gnu::noinline]] void LayoutGuardReport(layout_guard::Result r) {
+  const layout_guard::Guard &g = g_layout_guard;
+  switch (r) {
+    case layout_guard::Result::kTripped:
+      g_layout_mismatch.store(true, std::memory_order_relaxed);
+      RGPU_ERROR("[renut] delta layout guard: float constant groups changed with no dirty mark (vertex {:016X}, pixel "
+                 "{:016X}; bit 63 - group) at look {}: this game's float constants are not where d3d.h's Device puts "
+                 "them (m_Constants +0x480, VertexShaderF +0x300: device +0x{:X}), or a path lost a mark. The marked "
+                 "deltas and the group copies are off from now on{}. Fix d3d.h's layout for this game's XDK "
+                 "(renut_delta_layout_guard)",
+                 g.unmarked_vs, g.unmarked_ps, g.looks, kDeltaVertexF,
+                 StagingOn() ? "; the staged deltas cannot change in a run: set ssasr_submit_worker = false" : "");
+      break;
+    case layout_guard::Result::kNeverChanges:
+      RGPU_WARN("[renut] delta layout guard: {} marked float constant groups over {} looks, and none changed at device "
+                "+0x{:X} (d3d.h's VertexShaderF): check this game's XDK device layout (renut_delta_layout_guard)",
+                g.marked, g.looks, kDeltaVertexF);
+      break;
+    case layout_guard::Result::kRetired:
+      RGPU_INFO("[renut] delta layout guard: {} clean looks ({} marked groups, {} changed, every change marked): "
+                "retired for this run (renut_delta_layout_guard_looks)",
+                g.looks, g.marked, g.changed);
+      break;
+    case layout_guard::Result::kNone:
+      break;
+  }
+}
+
 [[gnu::hot]] DrawCapture *CaptureDelta(u32 device_va, const DrawCall &call) {
   auto *device = GuestPtr<d3d::Device>(device_va);
   if (!device)
     return nullptr;
   DeltaChain &c = g_delta;
+  // Port 391: the layout guard, before any path below consumes the marks (a pointer compare, two ORs and a count; a
+  // look every Nth capture; nothing once off or retired).
+  static const bool layout_guard_init = (LayoutGuardInit(), true);
+  (void)layout_guard_init;
+  if (g_layout_guard.period != 0) {
+    const layout_guard::Result r =
+        g_layout_guard.Note(device, reinterpret_cast<const u8 *>(device) + kDeltaVertexF,
+                            c.vs | uint64_t(device->m_Pending[0]), c.ps | uint64_t(device->m_Pending[1]));
+    if (r != layout_guard::Result::kNone) [[unlikely]]
+      LayoutGuardReport(r);
+  }
   // ssasr-nx (batch 5 N23): a Begin*Vertices draw's capture (QueueDeferredDraw) from the big ones: its vertices follow.
   // ssasr-nx (2026-11-27, the malloc follow-up's fix): a rebase too (the whole device, 12,888 bytes): it took a small
   // capture and grew it (the PC census: up to three in four of the rebases), which then went back to the big ones.
@@ -2432,6 +2561,7 @@ void ForgetSnapshotDeltas(const void *device) {
     return;
   std::lock_guard lock(g_delta.mutex);
   g_delta.device.store(nullptr, std::memory_order_relaxed);
+  g_layout_guard.Restart(device);  // port 391: the masks went to a command buffer, which the guard does not see
 }
 
 std::string SnapshotDeltaReport() {
@@ -2491,8 +2621,10 @@ std::string SnapshotDeltaReport() {
                         g_log_overflows.exchange(0, std::memory_order_relaxed),
                         g_setter_log_failed.load(std::memory_order_relaxed) ? " (OFF: a rebuilt chunk differed)" : "");
   line += render_thread::SubmitWorkerReport();
-  if (::ssasr::host50::CensusOn())  // ssasr-nx (2026-11-27, the malloc census)
+  if (::ssasr::host50::CensusOn()) {  // ssasr-nx (2026-11-27, the malloc census, N18's)
     line += GrowReport();
+    line += N18Report();
+  }
   if (DeltasVerifyOn()) {
     line += fmt::format("; verify: {} draws checked, {} differ", g_delta_verified.exchange(0, std::memory_order_relaxed),
                         g_delta_differ.exchange(0, std::memory_order_relaxed));
