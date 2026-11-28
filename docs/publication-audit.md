@@ -80,3 +80,5 @@ boundaries, call counts, profile sample counts) with the reasoning behind them.
 ## The NRO's icon (owner's decision, 2026-11-25)
 
 `tools/switch/icon/burnout_icon.jpg` (256x256) is the game's cover art, supplied by the owner, who decided on 2026-11-25 that it is the one such picture this private repository may hold. It is the only exception to the rule above; nothing else of the game's goes in. Remove it before the repository is ever made public.
+
+Format (2026-11-27, regenerated from the owner's 1254x1254 upload): 256x256, baseline (non-progressive) JPEG, 4:2:0, a JFIF header only (no EXIF or other APPn segments), about 44 KB. elf2nro embeds it in the NRO's asset section with the NACP, and sphaira forwarders installed from the NRO take their HOME menu icon from it, so keep any replacement in this format.
