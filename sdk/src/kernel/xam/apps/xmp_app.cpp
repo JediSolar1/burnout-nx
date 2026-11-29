@@ -129,6 +129,13 @@ struct XmpApp::Music {
   size_t client_index = 0;
   uint32_t frame_ptr = 0;  // one frame in guest memory, for SubmitFrame
   std::atomic<float> gain{1.0f};
+  // The loader: one thread of the SDK's own (a std::thread cannot be made on the Switch: its constructor fails and
+  // detach() then throws, which ended 0.3.0 when the first song was started), woken for the newest song asked for.
+  std::unique_ptr<rex::thread::Thread> loader;
+  std::unique_ptr<rex::thread::Event> wake;
+  std::string pending_path;  // (mutex)
+  uint64_t pending_generation = 0;
+  bool pending = false;
 };
 
 // (Here, after Music: the constructor needs its type complete too.)
@@ -227,25 +234,62 @@ void XmpApp::MusicStart(const Playlist* playlist, int song_index) {
     m.stream.reset();
     generation = ++m.generation;
   }
-  // The song is read and opened away from the title's thread and the audio worker (a few MB from the card).
-  std::thread([this, path, generation]() {
-    std::string error;
-    const auto start = std::chrono::steady_clock::now();
-    std::vector<uint8_t> bytes = ReadTitleFile(path, &error);
-    std::unique_ptr<rex::audio::WmaMusicStream> stream;
-    if (!bytes.empty()) stream = rex::audio::WmaMusicStream::Open(std::move(bytes), &error);
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
-    if (!stream) {
-      REXKRNL_WARN("XMP: song '{}' not played: {}", path, error);
+  // The song is read and opened away from the title's thread and the audio worker (a few MB from the card), by the
+  // loader thread, made on the first song.
+  {
+    std::lock_guard<std::mutex> lock(m.mutex);
+    m.pending_path = path;
+    m.pending_generation = generation;
+    m.pending = true;
+  }
+  if (!m.loader) {
+    m.wake = rex::thread::Event::CreateAutoResetEvent(false);
+    rex::thread::Thread::CreationParameters params;
+    params.stack_size = 256 * 1024;
+    m.loader = rex::thread::Thread::Create(params, [this]() { MusicLoaderMain(); });
+    if (!m.loader) {
+      REXKRNL_WARN("XMP: the song loader thread was not made; the music stays silent");
       return;
     }
-    if (XmpLog()) {
-      REXKRNL_INFO("XMP: song '{}' ({} Hz, {} channels) loaded in {} ms", path, stream->source_rate(),
-                   stream->source_channels(), ms.count());
+    m.loader->set_name("XMP Music Loader");
+  }
+  m.wake->Set();
+}
+
+void XmpApp::MusicLoaderMain() {
+  Music& m = *music_;
+  for (;;) {
+    rex::thread::Wait(m.wake.get(), false);
+    for (;;) {
+      std::string path;
+      uint64_t generation;
+      {
+        std::lock_guard<std::mutex> lock(m.mutex);
+        if (!m.pending) break;
+        m.pending = false;
+        path = std::move(m.pending_path);
+        generation = m.pending_generation;
+        if (generation != m.generation) continue;  // already replaced or stopped
+      }
+      std::string error;
+      const auto start = std::chrono::steady_clock::now();
+      std::vector<uint8_t> bytes = ReadTitleFile(path, &error);
+      std::unique_ptr<rex::audio::WmaMusicStream> stream;
+      if (!bytes.empty()) stream = rex::audio::WmaMusicStream::Open(std::move(bytes), &error);
+      const auto ms =
+          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+      if (!stream) {
+        REXKRNL_WARN("XMP: song '{}' not played: {}", path, error);
+        continue;
+      }
+      if (XmpLog()) {
+        REXKRNL_INFO("XMP: song '{}' ({} Hz, {} channels) loaded in {} ms", path, stream->source_rate(),
+                     stream->source_channels(), ms.count());
+      }
+      std::lock_guard<std::mutex> lock(m.mutex);
+      if (m.generation == generation) m.stream = std::move(stream);
     }
-    std::lock_guard<std::mutex> lock(music_->mutex);
-    if (music_->generation == generation) music_->stream = std::move(stream);
-  }).detach();
+  }
 }
 
 void XmpApp::MusicStop() {

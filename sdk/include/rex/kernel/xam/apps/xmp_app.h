@@ -106,6 +106,7 @@ class XmpApp : public system::xam::App {
   void MusicStart(const Playlist* playlist, int song_index);
   void MusicStop();
   void MusicSongEnded();
+  void MusicLoaderMain();
   static void MusicFill(void* user, size_t client_index);
   std::unique_ptr<Music> music_;
 
