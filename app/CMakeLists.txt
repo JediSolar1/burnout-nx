@@ -246,6 +246,8 @@ set(RENUT_SOURCES
     src/cpu/burnout_wmv_ffmpeg.cpp
     # burnout-nx (2026-11-26): single events started through the developers' event menu state (docs/single-event.md)
     src/burnout_single_event.cpp
+    # burnout-nx (2026-11-28): the marketplace cars owned from the start (burnout_unlock_dlc_cars, docs/dlc-cars.md)
+    src/burnout_dlc_unlock.cpp
     src/cpu/banjo_forms_selfcheck.cpp
     # blur-nx (2026-11-11, port 90): timings of a few processor forms at boot (blur_microbench, off).
     src/cpu/blur_microbench.cpp

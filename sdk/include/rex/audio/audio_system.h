@@ -53,6 +53,11 @@ class AudioSystem : public system::IAudioSystem {
   virtual void Shutdown();
 
   X_STATUS RegisterClient(uint32_t callback, uint32_t callback_arg, size_t* out_index);
+  // burnout-nx (2026-11-29): a client fed by the host instead of a guest callback (the XMP music player). The worker
+  // thread calls fill(user, index) wherever it would call a guest client's callback, so once for every frame the
+  // driver asks for; fill must call SubmitFrame(index, ...) once each time, with a frame of silence if it has nothing.
+  using HostClientFill = void (*)(void* user, size_t index);
+  X_STATUS RegisterHostClient(HostClientFill fill, void* user, size_t* out_index);
   void UnregisterClient(size_t index);
   void SubmitFrame(size_t index, uint32_t samples_ptr);
 
@@ -92,6 +97,8 @@ class AudioSystem : public system::IAudioSystem {
     uint32_t callback_arg;
     uint32_t wrapped_callback_arg;
     bool in_use;
+    HostClientFill host_fill;  // burnout-nx: RegisterHostClient's (nullptr for a guest client)
+    void* host_user;
   } clients_[kMaximumClientCount];
 
   int FindFreeClient();

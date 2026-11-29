@@ -316,4 +316,13 @@ The owner asked for a mod loader with mods under `switch/burnout-nx/mods` that a
 - **In the SDK, not the app** (`sdk/src/filesystem/mods.cpp`), so it is game-independent. The names `mods` and
   `mods_root` are new cvars.
 - Not built into an NRO yet when this was written: checked with a host test on Linux only (see the progress log).
+## The marketplace cars owned from the start (2026-11-28)
+
+- **Finding.** The 11 Xbox Live Marketplace cars (the owner's seven sponsor cars and their versions) are all on the
+  disc (`pveh/<class>/<region>/Car?S?.*`). A package only sets an owned byte in an 11-entry table (`0x825E70B0`),
+  which the player file stores; the garage rebuild (`sub_821004B0`) then offers an owned car in World Tour only once
+  the car it is a version of is won. Details and addresses: [dlc-cars.md](dlc-cars.md).
+- **Decision (the owner: "by default unlock all DLC in game").** `burnout_unlock_dlc_cars` (owned bytes set after
+  the player file's load or reset and before each garage rebuild) and `burnout_dlc_cars_now` (the cars can be picked
+  at once in every mode), both on by default. A player file saved with them on keeps the cars.
 
