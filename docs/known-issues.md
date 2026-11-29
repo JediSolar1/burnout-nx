@@ -16,7 +16,7 @@ expense.
 | 8 | Float mode: all listed denormal sites read; one (`sub_8216FF58`) tests values against zero | P1, owner decision | PC census |
 | 9 | D3D12 backend fails on PC (E_INVALIDARG on three 29-element layouts, then a null query-pool read) | P2 | PC |
 | 10 | Profile log's per-frame renderer counters read 0 | P2 | hardware |
-| 11 | EA Trax soundtrack silent (XMP playlists never played): fixed 2026-11-29, console check pending | P2 | all |
+| 11 | EA Trax soundtrack silent (XMP playlists never played): fixed 2026-11-29, heard on the console 2026-11-28 (release-candidate-0.3.1) | P2 | all |
 | 12 | Only one event type played | P1 | all |
 | 13 | Release packaging: the package script and settings files are Burnout's now; the web installer is not | P1 | n/a |
 | 14 | Split-screen multiplayer drops frames (12 to 18 fps in the owner's session, on the guard build) | P1: main thread at 94.5 %; one speed-up made, not measured on a console | hardware |
