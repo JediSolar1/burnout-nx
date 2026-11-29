@@ -154,13 +154,19 @@ void AudioSystem::WorkerThreadMain() {
       auto global_lock = global_critical_region_.Acquire();
       uint32_t client_callback = clients_[index].callback;
       uint32_t client_callback_arg = clients_[index].wrapped_callback_arg;
-      if (client_callback) {  // (UnregisterClient waits for this callback: see there)
+      const HostClientFill host_fill = clients_[index].host_fill;  // burnout-nx (RegisterHostClient)
+      void* const host_user = clients_[index].host_user;
+      if (client_callback || host_fill) {  // (UnregisterClient waits for this callback: see there)
         dispatch_thread_ = std::this_thread::get_id();
         dispatching_client_.store(int(index), std::memory_order_release);
       }
       global_lock.unlock();
 
-      if (client_callback) {
+      if (host_fill) {
+        SCOPE_profile_cpu_i("apu", "rex::audio::AudioSystem->host_fill");
+        host_fill(host_user, index);
+        dispatching_client_.store(-1, std::memory_order_release);
+      } else if (client_callback) {
         if (diag_pump_count < 10) {
           REXAPU_DEBUG("AudioWorker: dispatching callback {:08X} with arg {:08X} for client {}",
                        client_callback, client_callback_arg, index);
@@ -286,6 +292,23 @@ X_STATUS AudioSystem::RegisterClient(uint32_t callback, uint32_t callback_arg, s
   return X_STATUS_SUCCESS;
 }
 
+X_STATUS AudioSystem::RegisterHostClient(HostClientFill fill, void* user, size_t* out_index) {
+  if (!fill) return X_STATUS_INVALID_PARAMETER;
+  auto global_lock = global_critical_region_.Acquire();
+  const int index = FindFreeClient();
+  if (index < 0) return X_STATUS_UNSUCCESSFUL;
+  auto client_semaphore = client_semaphores_[index].get();
+  AudioDriver* driver = nullptr;
+  const auto result = CreateDriver(index, client_semaphore, &driver);
+  if (XFAILED(result)) return result;
+  // The frame requests go out once the client is complete: the worker never sees half of it.
+  clients_[index] = {driver, 0, 0, 0, true, fill, user};
+  client_semaphore->Release(queued_frames_, nullptr);
+  REXLOG_INFO("[audio] host client {} registered (XMP music)", index);
+  if (out_index) *out_index = size_t(index);
+  return X_STATUS_SUCCESS;
+}
+
 void AudioSystem::SubmitFrame(size_t index, uint32_t samples_ptr) {
   SCOPE_profile_cpu_f("apu");
 
@@ -345,7 +368,9 @@ void AudioSystem::UnregisterClient(size_t index) {
     return;
   }
   DestroyDriver(clients_[index].driver);
-  memory()->SystemHeapFree(clients_[index].wrapped_callback_arg);
+  if (clients_[index].wrapped_callback_arg) {  // (a host client has none)
+    memory()->SystemHeapFree(clients_[index].wrapped_callback_arg);
+  }
   clients_[index] = {nullptr, 0, 0, 0, false};
 
   // Drain the semaphore of its count.

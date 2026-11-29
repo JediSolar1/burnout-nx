@@ -258,3 +258,14 @@ Resumed 01:09 after the pause. Runs `out/pc_runs/renut11` to `renut40`, builds `
 - PC run media_pc1 (base-sync PC build, compressed game_root): the intro movie hung without an H.265 decoder; fixed with a black-picture fallback in burnout_wmv_ffmpeg.cpp (not re-run on PC).
 - devkitPro switch-ffmpeg 7.1 (nvtegra) and switch-libopus 1.3 installed (owner's OK); everyday build b018 and guard build b019 link nxvideo. Not run in Ryujinx or on a console.
 - Console run by the owner (renut_029 everyday b018, renut_030 guard b019, compressed game_root): all movies on NVDEC with every frame decoded; menu movie 4.2-6.1 ms a frame (WMV3 had 16.7-22.6); first start full scan 1.8 s, second start from the index 0.18 s; races reached, no errors. Details in docs/media-compression-burnout.md section 5.
+
+## 2026-11-28 marketplace cars (branch claude/dlc-unlock)
+
+- Read from the generated code: the marketplace scan `sub_821114D0`, the owned table at `0x825E70B0`, its load, reset
+  and save, the garage rebuild `sub_821004B0` (docs/dlc-cars.md). New `app/src/burnout_dlc_unlock.cpp`; the hook set
+  changed, so `direct_calls.py --redo` for the PC runs, then the full `tools/post_codegen.py` before the Switch build.
+- PC runs (Vulkan, copies of the test save in `out/pc_user_dlc*`): `dlc1`/`dlc2`/`dlc3`, owned bytes only: set, but the
+  cars' garage states stayed 0 in World Tour (the rebuild's version rule). `dlc4` with `burnout_dlc_cars_now`: states
+  `3 3 3 3 3 3 3 3 3 3 3`, car select showed the Alienware car with CARS WON 14 / 89 (the save had 3), the race
+  started with it.
+

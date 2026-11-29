@@ -68,9 +68,11 @@ class XmpApp : public system::xam::App {
     std::u16string name;
     uint32_t flags;
     std::vector<std::unique_ptr<Song>> songs;
+    uint32_t storage_ptr = 0;  // burnout-nx: the title's XMP storage the handle was written to (its XMP_HANDLE)
   };
 
   explicit XmpApp(system::KernelState* kernel_state);
+  ~XmpApp();  // (music_'s type is complete in xmp_app.cpp only)
 
   X_HRESULT XMPGetStatus(uint32_t status_ptr);
 
@@ -78,8 +80,9 @@ class XmpApp : public system::xam::App {
                                    uint32_t playlist_name_ptr, const std::u16string& playlist_name,
                                    uint32_t flags, uint32_t out_song_handles,
                                    uint32_t out_playlist_handle);
-  X_HRESULT XMPDeleteTitlePlaylist(uint32_t playlist_handle);
-  X_HRESULT XMPPlayTitlePlaylist(uint32_t playlist_handle, uint32_t song_handle);
+  // storage_ptr (burnout-nx): the title's XMP_HANDLE, a second way to find the playlist (0: none).
+  X_HRESULT XMPDeleteTitlePlaylist(uint32_t playlist_handle, uint32_t storage_ptr = 0);
+  X_HRESULT XMPPlayTitlePlaylist(uint32_t playlist_handle, uint32_t song_handle, uint32_t storage_ptr = 0);
   X_HRESULT XMPContinue();
   X_HRESULT XMPStop(uint32_t unk);
   X_HRESULT XMPPause();
@@ -95,6 +98,17 @@ class XmpApp : public system::xam::App {
   static const uint32_t kMsgPlaybackControllerChanged = 0x0A000003;
 
   void OnStateChanged();
+
+  // burnout-nx (2026-11-29, xmp_title_playback): the title playlists played for real. The songs are decoded on the
+  // audio worker thread (a host client of the audio system, MusicFill) and loaded on a thread of their own.
+  struct Music;
+  Playlist* FindPlaylist(uint32_t playlist_handle, uint32_t storage_ptr);  // under global_critical_region_
+  void MusicStart(const Playlist* playlist, int song_index);
+  void MusicStop();
+  void MusicSongEnded();
+  void MusicLoaderMain();
+  static void MusicFill(void* user, size_t client_index);
+  std::unique_ptr<Music> music_;
 
   State state_;
   PlaybackClient playback_client_;
