@@ -1,5 +1,6 @@
 // blur-nx (2026-11-18): the game menu (game_menu.h).
 #include "game_menu.h"
+#include "burnout_single_event.h"  // burnout-nx (2026-11-26): the Singleplayer tab
 
 #include <algorithm>
 #include <cfloat>
@@ -14,6 +15,8 @@
 #include <imgui.h>
 
 #include <rex/cvar.h>
+#include <rex/filesystem.h>
+#include <rex/filesystem/mods.h>  // burnout-nx (2026-11-27): the Mods tab
 #include <rex/logging.h>
 #include <rex/platform.h>
 #include <rex/runtime.h>
@@ -544,6 +547,8 @@ bool Pressed(ImGuiKey a, ImGuiKey b = ImGuiKey_None, ImGuiKey c = ImGuiKey_None,
 std::string TabName(int i) {
   if (i == 0) return Tr(T_TAB_SETTINGS);
   if (i == 1) return Tr(T_TAB_ACHIEVEMENTS);
+  if (i == 6) return "Mods";  // burnout-nx (2026-11-27)
+  if (i == 7) return "Singleplayer";  // burnout-nx (2026-11-26)
   return TrD(T_TAB_CONTROLS, i - 1);
 }
 
@@ -694,6 +699,8 @@ void GameMenuDialog::Open() {
       Relabel();
   }
   LoadValues();
+  LoadMods();
+  MakeSingleRows();
   rex::ui::SetGameInputBlocked(true);
   state_ = State::kOpening;
   scroll_to_row_ = true;
@@ -762,7 +769,137 @@ void GameMenuDialog::LoadValues() {
   loaded_ = true;
 }
 
+// burnout-nx (2026-11-27): the Mods tab. A row per folder in the mods folder, in mods.ini's order (the load order), On
+// or Off. The game's file tree is built once at start, so every row is a * one: written to mods.ini when the menu
+// closes, taken at the next start. Read again at each opening (a mod may have been copied in), unless a change waits.
+void GameMenuDialog::LoadMods() {
+  for (const Setting& s : mods_)
+    if (s.dirty)
+      return;
+  const std::vector<rex::filesystem::ModInfo> mods = rex::filesystem::ListMods();
+  mods_.clear();
+  {
+    // The mods compiled into the program: a key each, live, written to the player's file when not the default.
+    Setting s;
+    s.label = "Single Event Mod  (built in)";
+    s.key = "burnout_single_event";
+    s.always_in_file = false;
+    s.choices = OnOff();
+    s.choices[0].label = Tr(C_ON);
+    s.choices[1].label = Tr(C_OFF);
+    s.default_choice = 0;
+    s.value = s.running = std::max(0, FindChoice(s, CurrentRaw(s)));
+    s.help = "One-player events of any mode on any track, outside the World Tour (after Nahelam's PS2 Single Event "
+             "Mod). Part of the program, not a folder in mods. Off: the Singleplayer tab starts nothing.";
+    mods_.push_back(std::move(s));
+  }
+  for (const rex::filesystem::ModInfo& m : mods) {
+    Setting s;
+    s.label = m.version.empty() ? m.name : m.name + "  " + m.version;
+    s.key = "mod:" + m.folder;
+    s.restart = true;
+    s.choices = OnOff();
+    s.choices[0].label = Tr(C_ON);
+    s.choices[1].label = Tr(C_OFF);
+    s.value = m.enabled ? 0 : 1;
+    s.running = m.running ? 0 : 1;
+    s.default_choice = 0;
+    std::string help = m.description;
+    if (!m.author.empty())
+      help += (help.empty() ? "By " : "  By ") + m.author + ".";
+    if (m.running) {
+      char text[96];
+      std::snprintf(text, sizeof(text), "Loaded: %u game file(s) replaced, %u added.", unsigned(m.replaced), unsigned(m.added));
+      help += (help.empty() ? "" : "  ") + std::string(text);
+    } else {
+      help += (help.empty() ? "" : "  ") + std::string("Not loaded in this run.");
+    }
+    if (m.name != m.folder)
+      help += "  Folder: mods/" + m.folder;
+    s.help = std::move(help);
+    mods_.push_back(std::move(s));
+  }
+  row_[kMods] = std::clamp(row_[kMods], 0, std::max(0, int(mods_.size()) - 1));
+}
+
+// burnout-nx (2026-11-26): the Singleplayer tab. An event's choices, as the rows of the game's own developer event
+// menu name them, and a Start row. The rows live in memory only (nothing is written to the player's file). Start
+// queues the event and closes the menu; the game starts it from its main menu (burnout_single_event.cpp).
+constexpr const char* kSingleStartKey = "#se_start";
+void GameMenuDialog::MakeSingleRows() {
+  if (!single_.empty())
+    return;
+  auto row = [&](const char* label, const char* key, const char* help, std::vector<std::string> names, int value) {
+    Setting s;
+    s.label = label;
+    s.key = key;
+    s.help = help;
+    for (std::string& n : names)
+      s.choices.push_back(C(n, n, n));
+    s.value = s.running = s.default_choice = value;
+    single_.push_back(std::move(s));
+  };
+  row("Mode", "se:mode", "The event's kind. Crash wants a Crash route; the others a Long or Short one.",
+      {"Race", "Road Rage", "Traffic Attack", "Burning Lap", "Eliminator", "Crash", "Race (no Crashbreaker)"}, 0);
+  row("Location", "se:location", "Where the event is held.",
+      {"B3 Downtown", "Detroit", "Florida", "West Coast", "Montana", "San Francisco", "Tuscany", "Rome", "Switzerland",
+       "Hong Kong", "Tokyo", "Tokyo Upper"}, 1);
+  row("Route", "se:route", "The location's route. Not every location has every route: one it lacks is refused.",
+      {"Long Forwards", "Long Reverse", "Short Forwards", "Short Reverse", "Crash Forwards", "Crash Reverse"}, 0);
+  row("Car class", "se:class", "The class your car comes from.",
+      {"Muscle USA", "Muscle European", "Muscle Far East", "Race USA", "Race European", "Race Far East", "Crash USA",
+       "Crash European", "Crash Far East"}, 0);
+  std::vector<std::string> cars;
+  for (int rank = 1; rank <= 4; ++rank)
+    for (const char* slot : {"A", "B", "C", "S1", "S2", "S3", "W1", "W2", "W3"})
+      cars.push_back(std::to_string(rank) + slot);
+  row("Car", "se:car", "The car's slot in its class (rank 1 to 4; A to C, Special 1 to 3, World 1 to 3). A slot the "
+      "class leaves empty, or a locked car, is refused.", std::move(cars), 0);
+  row("Colour", "se:colour", "Your car's colour.", {"1", "2", "3", "4", "5", "6", "7", "8"}, 0);
+  row("Rivals", "se:rivals", "How many opponents (the game picks their cars from yours' class).",
+      {"0", "1", "2", "3", "4", "5"}, 5);
+  row("Traffic", "se:traffic", "Traffic on the road.", {"On", "Off"}, 0);
+  Setting start;
+  start.label = "Start event";
+  start.key = kSingleStartKey;
+  start.help = "Starts the event from the game's main menu. Open this menu while the main menu is showing.";
+  start.choices.push_back(C("Press to start", "", ""));
+  single_.push_back(std::move(start));
+}
+
+void GameMenuDialog::StartSingleEvent() {
+  if (!burnout::single_event::Enabled())
+    return;  // switched off in the Mods tab (the footer says so)
+  auto value = [&](const char* key) {
+    for (const Setting& s : single_)
+      if (s.key == key)
+        return s.value;
+    return 0;
+  };
+  burnout::single_event::Request r;
+  r.mode = value("se:mode");
+  r.location = value("se:location");
+  r.route = value("se:route");
+  r.car_class = value("se:class");
+  r.car = value("se:car");
+  r.colour = value("se:colour");
+  r.rivals = value("se:rivals");
+  r.traffic = value("se:traffic") == 0;
+  burnout::single_event::Start(r);
+  BeginClose();
+}
+
 void GameMenuDialog::Change(Setting& s, int step) {
+  if (s.key == kSingleStartKey) {
+    if (step > 0)
+      StartSingleEvent();
+    return;
+  }
+  if (s.key.rfind("se:", 0) == 0) {  // a Singleplayer row: the choice only
+    const int n = int(s.choices.size());
+    s.value = (s.value + step % n + n) % n;
+    return;
+  }
   if (s.key == kResetKey) {
     for (auto& player : controls_)
       if (&player.back() == &s)
@@ -830,6 +967,29 @@ void GameMenuDialog::Save() {
   for (auto& player : controls_)
     for (Setting& s : player)
       collect(s);
+  // burnout-nx (2026-11-27): the Mods tab's rows go to mods.ini (the whole list, in its order), not the player's file.
+  bool mods_dirty = false;
+  for (Setting& s : mods_) {
+    if (s.key.rfind("mod:", 0) != 0) {  // a built-in mod's key: the player's file
+      collect(s);
+      continue;
+    }
+    mods_dirty |= s.dirty;
+    s.dirty = false;
+  }
+  if (mods_dirty) {
+    std::vector<rex::filesystem::ModInfo> mods;
+    for (const Setting& s : mods_) {
+      if (s.key.rfind("mod:", 0) != 0)
+        continue;
+      rex::filesystem::ModInfo m;
+      m.folder = s.key.substr(4);  // "mod:"
+      m.enabled = s.value == 0;
+      mods.push_back(std::move(m));
+    }
+    const bool written = rex::filesystem::SaveMods(mods);
+    REXLOG_INFO("game menu: {} mod(s) written to mods.ini{}", mods.size(), written ? "" : ": FAILED");
+  }
   if (edits.empty())
     return;
   const bool ok = UpdateConfigFile(config_path_, edits);
@@ -861,10 +1021,20 @@ int GameMenuDialog::RowCount() const {
     rex::system::AchievementManager* manager = Achievements();
     return manager ? int(manager->ListAchievements().size()) : 0;
   }
+  if (tab_ == kMods)
+    return int(mods_.size());
+  if (tab_ == kSingle)
+    return int(single_.size());
   return int(controls_[tab_ - kP1].size());
 }
 
 void GameMenuDialog::OnDraw(ImGuiIO& io) {
+  burnout::single_event::Poll();
+  // SINGLEPLAYER on the game's main menu (burnout_single_event.cpp) opens this menu on its page.
+  if (state_ == State::kClosed && burnout::single_event::TakeMenuEntry()) {
+    Open();
+    tab_ = kSingle;
+  }
   if (state_ == State::kClosed)
     return;
   if (state_ == State::kClosing) {
@@ -909,7 +1079,10 @@ void GameMenuDialog::OnDraw(ImGuiIO& io) {
       }
       row = std::clamp(row, 0, rows - 1);
       if (tab_ != kAchievements) {
-        Setting& s = tab_ == kSettings ? settings_[size_t(row)] : controls_[tab_ - kP1][size_t(row)];
+        Setting& s = tab_ == kSettings ? settings_[size_t(row)]
+                     : tab_ == kMods   ? mods_[size_t(row)]
+                     : tab_ == kSingle ? single_[size_t(row)]
+                                       : controls_[tab_ - kP1][size_t(row)];
         // Confirm by the layout, as ImGui's own (ApplyEntry): the bottom button with the Xbox layout, else A.
         const ImGuiKey confirm = io.ConfigNavSwapGamepadButtons ? ImGuiKey_GamepadFaceRight : ImGuiKey_GamepadFaceDown;
         if (Pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft, ImGuiKey_LeftArrow))
@@ -972,6 +1145,12 @@ void GameMenuDialog::OnDraw(ImGuiIO& io) {
       DrawSettingsRows(settings_, false, 0);
     else if (tab_ == kAchievements)
       DrawAchievements();
+    else if (tab_ == kMods && mods_.empty())  // (never now: the built-in mods' rows)
+      DrawNoMods();
+    else if (tab_ == kMods)
+      DrawSettingsRows(mods_, false, 0);
+    else if (tab_ == kSingle)
+      DrawSettingsRows(single_, false, 0);
     else
       DrawSettingsRows(controls_[tab_ - kP1], true, tab_ - kP1);
     ImGui::EndChild();
@@ -1139,6 +1318,21 @@ void GameMenuDialog::DrawSettingsRows(std::vector<Setting>& rows, bool controls,
   (void)player;
 }
 
+// burnout-nx (2026-11-27): the Mods tab with no mod folder: where they go.
+void GameMenuDialog::DrawNoMods() {
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const float width = ImGui::GetContentRegionAvail().x;
+  const float font = ImGui::GetFontSize();
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+  const std::string where = rex::path_to_utf8(rex::filesystem::ModsRoot());
+  dl->AddText(ImVec2(p.x + font * 1.1f, p.y + font * 0.6f), U32(kText), "No mods installed.");
+  const std::string text = "Put each mod's folder in " + where + " (its files in a \"files\" folder inside, laid out as "
+                           "game_root is) and start the game again. README.txt there has the details.";
+  dl->AddText(g_text_font, g_text_size, ImVec2(p.x + font * 1.1f, p.y + font * 2.2f), U32(kTextDim), text.c_str(),
+              nullptr, width - font * 2.2f);
+  ImGui::Dummy(ImVec2(width, row_height_ * 3.0f));
+}
+
 void GameMenuDialog::DrawAchievements() {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const float width = ImGui::GetContentRegionAvail().x;
@@ -1277,6 +1471,8 @@ float GameMenuDialog::FooterHeight(float width) const {
   };
   taller(settings_);
   taller(controls_[0]);
+  taller(mods_);
+  taller(single_);
   const bool one_line = TextSize(kNote).x + TextSize(kKeysList).x + font * 1.5f <= width;
   return font * 0.55f + help_h + line * (one_line ? 1.0f : 2.0f);
 }
@@ -1294,12 +1490,26 @@ void GameMenuDialog::DrawFooter(float height) {
   dl->AddLine(ImVec2(p.x - 4.0f, p.y + font * 0.2f), ImVec2(p.x + width + 4.0f, p.y + font * 0.2f), U32(kAccentDim), 2.0f);
   bool warning = false;
   const std::string* help = HelpOf(tab_, row_, settings_, controls_, &warning);
+  if (tab_ == kMods)  // burnout-nx (2026-11-27)
+    help = row_[kMods] < int(mods_.size()) ? &mods_[size_t(row_[kMods])].help : nullptr;
+  std::string single_help;  // burnout-nx (2026-11-26): the row's help, then where the game is and the last result
+  if (tab_ == kSingle && row_[kSingle] < int(single_.size())) {
+    single_help = single_[size_t(row_[kSingle])].help;
+    if (!burnout::single_event::Enabled())
+      single_help += "  The Single Event Mod is OFF (Mods tab).";
+    single_help += burnout::single_event::AtMainMenu() ? "  The main menu is showing."
+                                                        : "  The main menu is NOT showing: a started event waits for it.";
+    const std::string last = burnout::single_event::LastResult();
+    if (!last.empty())
+      single_help += "  Last: " + last + ".";
+    help = &single_help;
+  }
   if (help && !help->empty())
     dl->AddText(g_text_font, g_text_size, ImVec2(p.x + font * 0.3f, p.y + font * 0.45f),
                 U32(warning ? kWarn : kTextDim), help->c_str(), nullptr, width - font * 0.6f);
   // The * note and the buttons, at the bottom.
   const char* keys = tab_ == kAchievements ? kKeysScroll : kKeysList;
-  const bool note = tab_ == kSettings;
+  const bool note = tab_ == kSettings || (tab_ == kMods && !mods_.empty());  // every mod row is a * one
   const bool one_line = TextSize(kNote).x + TextSize(kKeysList).x + font * 1.5f <= width;
   const float keys_y = p.y + height - line + (line - g_text_size) * 0.5f;
   dl->AddText(g_text_font, g_text_size, ImVec2(p.x + width - TextSize(keys).x - font * 0.3f, keys_y), U32(kTextDim),
