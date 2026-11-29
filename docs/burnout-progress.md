@@ -289,3 +289,6 @@ Resumed 01:09 after the pause. Runs `out/pc_runs/renut11` to `renut40`, builds `
   lines, 0 guard differences; the type-5 header made as a cube and its fetch bound as a 6-layer cube (dimension 3).
   The 3D scene itself is black in Ryujinx as always (issue 5, emulator only), so the paint cannot be judged there.
   Packed as `debug-beta-0.3.2` for the owner's console test.
+- Console (the owner, a second Switch without sys-botbase; logs in `out/console_runs/hw_cube1`): `renut_040` is
+  debug-beta-0.3.2 (8.5 minutes, races, 0 error lines, the type-5 cube line); the owner: "cars look good". Then
+  release-candidate-0.3.2 from the everyday build (archive b026), not itself run on a console when made.

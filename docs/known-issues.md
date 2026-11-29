@@ -20,7 +20,7 @@ expense.
 | 12 | Only one event type played | P1 | all |
 | 13 | Release packaging: the package script and settings files are Burnout's now; the web installer is not | P1 | n/a |
 | 14 | Split-screen multiplayer drops frames (12 to 18 fps in the owner's session, on the guard build) | P1: main thread at 94.5 %; one speed-up made, not measured on a console | hardware |
-| 15 | Car paint matte and windows black (reflection cube made as a 2D texture) | P1, fixed in source 2026-11-29; console check outstanding | hardware, PC |
+| 15 | Car paint matte and windows black (reflection cube made as a 2D texture) | **Fixed**, confirmed on the console 2026-11-28 (debug-beta-0.3.2, owner: "cars look good") | was hardware, PC |
 
 ## 1. Sky black in races
 
@@ -259,6 +259,7 @@ the shaders in the browser, which this port's build does not do yet.
   as a 2D texture with six slices, so its fetch constant said 2D and the paint and glass shaders' cube fetch read
   Renut's black null cube. Details: burnout-notes.md, "Cube textures made through CreateTexture".
 - **Fixed in source** (`hooks/resource.cpp`); PC Vulkan shows the reflections (`out/pc_runs/cubefix_ab`).
-- **Done when** a console shows glossy paint and reflecting windows.
+- **Done:** the owner saw glossy paint and reflecting windows on the console with debug-beta-0.3.2 (2026-11-28, run
+  `renut_040`, kept in `out/console_runs/hw_cube1`).
 - **Related, not shown wrong:** this XDK's volume (4) and array (8) types are still read as 2D textures without the
   array bit; the game makes one type-8 texture (32x32x32). Worth a capture if a look-up table looks off.

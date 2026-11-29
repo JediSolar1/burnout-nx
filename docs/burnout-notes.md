@@ -336,4 +336,5 @@ The game issues its queries in one function, `sub_82161F80` (683 instructions, o
   binds: fetch words, header, the resolve destination at its page and the binding (null cube or host texture).
 - **Checked.** PC Vulkan run `cubefix1`: the cube is a 6-layer 128x128 cube resolved into face by face and bound in
   the cube table; the race's car paint has its highlights and reflection and the rear window reflects the sky (same
-  frame of the scripted route before and after: `out/pc_runs/cubefix_ab`). Not yet seen on a console.
+  frame of the scripted route before and after: `out/pc_runs/cubefix_ab`). Console (2026-11-28, debug-beta-0.3.2,
+  `renut_040`): the owner reports the cars look right; the log has the fix's line and no error.
