@@ -269,3 +269,23 @@ Resumed 01:09 after the pause. Runs `out/pc_runs/renut11` to `renut40`, builds `
   `3 3 3 3 3 3 3 3 3 3 3`, car select showed the Alienware car with CARS WON 14 / 89 (the save had 3), the race
   started with it.
 
+
+## 2026-11-29 matte cars (branch claude/project-thread-awetfw)
+
+- Capture first: `tools/rdc_cubes_bound.py` (new) over `out/rdc/sky3/race.rdc` frames 2-3: the 30 car paint and
+  glass draws of the frame sample bindless cube slot 2, the 1x1 null cube (all zero); the six reflection faces go by
+  `vkCmdCopyImage` into one 2D 128x128 image (texture 4233), and no 128x128 cube exists. `rdc_bindings.py` on two
+  car draws: their cube read is table index 2 (null).
+- PC runs (Vulkan, `out/race_script.txt`, the test save): `cube1` (diagnostic build, cube binds only: no line, so
+  no fetch constant said cube), `cube2` (cube and 128x128 binds logged): the reflection texture's fetch constant
+  reads 128x128x6, dimension 2D (`dword5` 0x200). The game's `SetTextureHeader` and `GetType` read from the generated
+  code: type 5 is this XDK's cube (notes, "Cube textures made through CreateTexture").
+- Fix in `hooks/resource.cpp`, PC build, run `cubefix1` (240 s): log line "first texture header of resource type 5
+  (128x128x6 ...): dimension 3", the cube fetch now bound as a 6-layer cube (slot 115, dimension 3); car paint
+  glossy, rear window reflecting (`out/pc_runs/cubefix_ab`, the same frame of `cube1` and `cubefix1` at 180 s).
+  Other resource types seen: 3 (2D) and 8 (one 32x32x32 array texture). No error lines besides the known ones.
+- Switch guard build (`app/out/switch-guard`, 22:08 CST, NRO SHA-256 `2C49DBC62A92...`). Ryujinx `emu_cube20` (300 s,
+  `out/emu_cube20.toml` = `emu_sync19` plus `burnout_renut_diag_cube = 8`): the race reached (its pause menu), 0 error
+  lines, 0 guard differences; the type-5 header made as a cube and its fetch bound as a 6-layer cube (dimension 3).
+  The 3D scene itself is black in Ryujinx as always (issue 5, emulator only), so the paint cannot be judged there.
+  Packed as `debug-beta-0.3.2` for the owner's console test.

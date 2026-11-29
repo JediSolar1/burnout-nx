@@ -310,3 +310,30 @@ The game issues its queries in one function, `sub_82161F80` (683 instructions, o
   the player file's load or reset and before each garage rebuild) and `burnout_dlc_cars_now` (the cars can be picked
   at once in every mode), both on by default. A player file saved with them on keeps the cars.
 
+
+## Cube textures made through CreateTexture (2026-11-29): the matte cars
+
+- **Finding.** On the PC (Vulkan) and the Switch the car paint had no reflection and no shine and the windows were
+  black. A RenderDoc capture of a race (`out/rdc/sky3/race.rdc`, read with the new `tools/rdc_cubes_bound.py`;
+  results in `out/rdc/refl1`, `out/rdc/refl2`) showed every car paint and glass draw of the frame (30 draws, pixel
+  shaders 471, 371, 484, 360 and 434 of that capture) reading Renut's null cube (the 1x1 black cube in bindless slot 2),
+  while the six 128x128 reflection faces were rendered and resolved six times a frame into a plain 2D 128x128 image.
+  No 128x128 cube existed in the capture at all.
+- **Cause.** The game makes its reflection cube with `D3DDevice_CreateTexture(128, 128, 6, 1, ..., type 5)`
+  (`sub_8237FE78`). XDK 2.0.2417 numbers its resource types the older way: its own `D3D::SetTextureHeader`
+  (`sub_8237F968`) takes 3 and 8 as 2D (8 sets the array bit: `addi r29,r19,-8; cntlzw`), 4 as a volume and 5 as a
+  cube, and its `D3DResource_GetType` (`sub_82383ED0`) answers 5 for a cube, 4 for a volume, 3 or 8 for 2D. Renut's
+  `SetTextureHeader` knew only the later numbers (0x11 volume, 0x12 cube, 0x13 array, 0x14 line), so the cube got
+  dimension 1 (2D) with six slices. Its fetch constant said 2D (`dword5` 0x200, logged by `burnout_renut_diag_cube`
+  in run `cube2`), the resolves made a 2D destination, and the shaders' cube fetch, which reads the cube table, found
+  the null cube. The audit of 2026-11-25 (above) saw only the type-3 callers of `CreateTexture`.
+- **Fix.** `hooks/resource.cpp`: `SetTextureHeader` takes type 5 as a cube (dimension 3), and
+  `D3DResource_GetType_hook` answers 5, not 0x12, for a cube header the hooks made (the number the game's own
+  `GetType` gives; before the fix such a header answered 3). Volumes (4) and arrays (8) keep the 2D reading: the game makes one
+  32x32x32 type-8 texture (a lookup table, sampled through the stacked path today) and no volume was seen in a race;
+  neither was shown wrong in a capture. A one-line log names the first texture of each resource type
+  (`[burnout] first texture header of resource type ...`). `burnout_renut_diag_cube = N` (off by default) logs N cube
+  binds: fetch words, header, the resolve destination at its page and the binding (null cube or host texture).
+- **Checked.** PC Vulkan run `cubefix1`: the cube is a 6-layer 128x128 cube resolved into face by face and bound in
+  the cube table; the race's car paint has its highlights and reflection and the rear window reflects the sky (same
+  frame of the scripted route before and after: `out/pc_runs/cubefix_ab`). Not yet seen on a console.

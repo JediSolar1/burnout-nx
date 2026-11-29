@@ -1770,7 +1770,24 @@ void SetTextureHeader(u32 type, u32 width, u32 height, u32 depth, u32 levels, u3
     case 0x11: dimension = 2; max_depth = depth; break;  // volume
     case 0x12: dimension = 3; break;                     // cube
     case 0x14: dimension = 0; packing = 0; break;        // line
+    // burnout-nx (2026-11-29, the matte cars): this XDK numbers its resource types the older way. Its own
+    // D3D::SetTextureHeader (sub_8237F968) takes 3 and 8 as 2D (8 the array texture), 4 as a volume and 5 as a cube
+    // (dimension 3, max depth 1), and its D3DResource_GetType (sub_82383ED0) answers 5 for a cube. The game makes its
+    // 128x128 reflection cube with D3DDevice_CreateTexture(128, 128, 6, ..., type 5): taken as 2D with six slices, its
+    // fetch constant said 2D, the car paint and glass shaders' cube fetch found the renderer's null cube (black), and
+    // the paint lost its reflection and the windows went black. Volumes (4) and arrays (8) keep the 2D reading here
+    // as before (not shown to be wrong in a capture; the type log below names any the game makes).
+    case 5: dimension = 3; break;  // this XDK's D3DRTYPE_CUBETEXTURE
     default: dimension = 1; break;                       // 2D and array
+  }
+  {
+    // burnout-nx (2026-11-29): the first texture of each resource type, and how it was read.
+    static std::atomic<u32> logged_types{0};
+    if (type < 32 && !(logged_types.fetch_or(1u << type, std::memory_order_relaxed) & (1u << type)))
+      RGPU_INFO("[burnout] first texture header of resource type {} ({}x{}x{}, {} levels, format {:08X}): dimension {}{}",
+                type, width, height, depth, levels, format, dimension,
+                type == 5 ? " (this XDK's cube texture)" : type == 4 ? " (this XDK's volume, read as 2D)"
+                : type == 8 ? " (this XDK's array texture)" : "");
   }
   if (!levels)
     levels = GetMaxMipLevels(width, height, max_depth, border);
@@ -2043,7 +2060,10 @@ u32 D3DResource_GetType_hook(u32 resource) {
   // resolve textures vertex buffers, their address stayed 0, and half of the movie's frames came out black.
   if (ForeignHeader(resource))
     return GameResourceGetType(resource);
-  return ResourceType(resource);
+  // burnout-nx (2026-11-29): a cube header made by the hooks answers this XDK's number for a cube (5, as the game's
+  // own GetType does), not the later XDKs' 0x12 ResourceType keeps for the renderer's own use.
+  const u32 type = ResourceType(resource);
+  return type == 0x12 ? 5u : type;
 }
 
 } // namespace

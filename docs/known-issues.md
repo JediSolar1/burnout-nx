@@ -20,6 +20,7 @@ expense.
 | 12 | Only one event type played | P1 | all |
 | 13 | Release packaging: the package script and settings files are Burnout's now; the web installer is not | P1 | n/a |
 | 14 | Split-screen multiplayer drops frames (12 to 18 fps in the owner's session, on the guard build) | P1: main thread at 94.5 %; one speed-up made, not measured on a console | hardware |
+| 15 | Car paint matte and windows black (reflection cube made as a 2D texture) | P1, fixed in source 2026-11-29; console check outstanding | hardware, PC |
 
 ## 1. Sky black in races
 
@@ -249,3 +250,15 @@ the shaders in the browser, which this port's build does not do yet.
   numbers do not count for speed. Then PGO (needs the owner's word), which is the base's largest known CPU gain,
   and the audio worker's two functions.
 - **Done when.** Split screen holds its frame cap on a console.
+
+## 15. Car paint matte and windows black
+
+- **Seen** on the Switch and on the PC (Vulkan): no reflection or shine on the paint, black windows. On an Xbox 360
+  the paint is glossy and the glass reflects the scene.
+- **Cause (proven in a capture, 2026-11-29).** The reflection cube (`CreateTexture` type 5, this XDK's cube) was made
+  as a 2D texture with six slices, so its fetch constant said 2D and the paint and glass shaders' cube fetch read
+  Renut's black null cube. Details: burnout-notes.md, "Cube textures made through CreateTexture".
+- **Fixed in source** (`hooks/resource.cpp`); PC Vulkan shows the reflections (`out/pc_runs/cubefix_ab`).
+- **Done when** a console shows glossy paint and reflecting windows.
+- **Related, not shown wrong:** this XDK's volume (4) and array (8) types are still read as 2D textures without the
+  array bit; the game makes one type-8 texture (32x32x32). Worth a capture if a look-up table looks off.
