@@ -10,6 +10,7 @@ add_library(rexaudio OBJECT
     xmo_opus.cpp  # culdcept-nx (2026-11-20): Opus for NAME.xmo / NAME.xmop frames (base port 259)
     xma_decoder.cpp
     xma_register_file.cpp
+    wma_music.cpp  # burnout-nx (2026-11-29): the XMP title playlists' songs (ASF + WMA 2), for xam/apps/xmp_app.cpp
     # NOP backend (always available)
     nop/nop_audio_system.cpp
 )
