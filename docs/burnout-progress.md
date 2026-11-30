@@ -311,3 +311,9 @@ Resumed 01:09 after the pause. Runs `out/pc_runs/renut11` to `renut40`, builds `
   one `[error]`, an FFmpeg XMA line of the game's own sounds (seen before this change). `trax_missing1` (840 s, a
   test game root with the odd-numbered songs removed and `02.wma` replaced by junk; 0 errors): 16 played, 29
   missing given up on after 2 s, 18 played, 35 missing given up on after 2 s, 00 played.
+- Switch guard build (33 min) and Ryujinx `emu_trax1` (480 s, `out/emu_trax.toml` = `emu_cube20` without the cube
+  log, debug log; the script presses START and A in turn): the race reached; 19.wma then 32.wma at its end; 18
+  `XMPPause` calls from the race's pause menu, each followed by `XMPContinue` (0.3.2 never paused there: the
+  controller read 0); `XMPRestoreBackgroundMusic` now passes controller 4; 0 warnings, 0 XMP errors. Audio is
+  muted in emulator runs: nothing was listened to. Everyday build (26 min). Releases `debug-beta-0.3.3` (guard,
+  b027) and `release-candidate-0.3.3` (everyday, b028), neither run on a console when made.
