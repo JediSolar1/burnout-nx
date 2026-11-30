@@ -347,3 +347,32 @@ Resumed 01:09 after the pause. Runs `out/pc_runs/renut11` to `renut40`, builds `
   logged every 10 s, 0 underruns, 0 decode errors). The silence of `emu_jb1` was not reproduced; cause open.
   Releases `debug-beta-0.4.0` (b029) and `release-candidate-0.4.0` (b030), with `mods/jukebox/` (no songs), neither
   run on a console when made. Audio is muted in these runs: nothing was listened to.
+
+## 2026-11-30 (afternoon): the second-Options crash, the menus' rows, release 0.4.1 (branch `claude/jukebox-040`, `bnx-trax`)
+
+- **The owner's logs (0.4.0 on the console).** Nine sessions of build `5a7b6b1ca0`; six end in `[bad call] target
+  00000000 lr 8243D618` after a second Pause > Options, one of them with the Jukebox off (`mods.ini`, restarted) and
+  one with no page ever opened. All seven abort records symbolised against the build folders' ELFs, whose code
+  segments are byte for byte those of the packaged 0.4.0 NROs: `InvalidFunctionTrap` <- `__imp__sub_8243CE50`.
+- **Reproduced on the PC** (`cr_pc1`, Jukebox off): Options three times, the same fatal call on a later opening.
+  Root cause and fix: `docs/burnout-notes.md`, "0.4.1: the second Options crash". `tools/apt_check.py`: every package
+  of the 30 shipped FE bundles keeps the loader's rule; 0.4.0's patched `pauseoptions` broke it (478 elements, 446
+  constants).
+- **PC runs on the fix (reproduced on this revision):** `cr_pc2` (the repro, Jukebox off: three openings, no fatal);
+  `soak_on2` (Jukebox on: 22 Options openings, each followed by RETRY, the event's intro and 8 s of driving; in turn
+  plain, MODS page, EXTERNAL SETTINGS, ACHIEVEMENTS, JUKEBOX page with LT pressed four times: modes stepped CUSTOM >
+  ALL MUSIC > NORMAL > SHUFFLE > CUSTOM each time; 0 fatal); `cfg_off` (Jukebox off after a Jukebox-on cache: the
+  stamp differed, files made again without JUKEBOX, `[jukebox] ... not loaded`; MODS and EXTERNAL SETTINGS opened; 0
+  fatal); `dd_probe` (the Jukebox folder absent, `mods.ini` still `jukebox = on`: the line dropped, nothing of the
+  Jukebox started); `dd_test1/2` (Driver Details > Settings: EXTERNAL SETTINGS and ACHIEVEMENTS open the game menu
+  on the right tab and come back; the screen opened four times; rows moved into the hidden AUDIO OUTPUT slot after
+  `dd_test1`'s capture showed a gap). Captures show the game's menus hidden while a page is up. Pages and the game
+  menu are ImGui: the game's captures do not include them, so their look was not checked in a capture; their
+  behaviour was, through `mod_pages_test_keys` and `game_menu_test_close`.
+- **Seen on screen (PC):** the front end's EA Trax box named a custom song ("My Test Tone"), the banner patch's first
+  sighting.
+- **Ryujinx** (`emu_menu3`, guard build b031): menus patched on the emulated SD (version 3), the game's icons read,
+  the Jukebox on with 2 custom songs, Pause > Options opened four times with all six rows shown; 0 fatal. The scripted
+  MODS opening there did not land (the emulator's timing); not repeated.
+- **Builds:** b031 guard `01EBDD52...`, b032 everyday `CD36A43C...` (commit `8d3e3edf`). Releases debug-beta-0.4.1 and
+  release-candidate-0.4.1. Not run on a console: that needs the owner's go-ahead.
