@@ -90,8 +90,8 @@ struct Xmp {
     Apply(e);
   }
   static inline bool g_control = false;  // "control": the 0.3.2 behaviours, which the tests must catch
-  // XMPGetPlaybackController: 1 (the title in control) whenever title playlists are played for real (xmp_app.cpp).
-  uint32_t Controller() const { return 1; }
+  // XMPGetPlaybackController: 0, the title's music in control (xmp_app.cpp; 0.3.3's 1 greyed out MUSIC VOLUME).
+  uint32_t Controller() const { return 0; }
   // One audio frame.
   void Frame() {
     if (player.state() != State::kPlaying) return;
@@ -205,9 +205,10 @@ struct Game {
     }
     mode = 1;
   }
-  void PauseMenu() {  // sub_822B3848 -> sub_822ADD90 with this+776 = 1
+  void PauseMenu() {  // sub_822B3848 -> sub_822ADD90 with this+776 = 1: pauses only the user's own music
     if (xmp.Controller() == 1) xmp.Pause();
   }
+  void PauseForScreen() { xmp.Pause(); }  // sub_822ADD90 with this+776 = 2 (XMPPause and the override)
   void ResumeFromPause() { xmp.Continue(); }  // sub_822B3990 -> sub_822ADE70
   void Boot() {        // profile loaded: rebuild and play (sub_821EBD98)
     Rebuild();
@@ -296,14 +297,16 @@ void TestEmptyPlaylist() {
 }
 
 void TestPauseResume() {
-  std::printf("pause menu: the song pauses and continues where it was\n");
+  std::printf("pause: the pause menu leaves the music playing; a pausing screen pauses it and it continues where it was\n");
   Xmp xmp;
   Game game(xmp);
   game.Boot();
   Run(xmp, game, 300);
   const int song = xmp.started.back();
   const int64_t left = xmp.frames_left;
-  game.PauseMenu();
+  game.PauseMenu();  // the title's own music: the pause menu leaves it playing
+  CHECK(xmp.player.state() == State::kPlaying, "the pause menu paused the title's music");
+  game.PauseForScreen();
   Run(xmp, game, 2000);  // longer than the rest of the song: a paused song does not end
   CHECK(xmp.player.state() == State::kPaused, "state %u", uint32_t(xmp.player.state()));
   CHECK(xmp.frames_left == left, "the paused song moved on (%lld -> %lld)", (long long)left, (long long)xmp.frames_left);
@@ -393,6 +396,11 @@ void TestPlayerRules() {
   CHECK(e.start_song && p.song() == 0, "a one-song shuffle playlist repeats its song");
   e = p.Play(0, 0);
   CHECK(!e.start_song && e.notify && p.state() == State::kIdle, "an empty playlist is idle at once");
+  // 0.4.0: parked (the Jukebox has nothing to play): idle, no song, and nothing it does afterwards notifies.
+  p.Play(3, 1);
+  p.Park();
+  CHECK(p.state() == State::kIdle && p.song_count() == 0, "park");
+  CHECK(!p.Continue().notify && !p.Pause().notify && !p.SongEnded(0).notify, "a parked player notified");
   CHECK(p.Step(1).start_song == false, "next of nothing");
 }
 

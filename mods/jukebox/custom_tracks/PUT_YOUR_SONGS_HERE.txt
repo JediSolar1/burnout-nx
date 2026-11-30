@@ -1,0 +1,2 @@
+Put your FLAC or WAV songs in this folder (sub-folders are fine).
+Other formats: convert them on a computer with ../tools/convert_tracks.py (see ../README.md).

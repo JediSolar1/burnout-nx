@@ -21,6 +21,9 @@
 #include "profiler/profiler.h"
 #include "profiler/profiler_overlay.h"
 #include "game_menu.h"  // blur-nx (2026-11-18): the game menu (A+B+X+Y+L+R, F8)
+#include "burnout_jukebox.h"  // burnout-nx (2026-11-30)
+#include "burnout_mod_pages.h"  // burnout-nx (2026-11-30): the JUKEBOX and MODS pages
+#include "burnout_menu_patch.h"
 #include "shader_prep_screen.h"  // S4ep2-XBLA-nx: the "Preparing shaders" screen (s4ep2_prepare_shaders_list)
 #include "me/me_native_system.h"
 // banjo-nx (2026-10-16): Renut's Direct3D-level renderer, the boot choice banjo_renderer = "renut"
@@ -149,6 +152,7 @@ public:
         RegisterShaderPrepScreen(drawer);
         // blur-nx (2026-11-18, the user's request): the game menu. Attached for good (its constructor adds it), it
         // asks for no ImGui frame while closed (WantsFrame), so the drawer builds none for it then.
+        mod_pages_ = std::make_unique<burnout::mod_pages::ModPagesDialog>(drawer);  // burnout-nx (2026-11-30)
         game_menu_ = std::make_unique<blur::GameMenuDialog>(drawer, config_path(), [this] { return runtime(); },
                                                             [this] { return immediate_drawer(); });
 #if !REX_PLATFORM_SWITCH
@@ -167,6 +171,7 @@ public:
     // (src/me, from masseffect-nx) and the emulated Xenos GPU plugin is not loaded (ReXApp only loads it
     // when config.graphics is empty).
     void OnPreSetup(rex::RuntimeConfig& config) override {
+        burnout::menu_patch::Install();  // burnout-nx (2026-11-30): JUKEBOX and MODS rows in Pause > Options
         banjo::ApplyMasterSwitches();
 #if REX_PLATFORM_SWITCH
         // Before the Vulkan device exists (the graphics system creates it after this). Mesa's own disk cache
@@ -273,6 +278,8 @@ public:
 #endif
         // The PGO-instrumented build (BANJO_PGO=generate) saves its counts to pgo/ every 2 minutes (nothing otherwise).
         banjo::pgo::Start();
+        // burnout-nx (2026-11-30): the Jukebox mod, when its mod was loaded at this start (burnout_jukebox.h).
+        burnout::jukebox::Start();
     }
 
     // The PGO-instrumented build saves its counts when the game loses focus (HOME menu): it may be closed from there.
@@ -288,6 +295,7 @@ public:
         // ImGui::IsAnyMouseDown (~GameMenuDialog -> ~ImGuiDialog -> ImGuiDrawer::ClearInput). The game menu first, as
         // Peggle's fix; the overlays the same way. OnDestroy runs this on the UI thread, where the overlay pump records
         // them (app_integration.cpp); port 159's close path runs it on a worker while the UI thread waits for it.
+        mod_pages_.reset();
         game_menu_.reset();
         profiler_dialog_.reset();
         fps_dialog_.reset();
@@ -369,4 +377,5 @@ private:
     std::unique_ptr<FpsOverlayDialog> fps_dialog_;
     std::unique_ptr<ProfilerOverlayDialog> profiler_dialog_;
     std::unique_ptr<blur::GameMenuDialog> game_menu_;  // blur-nx (2026-11-18)
+    std::unique_ptr<burnout::mod_pages::ModPagesDialog> mod_pages_;  // burnout-nx (2026-11-30): JUKEBOX, MODS
 };

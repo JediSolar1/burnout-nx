@@ -44,6 +44,8 @@ namespace blur {
 
 // The menu's fonts (the console's own shared font at two sizes, on the Switch); from the app's OnConfigureFonts.
 void AddGameMenuFonts(ImFontAtlas* atlas);
+// burnout-nx (2026-11-30): the menu's font and its size for this display (the mod pages draw with it).
+ImFont* GameMenuFont(const ImGuiIO& io, float* size);
 
 class GameMenuDialog : public rex::ui::ImGuiDialog {
  public:

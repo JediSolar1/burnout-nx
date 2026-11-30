@@ -19,12 +19,14 @@
 #include <thread>
 
 #include <rex/audio/audio_system.h>
+#include <rex/audio/custom_music.h>
 #include <rex/audio/wma_music.h>
 #include <rex/cvar.h>
 #include <rex/filesystem/entry.h>
 #include <rex/filesystem/file.h>
 #include <rex/filesystem/vfs.h>
 #include <rex/kernel/xam/apps/xmp_app.h>
+#include <rex/kernel/xam/apps/xmp_jukebox.h>
 #include <rex/logging.h>
 #include <rex/runtime.h>
 #include <rex/system/xthread.h>
@@ -126,6 +128,9 @@ std::vector<uint8_t> ReadTitleFile(const std::string& path, std::string* error) 
 struct XmpApp::Music {
   std::mutex mutex;
   std::unique_ptr<rex::audio::WmaMusicStream> stream;  // the song playing (guarded by mutex)
+  // 0.4.0: or one of the Jukebox's own songs (mutex; shared with the loader, which reads it ahead)
+  std::shared_ptr<rex::audio::CustomMusicStream> custom;
+  JukeboxSong song;  // what plays now (mutex)
   uint64_t generation = 0;  // raised by every start and stop (mutex): a load finished for an older one is dropped
   bool client_tried = false;
   bool client = false;
@@ -137,6 +142,8 @@ struct XmpApp::Music {
   std::unique_ptr<rex::thread::Thread> loader;
   std::unique_ptr<rex::thread::Event> wake;
   std::string pending_path;  // (mutex)
+  bool pending_host = false;  // a host file (a custom song) (mutex)
+  std::string pending_id;  // the Jukebox's id of it (mutex)
   uint64_t pending_generation = 0;
   bool pending = false;
   // 0.3.3: a song that did not load (mutex). It counts as ended after fail_frames frames of silence while playing
@@ -157,7 +164,9 @@ XmpApp::XmpApp(KernelState* kernel_state)
       volume_(1.0f),
       active_playlist_(nullptr),
       next_playlist_handle_(1),
-      next_song_handle_(1) {}
+      next_song_handle_(1) {
+  XmpJukebox::Get().SetChangeHook([this]() { JukeboxChanged(); });  // 0.4.0
+}
 
 XmpApp::~XmpApp() = default;
 
@@ -192,7 +201,18 @@ void XmpApp::MusicFill(void* user, size_t client_index) {
         m.stream.reset();
         ++m.generation;
       }
-    } else if (!m.stream && playing && m.failed_generation && m.failed_generation == m.generation &&
+    } else if (m.custom && playing) {  // 0.4.0: a Jukebox song (no file access here: the loader reads ahead)
+      m.custom->Read(pcm, kFramePairs);
+      if (m.custom->finished()) {
+        ended = true;
+        if (m.custom->underruns() || m.custom->decode_errors()) {
+          REXKRNL_INFO("XMP: custom song '{}' ended with {} read-ahead underrun(s), {} decode error(s)", m.song.id,
+                       m.custom->underruns(), m.custom->decode_errors());
+        }
+        m.custom.reset();
+        ++m.generation;
+      }
+    } else if (!m.stream && !m.custom && playing && m.failed_generation && m.failed_generation == m.generation &&
                --m.fail_frames <= 0) {
       ended = failed = true;  // the song that did not load: given up on now
       m.failed_generation = 0;
@@ -245,14 +265,25 @@ void XmpApp::MusicStart(const Playlist* playlist, int song_index) {
     if (!m.client) REXKRNL_WARN("XMP: no audio client for the title playlists; the music stays silent");
   }
   if (!m.client || !playlist || song_index < 0 || size_t(song_index) >= playlist->songs.size()) return;
-  const std::string path = rex::string::to_utf8(playlist->songs[song_index]->file_path);
-  REXKRNL_INFO("XMP: song '{}' started (song {} of {}, playlist {:08X})", path, song_index + 1,
-               playlist->songs.size(), playlist->handle);
+  const std::string title_path = rex::string::to_utf8(playlist->songs[song_index]->file_path);
+  // 0.4.0: the Jukebox may play another file (its off state and NORMAL answer "as asked"); Apply has already handled
+  // its "nothing to play".
+  JukeboxSong song = jukebox_choice_;
+  const std::string path = song.as_asked || song.path.empty() ? title_path : song.path;
+  if (song.as_asked) {
+    song.path = title_path;
+    song.host = false;
+  }
+  REXKRNL_INFO("XMP: song '{}' started (song {} of {}, playlist {:08X}{}{})", path, song_index + 1,
+               playlist->songs.size(), playlist->handle, song.as_asked ? "" : ", the Jukebox's choice ",
+               song.as_asked ? "" : song.id);
   uint64_t generation;
   {
     std::lock_guard<std::mutex> lock(m.mutex);
     m.stream.reset();
+    m.custom.reset();
     m.failed_generation = 0;
+    m.song = song;
     generation = ++m.generation;
   }
   // The song is read and opened away from the title's thread and the audio worker (a few MB from the card), by the
@@ -260,9 +291,12 @@ void XmpApp::MusicStart(const Playlist* playlist, int song_index) {
   {
     std::lock_guard<std::mutex> lock(m.mutex);
     m.pending_path = path;
+    m.pending_host = song.host;
+    m.pending_id = song.id;
     m.pending_generation = generation;
     m.pending = true;
   }
+  XmpJukebox::Get().NotifySongStarted(song);
   if (!m.loader) {
     m.wake = rex::thread::Event::CreateAutoResetEvent(false);
     rex::thread::Thread::CreationParameters params;
@@ -280,26 +314,52 @@ void XmpApp::MusicStart(const Playlist* playlist, int song_index) {
 void XmpApp::MusicLoaderMain() {
   Music& m = *music_;
   for (;;) {
-    rex::thread::Wait(m.wake.get(), false);
+    // 0.4.0: woken for a new song, and every 100 ms to read a custom song's file ahead (custom_music.h).
+    rex::thread::Wait(m.wake.get(), false, std::chrono::milliseconds(100));
+    for (int ahead = 0; ahead < 4; ++ahead) {
+      std::shared_ptr<rex::audio::CustomMusicStream> custom;
+      {
+        std::lock_guard<std::mutex> lock(m.mutex);
+        custom = m.custom;
+      }
+      if (!custom || !custom->Prefetch()) break;
+    }
     for (;;) {
-      std::string path;
+      std::string path, id;
+      bool host = false;
       uint64_t generation;
       {
         std::lock_guard<std::mutex> lock(m.mutex);
         if (!m.pending) break;
         m.pending = false;
         path = std::move(m.pending_path);
+        host = m.pending_host;
+        id = m.pending_id;
         generation = m.pending_generation;
         if (generation != m.generation) continue;  // already replaced or stopped
       }
       std::string error;
       const auto start = std::chrono::steady_clock::now();
-      std::vector<uint8_t> bytes = ReadTitleFile(path, &error);
       std::unique_ptr<rex::audio::WmaMusicStream> stream;
-      if (!bytes.empty()) stream = rex::audio::WmaMusicStream::Open(std::move(bytes), &error);
+      std::shared_ptr<rex::audio::CustomMusicStream> custom;
+      if (host) {
+        custom = rex::audio::CustomMusicStream::Open(path, &error);
+      } else {
+        std::vector<uint8_t> bytes = ReadTitleFile(path, &error);
+        if (!bytes.empty()) stream = rex::audio::WmaMusicStream::Open(std::move(bytes), &error);
+      }
       const auto ms =
           std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+      if (custom) {
+        REXKRNL_INFO("XMP: custom song '{}' ({} Hz, {} bits, {} channels) opened in {} ms", path,
+                     custom->source_rate(), custom->source_bits(), custom->source_channels(), ms.count());
+        std::lock_guard<std::mutex> lock(m.mutex);
+        m.failures_in_a_row = 0;
+        if (m.generation == generation) m.custom = std::move(custom);
+        continue;
+      }
       if (!stream) {
+        if (!id.empty()) XmpJukebox::Get().SongFailed(id, error);
         // 0.3.3: the song counts as ended after a wait (it used to stay "playing" in silence for ever, so the
         // title never asked for another).
         std::lock_guard<std::mutex> lock(m.mutex);
@@ -325,18 +385,76 @@ void XmpApp::MusicStop() {
   if (!music_) return;
   std::lock_guard<std::mutex> lock(music_->mutex);
   music_->stream.reset();
+  music_->custom.reset();
+  music_->song = JukeboxSong{};
   ++music_->generation;
 }
 
 // 0.3.3: what the player state asks for, done (under global_critical_region_).
-void XmpApp::Apply(const XmpTitlePlayer::Effects& effects) {
-  state_.store(static_cast<State>(uint32_t(player_.state())), std::memory_order_relaxed);
+void XmpApp::Apply(XmpTitlePlayer::Effects effects) {
   if (effects.start_song) {
-    MusicStart(active_playlist_, player_.song());  // (replaces what was playing)
+    // 0.4.0: the Jukebox's choice for the song the title starts.
+    jukebox_choice_ = JukeboxSong{};
+    const int index = player_.song();
+    if (active_playlist_ && index >= 0 && size_t(index) < active_playlist_->songs.size() &&
+        REXCVAR_GET(xmp_title_playback)) {
+      jukebox_choice_ =
+          XmpJukebox::Get().Choose(rex::string::to_utf8(active_playlist_->songs[index]->file_path));
+    }
+    if (jukebox_choice_.silence) {
+      // Nothing eligible: idle with no notice (the title would ask for its next song at once, and again).
+      MusicStop();
+      player_.Park();
+      parked_ = true;
+      effects.notify = false;
+    } else {
+      parked_ = false;
+      MusicStart(active_playlist_, index);  // (replaces what was playing)
+    }
+    pending_skip_ = false;
   } else if (effects.stop_song) {
     MusicStop();
+    parked_ = false;
+    pending_skip_ = false;
   }
+  state_.store(static_cast<State>(uint32_t(player_.state())), std::memory_order_relaxed);
+  PublishJukeboxState();
   if (effects.notify) OnStateChanged();
+}
+
+void XmpApp::PublishJukeboxState() {
+  const auto s = player_.state();
+  XmpJukebox::Get().SetPlayerState(s == XmpTitlePlayer::State::kPlaying, s == XmpTitlePlayer::State::kPaused,
+                                   parked_);
+}
+
+// 0.4.0: a change of the Jukebox (the page, a rescan). Its effects on the song playing, the title's way: a song
+// that is no longer eligible is stopped, and the idle notice makes the title start its next one, which the Jukebox
+// then chooses; a paused song is only silenced, and skipped when the title continues (its pause is kept); a player
+// parked for lack of songs is woken the same way once there are some.
+void XmpApp::JukeboxChanged() {
+  auto global_lock = global_critical_region_.Acquire();
+  auto& jb = XmpJukebox::Get();
+  if (parked_) {
+    if (jb.HasEligible()) {
+      parked_ = false;
+      REXKRNL_INFO("XMP: the Jukebox has songs again: the title is told the player is idle");
+      PublishJukeboxState();
+      OnStateChanged();
+    }
+    return;
+  }
+  if (jb.CurrentEligible()) return;
+  const auto s = player_.state();
+  if (s == XmpTitlePlayer::State::kPlaying) {
+    REXKRNL_INFO("XMP: the song playing is no longer eligible: stopped, the title starts its next");
+    active_playlist_ = nullptr;
+    Apply(player_.Stop());
+  } else if (s == XmpTitlePlayer::State::kPaused) {
+    REXKRNL_INFO("XMP: the paused song is no longer eligible: silenced, skipped when the title continues");
+    MusicStop();
+    pending_skip_ = true;
+  }
 }
 
 // The audio worker thread, at a song's end (or when a song that did not load is given up on): the next song by the
@@ -403,6 +521,9 @@ X_HRESULT XmpApp::XMPCreateTitlePlaylist(uint32_t songs_ptr, uint32_t song_count
         memory::store_and_swap<uint32_t>(memory_->TranslateVirtual(out_song_handles + (i * 4)),
                                          song->handle);
       }
+      // 0.4.0: the Jukebox's list of the title's songs, with the names the title gives XMP.
+      XmpJukebox::Get().AddOriginal(rex::string::to_utf8(song->file_path), rex::string::to_utf8(song->name),
+                                    rex::string::to_utf8(song->artist), rex::string::to_utf8(song->album));
       playlist->songs.emplace_back(std::move(song));
     }
   }
@@ -478,6 +599,13 @@ X_HRESULT XmpApp::XMPPlayTitlePlaylist(uint32_t playlist_handle, uint32_t song_h
 X_HRESULT XmpApp::XMPContinue() {
   REXKRNL_DEBUG("XMPContinue()");
   auto global_lock = global_critical_region_.Acquire();
+  if (pending_skip_ && player_.state() == XmpTitlePlayer::State::kPaused) {
+    // 0.4.0: the song paused was taken out of the Jukebox's choice meanwhile: the title starts its next one.
+    REXKRNL_INFO("XMP: continue after a Jukebox change: the title starts its next song");
+    active_playlist_ = nullptr;
+    Apply(player_.Stop());
+    return X_E_SUCCESS;
+  }
   Apply(player_.Continue());
   return X_E_SUCCESS;
 }
@@ -731,12 +859,12 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       assert_true(args->xmp_client == 0x00000002);
       REXKRNL_DEBUG("XMPGetPlaybackController({:08X}, {:08X}, {:08X})", uint32_t(args->xmp_client),
                     uint32_t(args->controller_ptr), uint32_t(args->locked_ptr));
-      // burnout-nx 0.3.3: 1, the title is in control of the music, whenever its playlists are played for real
-      // (xmp_title_playback): a Switch has no music of the user's own to hand control to. Xenia always wrote 0
-      // (the user's music in control). Burnout Revenge reads it as "IsInControl" in its EA Trax menu, shows the
-      // song banner in a race (sub_822ADBA8), pauses the song and raises its own pause-menu sound (0.0 -> 1.0) in
-      // the pause menu (sub_822ADD90, sub_822ADEE8) only when it reads 1 here.
-      const uint32_t controller = REXCVAR_GET(xmp_title_playback) ? 1u : 0u;
+      // burnout-nx 0.4.0: 0 again, as Xenia has it. 0.3.3 answered 1, reading Burnout Revenge's "IsInControl" as
+      // "the title is in control"; it is the other way round. With 1 the game greys out MUSIC VOLUME in its Pause >
+      // Options (the player's own music would be in control): PC runs cmp032_opts (0.3.2, 0: MUSIC VOLUME chosen and
+      // changed) and jb_pages2 (1: MUSIC VOLUME skipped by the cursor). 1 is right only while a user's own music
+      // plays, which a Switch never has.
+      const uint32_t controller = 0;
       memory::store_and_swap<uint32_t>(memory_->TranslateVirtual(args->controller_ptr), controller);
       memory::store_and_swap<uint32_t>(memory_->TranslateVirtual(args->locked_ptr), 0);
 

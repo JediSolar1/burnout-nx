@@ -1311,3 +1311,11 @@ void GameMenuDialog::DrawFooter(float height) {
 }
 
 }  // namespace blur
+
+// burnout-nx (2026-11-30): the menu's font for the mod pages (burnout_mod_pages.cpp), at the size this menu draws it.
+namespace blur {
+ImFont* GameMenuFont(const ImGuiIO& io, float* size) {
+  if (size) *size = MenuFontSize(io);
+  return MenuFont(io);
+}
+}  // namespace blur

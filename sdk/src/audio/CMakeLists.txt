@@ -11,6 +11,7 @@ add_library(rexaudio OBJECT
     xma_decoder.cpp
     xma_register_file.cpp
     wma_music.cpp  # burnout-nx (2026-11-29): the XMP title playlists' songs (ASF + WMA 2), for xam/apps/xmp_app.cpp
+    custom_music.cpp  # burnout-nx (2026-11-30): the Jukebox mod's own songs (FLAC, WAV), streamed
     # NOP backend (always available)
     nop/nop_audio_system.cpp
 )

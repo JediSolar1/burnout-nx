@@ -648,6 +648,13 @@ add_library(libavcodec STATIC
     ${FFMPEG_DIR}/libavcodec/mpegaudiodsp_float.c
     ${FFMPEG_DIR}/libavcodec/mpegaudiodsp_fixed.c
     ${FFMPEG_DIR}/libavcodec/mpegaudio_parser.c
+    # burnout-nx (2026-11-30, the Jukebox mod): FLAC, for the player's own songs (sdk/src/audio/custom_music.cpp)
+    ${FFMPEG_DIR}/libavcodec/flacdec.c
+    ${FFMPEG_DIR}/libavcodec/flac.c
+    ${FFMPEG_DIR}/libavcodec/flacdata.c
+    ${FFMPEG_DIR}/libavcodec/flacdsp.c
+    ${FFMPEG_DIR}/libavcodec/flac_parser.c
+    ${FFMPEG_DIR}/libavcodec/golomb.c
     ${FFMPEG_DIR}/libavcodec/dct.c
     ${FFMPEG_DIR}/libavcodec/dct32_float.c
     ${FFMPEG_DIR}/libavcodec/dct32_fixed.c
@@ -715,6 +722,7 @@ endif()
 # Add x86 optimizations 
 if(IS_X86_64)
     target_sources(libavcodec PRIVATE
+        ${FFMPEG_DIR}/libavcodec/x86/flacdsp_init.c  # burnout-nx: flacdsp.c calls it on x86 (its asm is off)
         ${FFMPEG_DIR}/libavcodec/x86/constants.c
         ${FFMPEG_DIR}/libavcodec/x86/fdctdsp_init.c
         ${FFMPEG_DIR}/libavcodec/x86/fft_init.c

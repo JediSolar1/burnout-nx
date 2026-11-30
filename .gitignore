@@ -100,3 +100,9 @@ pgo-inplace-*/
 
 # Visual Studio resource caches (hold the machine-local path of the .rc)
 *.aps
+
+# burnout-nx (2026-11-30): the Jukebox mod's songs and settings are the player's: only the folder's note is kept.
+mods/jukebox/custom_tracks/*
+!mods/jukebox/custom_tracks/PUT_YOUR_SONGS_HERE.txt
+mods/jukebox/config/*
+!mods/jukebox/config/jukebox.ini

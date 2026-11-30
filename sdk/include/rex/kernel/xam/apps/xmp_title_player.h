@@ -92,6 +92,15 @@ class XmpTitlePlayer {
     return e;
   }
 
+  // 0.4.0 (the Jukebox): the song the title started has nothing to play (no eligible song in the Jukebox's mode). The
+  // player goes idle without a notice, so the title, which asks for its next song at an idle notice, does not spin;
+  // XmpApp sends that notice once the Jukebox has songs again.
+  void Park() {
+    state_ = State::kIdle;
+    song_ = 0;
+    song_count_ = 0;
+  }
+
   // The title's next/previous song of the playlist played (XMPNext/XMPPrevious).
   Effects Step(int delta) {
     Effects e;
