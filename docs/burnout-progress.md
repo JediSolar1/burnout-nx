@@ -376,3 +376,16 @@ Resumed 01:09 after the pause. Runs `out/pc_runs/renut11` to `renut40`, builds `
   MODS opening there did not land (the emulator's timing); not repeated.
 - **Builds:** b031 guard `01EBDD52...`, b032 everyday `CD36A43C...` (commit `8d3e3edf`). Releases debug-beta-0.4.1 and
   release-candidate-0.4.1. Not run on a console: that needs the owner's go-ahead.
+
+## 2026-11-30 (evening): 0.4.1 on the console used the game's own menus; release 0.4.2
+
+- **The owner's logs (release-candidate-0.4.1, renut_011 to 013):** the Jukebox mod loaded and played, the game menu
+  opened, but every start logged `[menu] cache/menu_patch could not be emptied: the game's own menus are used`, so no
+  JUKEBOX, MODS, EXTERNAL SETTINGS or ACHIEVEMENTS rows. The card held 0.4.0's `cache/menu_patch`; on the Switch
+  `std::filesystem::remove_all` left it (0.4.0 ignored that and overwrote its files). The PC, and Ryujinx's SD,
+  removed the folder, so no test before saw it.
+- **Fix (`c0693cee`):** the folder is emptied file by file, a bundle that stays is overwritten, and only an old copy
+  that can be neither removed nor replaced stops the overlay. Checked on the PC (`stale_pc`) and in Ryujinx
+  (`emu_stale`) starting over an old folder with stray files: 6 menus made, strays removed. That the Switch's own
+  file system now gets through is still for the console to show.
+- **Builds:** b033 guard, b034 everyday. Releases debug-beta-0.4.2 and release-candidate-0.4.2.
