@@ -340,3 +340,10 @@ Resumed 01:09 after the pause. Runs `out/pc_runs/renut11` to `renut40`, builds `
 - Converter (`mods/jukebox/tools/convert_tracks.py`): the test FLAC and a WAV copied byte for byte; an MP3 under a
   Unicode folder name to 24-bit FLAC; an ALAC clip to 16-bit FLAC with identical decoded samples (MD5); `--rate 48000`
   gives 48 kHz 16-bit; an existing output is skipped; a broken input is reported; the source's SHA-256 unchanged.
+- Switch guard and everyday builds; Ryujinx (guard build, `out/emu_trax.toml`, CUSTOM TRACKS): `emu_jb1` the menu patch
+  made at start (5 bundles), the library read (2 songs, 217 ms), the FLAC opened (156 ms) but no music level was logged
+  in the following minute; `emu_jb2` (the WAV tone only) played and advanced; after adding decode diagnostics and a
+  guard against a parser that neither takes nor gives (`5a7b6b1c`), `emu_jb3` and `emu_jb4` played the FLAC (levels
+  logged every 10 s, 0 underruns, 0 decode errors). The silence of `emu_jb1` was not reproduced; cause open.
+  Releases `debug-beta-0.4.0` (b029) and `release-candidate-0.4.0` (b030), with `mods/jukebox/` (no songs), neither
+  run on a console when made. Audio is muted in these runs: nothing was listened to.
