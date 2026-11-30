@@ -763,10 +763,44 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
     }
   }
   std::filesystem::remove(stamp_path, ec);
-  std::filesystem::remove_all(root, ec);  // our own copies only: made again from the player's files
-  if (std::filesystem::exists(root, ec)) {
-    REXLOG_WARN("[menu] cache/menu_patch could not be emptied: the game's own menus are used");
-    return {};
+  // Our own copies only, made again from the player's files. File by file: on the Switch std::filesystem::remove_all
+  // leaves a folder that has files in it (0.4.1's first console run kept 0.4.0's files and patched nothing). A folder
+  // that stays (empty) is harmless; a file that stays is not, and then nothing is laid over the game.
+  {
+    std::vector<std::filesystem::path> files, dirs;
+    for (auto it = std::filesystem::recursive_directory_iterator(root, ec);
+         !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+      std::error_code e2;
+      if (it->is_directory(e2))
+        dirs.push_back(it->path());
+      else
+        files.push_back(it->path());
+    }
+    ec.clear();
+    for (const Job& j : jobs) files.push_back(root / "fe" / j.bundle);
+    for (const auto& f : files) std::filesystem::remove(f, ec);
+    std::sort(dirs.begin(), dirs.end(), [](const auto& a, const auto& b) { return a.native().size() > b.native().size(); });
+    for (const auto& d : dirs) std::filesystem::remove(d, ec);
+    std::filesystem::remove(root, ec);
+    ec.clear();
+    int left = 0;
+    for (auto it = std::filesystem::recursive_directory_iterator(root, ec);
+         !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+      std::error_code e2;
+      if (!it->is_directory(e2)) {
+        // One of the bundles made below is overwritten whole (or, if it cannot be, nothing is laid over: see below).
+        bool ours = false;
+        for (const Job& j : jobs) ours |= it->path() == root / "fe" / j.bundle;
+        if (ours) continue;
+        ++left;
+        REXLOG_WARN("[menu] {} could not be removed", rex::path_to_utf8(it->path()));
+      }
+    }
+    ec.clear();
+    if (left) {
+      REXLOG_WARN("[menu] cache/menu_patch still holds {} old file(s): the game's own menus are used", left);
+      return {};
+    }
   }
   std::filesystem::create_directories(root / "fe", ec);
   int made = 0;
@@ -775,28 +809,38 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
     if (!ReadDeviceFile(device, std::string("fe\\") + j.bundle, &data) &&
         !ReadDeviceFile(device, std::string("fe/") + j.bundle, &data)) {
       REXLOG_WARN("[menu] fe/{} not read: its {} menu stays the game's", j.bundle, j.spec->package);
+      if (std::filesystem::exists(root / "fe" / j.bundle, ec)) {
+        REXLOG_WARN("[menu] an old fe/{} stays in cache/menu_patch: the game's own menus are used", j.bundle);
+        return {};
+      }
       continue;
     }
     try {
       PatchMenu(data, *j.spec, *j.rows);
     } catch (const Fail& f) {
       REXLOG_WARN("[menu] fe/{}: {}; its {} menu stays the game's", j.bundle, f.why, j.spec->package);
+      if (std::filesystem::exists(root / "fe" / j.bundle, ec)) {
+        REXLOG_WARN("[menu] an old fe/{} stays in cache/menu_patch: the game's own menus are used", j.bundle);
+        return {};
+      }
       continue;
     }
+    if (std::filesystem::exists(root / "fe" / j.bundle, ec)) REXLOG_INFO("[menu] fe/{}: the old copy is overwritten", j.bundle);
     std::ofstream o(root / "fe" / j.bundle, std::ios::binary | std::ios::trunc);
     o.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
     o.close();
     if (!o) {
       REXLOG_WARN("[menu] cache/menu_patch/fe/{} not written", j.bundle);
       std::filesystem::remove(root / "fe" / j.bundle, ec);
+      if (std::filesystem::exists(root / "fe" / j.bundle, ec)) {
+        REXLOG_WARN("[menu] an old fe/{} stays in cache/menu_patch: the game's own menus are used", j.bundle);
+        return {};
+      }
       continue;
     }
     ++made;
   }
-  if (!made) {
-    std::filesystem::remove_all(root, ec);
-    return {};
-  }
+  if (!made) return {};  // nothing written: nothing laid over
   {
     std::ofstream s(stamp_path, std::ios::binary | std::ios::trunc);  // last: a cut-short run makes them again
     s << stamp;
