@@ -5,8 +5,11 @@
 // the chosen row, scratched yellow rules, yellow names (the chosen one white), the EA Trax card for the song playing.
 // Not the game's own Apt screens: the port draws these (the game's frontend has no list of this kind to reuse).
 //
-// Controls (Switch): Up/Down choose, A change, Left/Right change a selector, B back (to the game's Options menu, its
-// row still chosen). The game's input is held while a page is open, so the game stays in its pause menu.
+// Controls (Switch): Up/Down choose, A change, Left/Right change a selector, ZL (the game's LT) the next PLAYBACK mode
+// on the JUKEBOX page, B back (to the game's Options menu, its row still chosen). The game's input is held while a
+// page is open, so the game stays in its pause menu; the game's menus are not drawn while a page is (0.4.1: the owner
+// saw the Options rows, sliders, headings and prompts through 0.4.0's pages). The prompts and the LT beside PLAYBACK
+// are the game's own button icons (its Buttons texture, burnout_menu_patch.cpp), plain drawn buttons without it.
 #include "burnout_mod_pages.h"
 
 #include <algorithm>
@@ -26,13 +29,15 @@
 #include <rex/kernel/xam/apps/xmp_jukebox.h>
 #include <rex/logging.h>
 #include <rex/ui/imgui_drawer.h>
+#include <rex/ui/immediate_drawer.h>
 
 #include "burnout_jukebox.h"
+#include "burnout_menu_patch.h"
 #include "game_menu.h"
 
 REXCVAR_DEFINE_STRING(mod_pages_test_keys, "", "Burnout/Mods",
                       "Test runs only: keys pressed on an open JUKEBOX or MODS page, one every 0.8 s, from the page's "
-                      "opening: U D L R A B (a scripted pad does not reach the pages). Empty: the pad only");
+                      "opening: U D L R A B, T for LT (a scripted pad does not reach the pages). Empty: the pad only");
 
 namespace burnout::mod_pages {
 namespace {
@@ -43,6 +48,7 @@ using rex::kernel::xam::apps::XmpJukebox;
 
 std::atomic<int> g_request{0};   // a Page to open
 std::atomic<bool> g_open{false};
+std::atomic<bool> g_covering{false};  // a page is drawn (opening or open)
 std::atomic<int> g_closed{0};
 
 // Burnout Revenge's colours (the menus' yellow, its dark strip, white for the chosen line).
@@ -58,7 +64,8 @@ char g_test_key = 0;  // this frame's key of mod_pages_test_keys
 bool Pressed(ImGuiKey a, ImGuiKey b = ImGuiKey_None, bool repeat = true) {
   if (g_test_key) {
     const char want = a == ImGuiKey_GamepadDpadUp ? 'U' : a == ImGuiKey_GamepadDpadDown ? 'D' : a == ImGuiKey_GamepadDpadLeft ? 'L'
-                      : a == ImGuiKey_GamepadDpadRight ? 'R' : a == ImGuiKey_GamepadFaceDown ? 'A' : a == ImGuiKey_GamepadFaceRight ? 'B' : 0;
+                      : a == ImGuiKey_GamepadDpadRight ? 'R' : a == ImGuiKey_GamepadFaceDown ? 'A' : a == ImGuiKey_GamepadFaceRight ? 'B'
+                      : a == ImGuiKey_GamepadL2 ? 'T' : 0;
     if (want == g_test_key) return true;
   }
   return ImGui::IsKeyPressed(a, repeat) || (b != ImGuiKey_None && ImGui::IsKeyPressed(b, repeat));
@@ -66,8 +73,8 @@ bool Pressed(ImGuiKey a, ImGuiKey b = ImGuiKey_None, bool repeat = true) {
 bool AnyDown() {
   for (ImGuiKey k : {ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceRight, ImGuiKey_GamepadFaceUp,
                      ImGuiKey_GamepadFaceLeft, ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadDpadDown,
-                     ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadStart, ImGuiKey_Escape,
-                     ImGuiKey_Enter})
+                     ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadStart, ImGuiKey_GamepadL2,
+                     ImGuiKey_Escape, ImGuiKey_Enter})
     if (ImGui::IsKeyDown(k)) return true;
   return false;
 }
@@ -141,8 +148,36 @@ void Chevrons(ImDrawList* dl, ImVec2 a, ImVec2 b) {
   }
 }
 
-// A Switch button prompt: a round button with its letter, then the action.
+// The game's button icon `name` (A, B, LT ...) with its top left at `at`, `h` high: its width, 0 when there is none.
+ImTextureID g_icons = ImTextureID{};
+float GameIcon(ImDrawList* dl, const char* name, ImVec2 at, float h) {
+  const auto* atlas = burnout::menu_patch::Buttons();
+  if (!atlas || !g_icons) return 0.0f;
+  auto it = atlas->icons.find(name);
+  if (it == atlas->icons.end()) return 0.0f;
+  const auto& ic = it->second;
+  const float w = h * ic.aspect;
+  dl->AddImage(g_icons, at, ImVec2(at.x + w, at.y + h), ImVec2(ic.u0, ic.v0), ImVec2(ic.u1, ic.v1));
+  return w;
+}
+
+// The room a prompt takes (Prompt below returns the same).
+float PromptWidth(ImFont* font, float size, const char* button, const char* action) {
+  const auto* atlas = burnout::menu_patch::Buttons();
+  if (atlas && g_icons) {
+    auto it = atlas->icons.find(button);
+    if (it != atlas->icons.end()) return size * 1.5f * it->second.aspect + 14.0f + TextW(font, size, action) + 28.0f;
+  }
+  return 2.0f * size * 0.55f + 14.0f + TextW(font, size, action) + 28.0f;
+}
+
+// A button prompt as the game's: its icon (the game's own), then the action. Without the icons: a drawn round button
+// with the letter. Returns the room it took.
 float Prompt(ImDrawList* dl, ImFont* font, float size, ImVec2 at, const char* button, const char* action) {
+  if (const float w = GameIcon(dl, button, ImVec2(at.x, at.y - size * 0.25f), size * 1.5f)) {
+    ItalicText(dl, font, size, ImVec2(at.x + w + 8.0f, at.y), kWhite, action);
+    return w + 14.0f + TextW(font, size, action) + 28.0f;
+  }
   const float r = size * 0.55f;
   const ImVec2 c(at.x + r, at.y + size * 0.55f);
   dl->AddCircleFilled(c, r, IM_COL32(40, 40, 40, 255));
@@ -157,6 +192,7 @@ float Prompt(ImDrawList* dl, ImFont* font, float size, ImVec2 at, const char* bu
 
 void Open(Page page) { g_request.store(int(page)); }
 bool IsOpen() { return g_open.load() || g_request.load() != 0; }
+bool Covering() { return g_covering.load(); }
 Page TakeClosed() { return Page(g_closed.exchange(0)); }
 
 struct ModPagesDialog::State {
@@ -173,9 +209,14 @@ struct ModPagesDialog::State {
   std::vector<rex::filesystem::ModInfo> mods;
   std::string message;  // a dependency conflict, a save failure
   double message_time = -10.0;
+  // The game's button icons as a texture (made at the first page that needs them).
+  std::unique_ptr<rex::ui::ImmediateTexture> icons;
+  bool icons_tried = false;
 };
 
-ModPagesDialog::ModPagesDialog(rex::ui::ImGuiDrawer* drawer) : ImGuiDialog(drawer), s_(std::make_unique<State>()) {}
+ModPagesDialog::ModPagesDialog(rex::ui::ImGuiDrawer* drawer,
+                               std::function<rex::ui::ImmediateDrawer*()> immediate_drawer)
+    : ImGuiDialog(drawer), s_(std::make_unique<State>()), immediate_drawer_(std::move(immediate_drawer)) {}
 ModPagesDialog::~ModPagesDialog() = default;
 
 bool ModPagesDialog::WantsFrame() const { return s_->phase != State::Phase::kClosed || g_request.load() != 0; }
@@ -196,6 +237,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     g_open = true;
     REXLOG_INFO("[pages] {} opened", s.page == Page::kJukebox ? "JUKEBOX" : "MODS");
   }
+  g_covering.store(s.phase == State::Phase::kOpening || s.phase == State::Phase::kOpen);
   if (s.phase == State::Phase::kClosed) return;
   if (s.phase == State::Phase::kClosing) {
     if (!AnyDown()) {  // the game gets its pad back once every button is up (the B that closed the page too)
@@ -207,6 +249,16 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     return;
   }
   if (s.phase == State::Phase::kOpening && !AnyDown()) s.phase = State::Phase::kOpen;
+  if (!s.icons_tried) {
+    s.icons_tried = true;
+    const auto* atlas = burnout::menu_patch::Buttons();
+    rex::ui::ImmediateDrawer* idraw = immediate_drawer_ ? immediate_drawer_() : nullptr;
+    if (atlas && idraw)
+      s.icons = idraw->CreateTexture(atlas->width, atlas->height, rex::ui::ImmediateTextureFilter::kLinear, false,
+                                     atlas->rgba.data());
+    REXLOG_INFO("[pages] the game's button icons {}", s.icons ? "in use" : "not available: drawn prompts");
+  }
+  g_icons = s.icons ? reinterpret_cast<ImTextureID>(s.icons.get()) : ImTextureID{};
   g_test_key = 0;
   {
     const std::string keys = REXCVAR_GET(mod_pages_test_keys);
@@ -242,7 +294,8 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
   dl->AddLine(ImVec2(205 * u, title_y + big + mid + 10 * u), ImVec2(W * 0.55f, title_y + big + mid + 4 * u),
               kBlack, 5.0f * u);
 
-  const bool open = s.phase == State::Phase::kOpen;
+  // The pad is the page's while it is open, unless the game menu (A+B+X+Y+L+R) is up over it.
+  const bool open = s.phase == State::Phase::kOpen && !blur::GameMenuShown();
   const ImGuiKey confirm = io.ConfigNavSwapGamepadButtons ? ImGuiKey_GamepadFaceRight : ImGuiKey_GamepadFaceDown;
   const ImGuiKey back = io.ConfigNavSwapGamepadButtons ? ImGuiKey_GamepadFaceDown : ImGuiKey_GamepadFaceRight;
   const double now = ImGui::GetTime();
@@ -269,6 +322,15 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         const bool a = Pressed(confirm, ImGuiKey_Enter, false);
         const int lr = Pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_RightArrow) ? 1
                        : Pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow) ? -1 : 0;
+        // LT (ZL on the Switch: the input driver's LT): the next PLAYBACK mode from any row, once per press (no
+        // repeat while held). NORMAL > SHUFFLE > CUSTOM TRACKS > ALL MUSIC > NORMAL.
+        if (Pressed(ImGuiKey_GamepadL2, ImGuiKey_None, false)) {
+          const int m = (int(v.mode) + 1) % 4;
+          jbx.SetMode(jb::Mode(m));
+          s.view.mode = jb::Mode(m);  // the label at once; the view is read again next frame
+          s.view_time = -10.0;
+          REXLOG_INFO("[pages] LT: PLAYBACK {}", jb::ModeName(jb::Mode(m)));
+        }
         if (s.row == playback_row && (a || lr)) {
           const int m = (int(v.mode) + (lr ? lr : 1) + 4) % 4;
           jbx.SetMode(jb::Mode(m));
@@ -285,6 +347,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     }
     // The header line.
     ItalicText(dl, font, mid, ImVec2(x0 + 20 * u, list_top), kYellow, "TRACK");
+    ItalicText(dl, font, mid, ImVec2(x1 - 330 * u, list_top), kYellow, "SOURCE");
     ItalicText(dl, font, mid, ImVec2(x1 - 200 * u, list_top), kYellow, "ENABLED");
     ScratchedRule(dl, x0, x1, list_top + mid + 8 * u, 11);
     // The list: as many whole rows as fit above the PLAYBACK selector.
@@ -310,7 +373,8 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       const ImU32 col = !t.valid ? kGrey : chosen ? kWhite : kYellow;
       std::string name = Upper(t.artist) + " / " + Upper(t.title);
       if (playing) name = "> " + name;
-      ItalicText(dl, font, mid, ImVec2(x0 + 20 * u, y), col, name, x1 - x0 - 330 * u);
+      // The name ends well before the SOURCE column (its slant leans right by up to a fifth of its height).
+      ItalicText(dl, font, mid, ImVec2(x0 + 20 * u, y), col, name, x1 - x0 - 380 * u - mid * kShear);
       ItalicText(dl, font, small_sz, ImVec2(x1 - 330 * u, y + (mid - small_sz) * 0.6f), kGrey,
                  t.source == jb::Source::kCustom ? "CUSTOM" : "EA TRAX");
       const char* state = !t.valid ? "CAN'T PLAY" : t.enabled ? "ON" : "OFF";
@@ -334,6 +398,12 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         const std::string label = std::string("PLAYBACK:  ") + jb::ModeName(v.mode);
         const float w = TextW(font, mid, label);
         ItalicText(dl, font, mid, ImVec2(W * 0.5f - w * 0.5f, y), chosen ? kWhite : kYellow, label);
+        // The game's LT beside it (ZL on the Switch): the shortcut to the next mode.
+        const float ih = mid * 1.35f;
+        const float iw = burnout::menu_patch::Buttons() && g_icons ? ih * 1.45f : 0.0f;
+        if (!GameIcon(dl, "LT", ImVec2(W * 0.5f - w * 0.5f - iw - 14 * u, y - mid * 0.2f), ih))
+          ItalicText(dl, font, small_sz, ImVec2(W * 0.5f - w * 0.5f - 60 * u, y + (mid - small_sz) * 0.5f), kGrey,
+                     "ZL");
         ItalicText(dl, font, mid, ImVec2(W * 0.31f, y), kYellow, "<");
         ItalicText(dl, font, mid, ImVec2(W * 0.68f, y), kYellow, ">");
       } else {
@@ -468,11 +538,19 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       ItalicText(dl, font, small_sz, ImVec2(x0, y), kYellow, s.message, W - 2.0f * x0);
   }
 
-  // ---- The prompts (bottom right, as the game's) ----
-  float px = W - 420 * u;
+  // ---- The prompts (bottom right, as the game's): measured off screen, then drawn right-aligned ----
   const float py = H - 70 * u;
-  px += Prompt(dl, font, mid, ImVec2(px, py), "A", s.page == Page::kMods ? "CHANGE" : "CHANGE");
-  Prompt(dl, font, mid, ImVec2(px, py), "B", "BACK");
+  struct P {
+    const char* button;
+    const char* action;
+  };
+  std::vector<P> prompts = {{"A", "CHANGE"}};
+  if (s.page == Page::kJukebox) prompts.push_back({"LT", "PLAYBACK"});
+  prompts.push_back({"B", "BACK"});
+  float total = 0.0f;
+  for (const P& p : prompts) total += PromptWidth(font, mid, p.button, p.action);
+  float px = std::max(20 * u, W - 60 * u - total);
+  for (const P& p : prompts) px += Prompt(dl, font, mid, ImVec2(px, py), p.button, p.action);
   ImGui::End();
 }
 

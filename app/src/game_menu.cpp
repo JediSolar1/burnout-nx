@@ -2,6 +2,7 @@
 #include "game_menu.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
 #include <cmath>
 #include <string>
@@ -47,6 +48,10 @@ int RexSwitchApplyFourCoreMode(int on);  // threading_switch.cpp: the forwarder'
 #endif
 
 // blur-nx (2026-11-18): the menu's colour and font, both at once (the font: the atlas made again between frames).
+REXCVAR_DEFINE_DOUBLE(game_menu_test_close, 0.0, "UI",
+                      "Test runs only: seconds after the game menu is opened from a game menu row (EXTERNAL "
+                      "SETTINGS, ACHIEVEMENTS) until it closes as if B were pressed (a scripted pad does not "
+                      "reach it). 0: off");
 REXCVAR_DEFINE_STRING(menu_color, "Green", "UI",
                       "The game menu's colour: Green, Yellow, Red, Blue, Purple, Pink, Orange, White or Rainbow");
 REXCVAR_DEFINE_STRING(menu_font, "System", "UI",
@@ -677,11 +682,26 @@ GameMenuDialog::~GameMenuDialog() {
 }
 
 void GameMenuDialog::Toggle() {
-  if (state_ == State::kClosed)
+  if (state_ == State::kClosed) {
+    from_game_ = false;
     Open();
-  else if (state_ == State::kOpening || state_ == State::kOpen)
+  } else if (state_ == State::kOpening || state_ == State::kOpen) {
     BeginClose();
+  }
 }
+
+// burnout-nx (2026-11-30, 0.4.1): requests from the game's menus (RequestGameMenu), taken on the UI thread.
+namespace {
+std::atomic<int> g_game_request{0};  // GameMenuPage + 1
+std::atomic<bool> g_covering{false};
+std::atomic<bool> g_shown{false};
+}  // namespace
+
+void RequestGameMenu(GameMenuPage page) { g_game_request.store(int(page) + 1); }
+bool GameMenuCoveringGame() { return g_covering.load(); }
+bool GameMenuShown() { return g_shown.load() || g_game_request.load() != 0; }
+
+bool GameMenuDialog::WantsFrame() const { return state_ != State::kClosed || g_game_request.load() != 0; }
 
 void GameMenuDialog::Open() {
   // The menu's language: the game's (the language key's choice, "System" the console's), as the game shows it: its own
@@ -865,6 +885,21 @@ int GameMenuDialog::RowCount() const {
 }
 
 void GameMenuDialog::OnDraw(ImGuiIO& io) {
+  if (const int want = g_game_request.exchange(0)) {
+    tab_ = want == int(GameMenuPage::kAchievements) + 1 ? kAchievements : kSettings;
+    scroll_to_row_ = true;
+    if (state_ == State::kClosed || state_ == State::kClosing) {
+      if (state_ == State::kClosing)
+        rex::ui::SetGameInputBlocked(false);  // Open blocks it again
+      state_ = State::kClosed;
+      from_game_ = true;
+      opened_at_ = ImGui::GetTime();
+      Open();
+    }
+    REXLOG_INFO("game menu: opened from the game's menu on the {} tab", tab_ == kAchievements ? "Achievements" : "Settings");
+  }
+  g_covering.store(from_game_ && (state_ == State::kOpening || state_ == State::kOpen));
+  g_shown.store(state_ != State::kClosed);
   if (state_ == State::kClosed)
     return;
   if (state_ == State::kClosing) {
@@ -872,6 +907,7 @@ void GameMenuDialog::OnDraw(ImGuiIO& io) {
     if (!AnyButtonDown()) {
       rex::ui::SetGameInputBlocked(false);
       state_ = State::kClosed;
+      from_game_ = false;
     }
     return;
   }
@@ -886,7 +922,14 @@ void GameMenuDialog::OnDraw(ImGuiIO& io) {
   // ---- Input (the menu's own: the window takes no ImGui navigation) ----
   const int before_tab = tab_;
   if (state_ == State::kOpen) {
-    if (Pressed(ImGuiKey_GamepadStart, ImGuiKey_Escape, ImGuiKey_None, false)) {
+    // Opened from a game menu's row: B (the layout's cancel button) is back as well, as everywhere in the game's menus.
+    const ImGuiKey cancel = io.ConfigNavSwapGamepadButtons ? ImGuiKey_GamepadFaceDown : ImGuiKey_GamepadFaceRight;
+    const double test_close = REXCVAR_GET(game_menu_test_close);
+    const bool test_back = from_game_ && test_close > 0.0 && ImGui::GetTime() - opened_at_ > test_close;
+    if (Pressed(ImGuiKey_GamepadStart, ImGuiKey_Escape, ImGuiKey_None, false) ||
+        (from_game_ && Pressed(cancel, ImGuiKey_None, ImGuiKey_None, false)) || test_back) {
+      if (test_back)
+        REXLOG_INFO("game menu: closed by game_menu_test_close");
       if (font)
         ImGui::PopFont();
       BeginClose();

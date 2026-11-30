@@ -90,7 +90,11 @@ sound of the game.
 | Up / Down | choose a row | choose a mod |
 | A | switch a song ON/OFF; change PLAYBACK; RESCAN | switch the mod Enabled/Disabled for the next start |
 | Left / Right | change PLAYBACK | the same as A |
+| ZL (Switch) / LT (pad on the PC) | next PLAYBACK mode from any row: NORMAL, SHUFFLE, CUSTOM TRACKS, ALL MUSIC, NORMAL (one step per press) | - |
 | B | back to Options (the game stays paused) | back to Options |
+
+The Jukebox's code is part of the program; this folder holds its manifest, your settings and your songs. With the
+mod switched off (or this folder removed) none of it starts and the game's EA Trax play as the game chooses them.
 
 ## Files
 

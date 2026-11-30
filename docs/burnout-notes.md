@@ -423,3 +423,62 @@ game pauses the song on its pausing screens (`sub_822ADD90` with +776 = 2, an XM
   (`mod_pages_test_keys`, below).
 - **Test aid:** `mod_pages_test_keys = "AUURRB"` presses keys on an open page, one every 0.8 s (a scripted pad
   reaches the game, not the pages).
+
+## 0.4.1: the second Options crash, and the menus' rows (2026-11-30)
+
+- **What the owner saw (0.4.0, b029 guard and b030 everyday, build `5a7b6b1ca0`).** The game ended with
+  `[bad call] target 00000000 lr 8243D618` on the main thread the second time Pause > Options was opened, with the
+  Jukebox on or off (session 008: the Jukebox off in `mods.ini`, a full restart, MODS opened once, then the fatal
+  call), and with no page opened at all (session 004). The owner's nine sessions: six end this way, every one after a
+  second Options; the others never opened Options twice.
+- **Symbolised against the exact binaries.** The NROs still in `app/out/switch-guard` and `app/out/switch` hash the
+  same as the archived b029 (`6BBC6E36...`) and b030 (`43A33BEC...`), and their text, rodata and data segments are
+  byte for byte those of the packaged debug-beta-0.4.0 (`C7D53401...`) and release-candidate-0.4.0 (`B80D6D16...`)
+  NROs (the packages differ in the NRO's assets only); their ELFs give, for all seven abort records
+  (two at `image+0x421134` from b030, five at `image+0x4299b4` from b029): `rex::runtime::InvalidFunctionTrap` (the
+  host's trap for a call to guest 0, the abort wrapper) called from `__imp__sub_8243CE50` (the game's code) on the
+  game's main XThread. `lr 8243D618` is inside it: after converting one pushed constant into a value object it calls
+  that object's first virtual method, and the object was null.
+- **sub_8243CE50 is the Apt action pass.** One function, two directions. Loading a movie (`sub_82460C00` ->
+  `sub_8247F028` -> `sub_8243D9E8`) it reads each push (0x96) and constant pool (0x88) element as an index into the
+  movie's constant table and replaces it with a value object (strings, numbers, booleans, registers); a constant of a
+  type it does not convert (anything but 1 and 3 to 8) leaves the null that was called. Unloading (`sub_82461060` ->
+  `sub_8247E790` -> `sub_8243D9D8`, r5 = 0) it releases the objects and writes back, not the element's old index, but
+  a counter that runs over every element of the movie in walk order (`movie + 48`, reset to 0 at each unload).
+- **So a movie can be loaded twice only if element n names constant n.** All of the game's movies do: every package
+  of every bundle in `fe/` (30 bundles) passes `tools/apt_check.py`. 0.4.0's patched `pauseoptions` did not: it kept
+  the game's 440 constants, reused them for its rows and added 6 (446), while its rows put 38 elements in the middle
+  of the walk (478 in all). The first load read the right constants; the unload renumbered every element by its
+  ordinal; the second load gave the elements after the rows the constants of earlier ones and the last 32 entries
+  past the table's end, whose bytes are no constant type: null, called. The Jukebox had no part in it.
+- **Hypotheses checked and set aside:** the option hook (the crash comes with no page opened, from the Apt loader,
+  not the dispatch); entry counts and menu bounds (the frame's display list and the focus indices load correctly the
+  first time); repeated initialisation (the first load is always right); a stale cached bundle (0.4.0 rewrote them at
+  every start); the Jukebox's code (off in session 008).
+- **The fix (0.4.1, `app/src/burnout_menu_patch.cpp`).** After the rows are added the patch walks the movie exactly as
+  the game does (characters in table order without imports; each movie or sprite frame's actions, init actions and
+  clip actions; every opcode's operand size taken from the loader's own jump table at `0x8243CF30`) and rebuilds the
+  constant table with one entry per element in that order, then checks the result as the game will load it (element n
+  names constant n, every type one the loader converts) and refuses to write a bundle that fails. The table grows in
+  place as before; the strings it grows over move to the padding after the package. `tools/apt_check.py` reports
+  0 problems for the patched bundles.
+- **Generated files by stamp.** `cache/menu_patch.stamp`: patch version, the rows (the Jukebox's state among
+  them) and each source bundle's size and time. A different stamp empties the folder and makes the files again; the
+  stamp is written last. Equal: the files are used as they are (0.4.0 rewrote 15 MB at each start).
+- **The rows.** Pause > Options: EFFECTS and MUSIC VOLUME move from y 256 / 298 to 196 / 236, then JUKEBOX (Jukebox
+  running only), MODS, EXTERNAL SETTINGS, ACHIEVEMENTS every 40 units (the movie is 640 x 480; the prompts sit at
+  432). Driver Details > Settings (`fe/FeMain.bin`, `driverdetailssettings`): an import of
+  `b4Components/B4LongMenuOption` (the button of the front end's Options screen) and EXTERNAL SETTINGS and ACHIEVEMENTS
+  under MUSIC VOLUME, in the place of AUDIO OUTPUT (the screen's script hides that row when `gPlatform` is XBOX
+  or XENON, as it is here; tab indices 4 and 5, the hidden row keeps 3). Options 19012 and 19013 open the game menu on its Settings or
+  Achievements tab (`blur::RequestGameMenu`); opened that way B closes it too.
+- **The game's menus are not drawn under the port's pages.** `sub_82426FC0` (from `sub_821FF308`, once a frame) draws
+  the Apt root: `sub_8245E0A0` (draw depth +1 at `0x82D3A538` and a per-frame pass), the tree draw `sub_82477078`,
+  then depth -1. While a JUKEBOX or MODS page, or the game menu opened from a row, is up, the hook does all of that
+  but the tree draw. The menus keep their state and are drawn again at the next frame.
+- **The game's own button icons.** `b4buttontextures` (in every InGame bundle and FeMain) is one 128 x 256
+  8_8_8_8 tiled texture ("Buttons.tif": fetch constant at the texture header + 0x44, texels a page later) and 22
+  exports (A, B, X, Y, LB, RB, LT, RT, Start ...), each a sprite placing one shape; the shape's geometry record after
+  the constant file holds its six vertices and the matrix that maps them into the texture. Read at start from the
+  player's bundle, untiled with the SDK's `GetTiledOffset2D`, made a texture by the pages: LT beside PLAYBACK and in
+  the prompts, A and B in the prompts. Nothing of the texture is in the repository or the NRO.

@@ -152,7 +152,7 @@ public:
         RegisterShaderPrepScreen(drawer);
         // blur-nx (2026-11-18, the user's request): the game menu. Attached for good (its constructor adds it), it
         // asks for no ImGui frame while closed (WantsFrame), so the drawer builds none for it then.
-        mod_pages_ = std::make_unique<burnout::mod_pages::ModPagesDialog>(drawer);  // burnout-nx (2026-11-30)
+        mod_pages_ = std::make_unique<burnout::mod_pages::ModPagesDialog>(drawer, [this] { return immediate_drawer(); });  // burnout-nx (2026-11-30)
         game_menu_ = std::make_unique<blur::GameMenuDialog>(drawer, config_path(), [this] { return runtime(); },
                                                             [this] { return immediate_drawer(); });
 #if !REX_PLATFORM_SWITCH
