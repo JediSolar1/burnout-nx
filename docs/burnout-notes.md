@@ -338,3 +338,46 @@ The game issues its queries in one function, `sub_82161F80` (683 instructions, o
   the cube table; the race's car paint has its highlights and reflection and the rear window reflects the sky (same
   frame of the scripted route before and after: `out/pc_runs/cubefix_ab`). Console (2026-11-28, debug-beta-0.3.2,
   `renut_040`): the owner reports the cars look right; the log has the fix's line and no error.
+
+## EA Trax: how the game chooses its songs (2026-11-29, release 0.3.3)
+
+Testers of 0.3.2 heard "too little variety" and "the menu music going on into the race". Read from the executable
+(recompiled code; addresses of this `default.xex`) and checked in a PC trace of 0.3.2 (`xmp_trace1`, 15 minutes,
+debug log, menus and two race loads):
+
+- **One rotation for menus and races.** The game's music manager (object at `0x8268748C`; update `sub_822CB4F0`,
+  play next `sub_822BF560`, list rebuild `sub_822BF618`) makes 41 one-song title playlists (`eatrax\00.wma` to
+  `40.wma`) and plays one at a time. Nothing in it starts a song at race load, race start, results or the return to
+  the menus; in `xmp_trace1` every play came at a song's end (04, 03, 18, 33, about 3 minutes apart), the race
+  started in the middle of one. A song carrying on from the menus into a race is the original behaviour.
+- **Settings: per song on/off and shuffle, nothing else.** Bit 0 of a byte per song in the options at `0x828465E0`
+  (the EA Trax menu's toggle, `sub_822AD828`) and a shuffle byte at `+53` (`sub_822CB620`). No menu-only or
+  race-only setting exists in this version, so there are no context pools to restore. The game keeps them with its
+  profile; the port does not touch them.
+- **The game shuffles itself.** It lists the songs that are on, shuffles that list when shuffle is on (and again at
+  each wrap, swapping the first entry away if it was the song next in line), and plays it in order. It sets XMP to
+  in order / no repeat (`XMPSetPlaybackBehavior(0, 1, 0)`), so XMP's own shuffle is never used.
+- **How it learns a song ended.** One `XNotifyGetNext` a frame on its XMP listener; only `XN_XMP_STATECHANGED`
+  makes it call `XMPGetStatus` (`sub_822AD638`). At idle it plays its next song; playing clears its paused flag.
+  A skip (`sub_822AD778`, a pad button or the EA Trax menu) is `XMPStop` and then the idle notification.
+- **"In control".** `XMPGetPlaybackController` = 1 means the title's music is in control: the EA Trax menu asks it as
+  `IsInControl`, the in-race song banner (`sub_822ADBA8`) shows only then, and the pause menu (`sub_822ADD90`,
+  `sub_822ADEE8`) pauses the song and raises the game's own pause-menu sound from 0.0 to 1.0 only then. Xenia
+  always answered 0 (the user's own music in control).
+
+**Port faults fixed in 0.3.3** (`sdk/src/kernel/xam/apps/xmp_app.cpp`, state in
+`sdk/include/rex/kernel/xam/apps/xmp_title_player.h`, host test `sdk/tests/xmp_title_player_test.cpp`):
+1. The playback controller reads 1 while `xmp_title_playback` is on (a Switch has no user music).
+2. `XMPContinue` / `XMPPause` notify only on a real change. The game calls `XMPContinue` every frame on some screens
+   (175 calls in `xmp_trace1`); each one broadcast the state, and an idle broadcast makes the game skip to its next
+   song.
+3. A song that does not load counts as ended after 2 s, doubling per failure in a row up to 60 s (it stayed
+   "playing" in silence for ever, and the game never asked for another).
+4. Playlists are found by the title's storage address first: the handle word in that storage is overwritten
+   (`xmp_trace1` read 96000000, FFFFFFFF and 00000000 there).
+5. Each song's start, load and end is logged at info level (the 48-line budget used to run out at start-up, which
+   hid the rotation in every console log).
+
+Not in this version as far as the code shows: dedicated frontend themes in the EA Trax rotation (the game's own
+sounds, `sound\*.xwb`, go through its XAudio/XMA path, untouched here), music processing on boost or crash (no XMP
+call for it; `XMPSetVolume` fades are the game's and are applied).

@@ -208,6 +208,13 @@ in-order, no repeat). PC run `xmp_pc4` (race route, 240 s): the playlists made, 
 at RMS 0.17-0.20, peak 0.52-0.55, the game's volume 0.65 (0.45 and 0 at its fades), 0 error lines. The
 remaining `Playlist ... not found` lines (deletes of handles the game never had) are debug lines now.
 
+**0.3.3 (2026-11-29): "little variety, the menu song goes on into the race".** In this version the game has one EA
+Trax rotation for menus and races (per-song on/off and shuffle only) and changes songs at a song's end or a skip, so
+a song carrying on into a race is the original behaviour (`burnout-notes.md`, "EA Trax"). Port faults fixed: the
+playback controller read as "not in control" (no in-race song banner, the song not paused in the pause menu), a
+state notification on every `XMPContinue`, a missing song left "playing" for ever, playlist lookup by a stale
+handle, and the song log budget that hid the rotation.
+
 ## 12. Coverage
 
 Play every event type, Crash mode and split screen on PC Vulkan first, then on the Switch path. Cover or remove

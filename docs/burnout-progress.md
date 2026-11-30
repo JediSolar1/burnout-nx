@@ -292,3 +292,22 @@ Resumed 01:09 after the pause. Runs `out/pc_runs/renut11` to `renut40`, builds `
 - Console (the owner, a second Switch without sys-botbase; logs in `out/console_runs/hw_cube1`): `renut_040` is
   debug-beta-0.3.2 (8.5 minutes, races, 0 error lines, the type-5 cube line); the owner: "cars look good". Then
   release-candidate-0.3.2 from the everyday build (archive b026), not itself run on a console when made.
+
+## 2026-11-29 (evening): EA Trax rotation, release 0.3.3 (branch `claude/eatrax-033`, worktree `bnx-trax`)
+
+- Testers of 0.3.2: "too little variety, the menu music goes on in the race". Read the game's EA Trax manager in the
+  recompiled code (findings in `burnout-notes.md`, "EA Trax"): one rotation for menus and races, per-song on/off and
+  shuffle only, songs change at a song's end or a skip.
+- PC `xmp_trace1` (0.3.2 PC build, 900 s, `out/race_script_long.txt`, debug log): songs 04, 03, 18, 33 one after
+  another at each song's end (about 3 minutes each), none at race load or start; 175 `XMPContinue` calls each
+  broadcast a state change; later plays read stale handles (96000000, FFFFFFFF, 00000000) from the title's storage.
+  The console log `renut_040` (0.3.2) also has a song ending at 22:23:11 and music after it.
+- Changes: `sdk/include/rex/kernel/xam/apps/xmp_title_player.h` (new, the player state), `xmp_app.h/.cpp`
+  (controller 1, notify on change only, missing songs end after 2-60 s, lookup by storage first, song log lines),
+  host test `sdk/tests/xmp_title_player_test.cpp` in `tools/run_sdk_tests.bat` (and the compiler path quoted there).
+  Host test: all passed; its `control` mode (0.3.2's behaviours) fails 3 checks, as it must.
+- PC build (fresh worktree, 32 min). `trax_pc1` (900 s, same route, debug log): songs 20, 38, 23, 16 at each song's
+  end across menus and the race; 364 `XMPContinue` calls and 7 state notifications (4 plays, 3 ends); 0 `[warn]`;
+  one `[error]`, an FFmpeg XMA line of the game's own sounds (seen before this change). `trax_missing1` (840 s, a
+  test game root with the odd-numbered songs removed and `02.wma` replaced by junk; 0 errors): 16 played, 29
+  missing given up on after 2 s, 18 played, 35 missing given up on after 2 s, 00 played.

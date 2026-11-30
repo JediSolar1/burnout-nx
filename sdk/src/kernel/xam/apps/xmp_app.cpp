@@ -84,8 +84,11 @@ using namespace rex::system;
 namespace {
 constexpr size_t kFramePairs = 256;  // an audio system frame: 6 channels of 256 samples, big-endian float, 48 kHz
 constexpr size_t kFrameChannels = 6;
-std::atomic<uint32_t> g_xmp_log_budget{48};  // the first calls and songs are logged at info level
+// The first playlist calls are logged at info level (Burnout Revenge makes 41 playlists at start-up). Songs are
+// always logged (0.3.3: a song's start, load and end, a few lines a song), so a tester's log shows the rotation.
+std::atomic<uint32_t> g_xmp_log_budget{48};
 bool XmpLog() { return g_xmp_log_budget.load(std::memory_order_relaxed) > 0 && g_xmp_log_budget.fetch_sub(1) > 0; }
+constexpr double kFramesPerSecond = 48000.0 / kFramePairs;  // audio system frames a second (187.5)
 
 // The song's bytes through the title's own file system (game:\eatrax\00.wma, d:\..., or a path without a device).
 std::vector<uint8_t> ReadTitleFile(const std::string& path, std::string* error) {
@@ -136,6 +139,11 @@ struct XmpApp::Music {
   std::string pending_path;  // (mutex)
   uint64_t pending_generation = 0;
   bool pending = false;
+  // 0.3.3: a song that did not load (mutex). It counts as ended after fail_frames frames of silence while playing
+  // (XmpTitlePlayer::FailureDelayMs), so missing files cannot make the title and the player spin.
+  uint64_t failed_generation = 0;
+  int64_t fail_frames = 0;
+  uint32_t failures_in_a_row = 0;
 };
 
 // (Here, after Music: the constructor needs its type complete too.)
@@ -148,20 +156,24 @@ XmpApp::XmpApp(KernelState* kernel_state)
       unknown_flags_(0),
       volume_(1.0f),
       active_playlist_(nullptr),
-      active_song_index_(0),
       next_playlist_handle_(1),
       next_song_handle_(1) {}
 
 XmpApp::~XmpApp() = default;
 
+// 0.3.3: the title's storage first. The handle word Xenia writes into that storage does not stay there (Burnout
+// Revenge's later plays read 96000000, FFFFFFFF and 00000000 from it, run xmp_trace1), and a stale word that
+// happened to equal another playlist's small handle would play the wrong song.
 XmpApp::Playlist* XmpApp::FindPlaylist(uint32_t playlist_handle, uint32_t storage_ptr) {
+  if (storage_ptr) {
+    Playlist* newest = nullptr;  // (the newest, should a storage have been reused)
+    for (auto& [handle, playlist] : playlists_) {
+      if (playlist->storage_ptr == storage_ptr && (!newest || handle > newest->handle)) newest = playlist;
+    }
+    if (newest) return newest;
+  }
   auto it = playlists_.find(playlist_handle);
   if (it != playlists_.end()) return it->second;
-  if (storage_ptr) {
-    for (auto& [handle, playlist] : playlists_) {
-      if (playlist->storage_ptr == storage_ptr) return playlist;
-    }
-  }
   return nullptr;
 }
 
@@ -169,16 +181,22 @@ void XmpApp::MusicFill(void* user, size_t client_index) {
   auto* self = static_cast<XmpApp*>(user);
   Music& m = *self->music_;
   float pcm[kFramePairs * 2] = {};
-  bool ended = false;
+  bool ended = false, failed = false;
   {
     std::lock_guard<std::mutex> lock(m.mutex);
-    if (m.stream && self->state_ == State::kPlaying) {
+    const bool playing = self->state_.load(std::memory_order_relaxed) == State::kPlaying;
+    if (m.stream && playing) {
       m.stream->Read(pcm, kFramePairs);
       if (m.stream->finished()) {
         ended = true;
         m.stream.reset();
         ++m.generation;
       }
+    } else if (!m.stream && playing && m.failed_generation && m.failed_generation == m.generation &&
+               --m.fail_frames <= 0) {
+      ended = failed = true;  // the song that did not load: given up on now
+      m.failed_generation = 0;
+      ++m.generation;
     }
   }
   const float gain = std::clamp(self->volume_, 0.0f, 1.0f) * m.gain.load(std::memory_order_relaxed);
@@ -194,7 +212,7 @@ void XmpApp::MusicFill(void* user, size_t client_index) {
     if (++frames == 1875) {
       if (windows++ < 30 && peak > 0.0f) {
         REXKRNL_INFO("XMP: music over 10 s: peak {:.3f}, RMS {:.4f}, gain {:.2f} (state {})", peak,
-                     std::sqrt(sum / (1875.0 * kFramePairs * 2)), gain, uint32_t(self->state_));
+                     std::sqrt(sum / (1875.0 * kFramePairs * 2)), gain, uint32_t(self->state_.load()));
       }
       frames = 0;
       sum = 0.0;
@@ -208,7 +226,7 @@ void XmpApp::MusicFill(void* user, size_t client_index) {
   }
   auto* audio_system = static_cast<rex::audio::AudioSystem*>(self->kernel_state_->emulator()->audio_system());
   audio_system->SubmitFrame(client_index, m.frame_ptr);
-  if (ended) self->MusicSongEnded();
+  if (ended) self->MusicSongEnded(failed);
 }
 
 void XmpApp::MusicStart(const Playlist* playlist, int song_index) {
@@ -228,10 +246,13 @@ void XmpApp::MusicStart(const Playlist* playlist, int song_index) {
   }
   if (!m.client || !playlist || song_index < 0 || size_t(song_index) >= playlist->songs.size()) return;
   const std::string path = rex::string::to_utf8(playlist->songs[song_index]->file_path);
+  REXKRNL_INFO("XMP: song '{}' started (song {} of {}, playlist {:08X})", path, song_index + 1,
+               playlist->songs.size(), playlist->handle);
   uint64_t generation;
   {
     std::lock_guard<std::mutex> lock(m.mutex);
     m.stream.reset();
+    m.failed_generation = 0;
     generation = ++m.generation;
   }
   // The song is read and opened away from the title's thread and the audio worker (a few MB from the card), by the
@@ -279,14 +300,22 @@ void XmpApp::MusicLoaderMain() {
       const auto ms =
           std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
       if (!stream) {
-        REXKRNL_WARN("XMP: song '{}' not played: {}", path, error);
+        // 0.3.3: the song counts as ended after a wait (it used to stay "playing" in silence for ever, so the
+        // title never asked for another).
+        std::lock_guard<std::mutex> lock(m.mutex);
+        const uint32_t delay_ms = XmpTitlePlayer::FailureDelayMs(++m.failures_in_a_row);
+        REXKRNL_WARN("XMP: song '{}' not played: {}; it ends in {} ms ({} failure(s) in a row)", path, error,
+                     delay_ms, m.failures_in_a_row);
+        if (m.generation == generation) {
+          m.failed_generation = generation;
+          m.fail_frames = std::max<int64_t>(1, int64_t(delay_ms * kFramesPerSecond / 1000.0));
+        }
         continue;
       }
-      if (XmpLog()) {
-        REXKRNL_INFO("XMP: song '{}' ({} Hz, {} channels) loaded in {} ms", path, stream->source_rate(),
-                     stream->source_channels(), ms.count());
-      }
+      REXKRNL_INFO("XMP: song '{}' ({} Hz, {} channels) loaded in {} ms", path, stream->source_rate(),
+                   stream->source_channels(), ms.count());
       std::lock_guard<std::mutex> lock(m.mutex);
+      m.failures_in_a_row = 0;
       if (m.generation == generation) m.stream = std::move(stream);
     }
   }
@@ -299,35 +328,29 @@ void XmpApp::MusicStop() {
   ++music_->generation;
 }
 
-// The audio worker thread, at a song's end: the next song by the playback behaviour, or the playlist's end.
-void XmpApp::MusicSongEnded() {
-  bool stopped = false;
-  {
-    auto global_lock = global_critical_region_.Acquire();
-    if (!active_playlist_ || state_ != State::kPlaying || active_playlist_->songs.empty()) return;
-    const int count = int(active_playlist_->songs.size());
-    int next = active_song_index_ + 1;
-    if (uint32_t(playback_mode_) == 1 && count > 1) {  // XMP_PLAYBACKMODE_SHUFFLE
-      static std::minstd_rand random(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()));
-      next = int(random() % uint32_t(count - 1));
-      if (next >= active_song_index_) ++next;
-    }
-    if (next >= count) {
-      if (uint32_t(repeat_mode_) == 1) {  // XMP_REPEATMODE_NOREPEAT: the playlist has been played
-        active_song_index_ = 0;
-        state_ = State::kIdle;
-        stopped = true;
-      } else {
-        next = 0;  // XMP_REPEATMODE_PLAYLIST
-      }
-    }
-    if (!stopped) {
-      active_song_index_ = next;
-      MusicStart(active_playlist_, next);
-    }
+// 0.3.3: what the player state asks for, done (under global_critical_region_).
+void XmpApp::Apply(const XmpTitlePlayer::Effects& effects) {
+  state_.store(static_cast<State>(uint32_t(player_.state())), std::memory_order_relaxed);
+  if (effects.start_song) {
+    MusicStart(active_playlist_, player_.song());  // (replaces what was playing)
+  } else if (effects.stop_song) {
+    MusicStop();
   }
-  if (XmpLog()) REXKRNL_INFO("XMP: song ended; {}", stopped ? "the playlist is done" : "the next one");
-  if (stopped) OnStateChanged();
+  if (effects.notify) OnStateChanged();
+}
+
+// The audio worker thread, at a song's end (or when a song that did not load is given up on): the next song by the
+// playback behaviour, or the playlist's end.
+void XmpApp::MusicSongEnded(bool failed) {
+  auto global_lock = global_critical_region_.Acquire();
+  if (!active_playlist_ || player_.state() != XmpTitlePlayer::State::kPlaying) return;
+  static std::minstd_rand random(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()));
+  const int ended = player_.song();
+  const auto effects = player_.SongEnded(uint32_t(random()));
+  REXKRNL_INFO("XMP: song {} of playlist {:08X} {}; {}", ended + 1, active_playlist_->handle,
+               failed ? "given up on" : "ended",
+               effects.start_song ? "the next one" : "the playlist is done");
+  Apply(effects);
 }
 
 X_HRESULT XmpApp::XMPGetStatus(uint32_t state_ptr) {
@@ -339,7 +362,7 @@ X_HRESULT XmpApp::XMPGetStatus(uint32_t state_ptr) {
 
   REXKRNL_TRACE("XMPGetStatus({:08X})", state_ptr);
   memory::store_and_swap<uint32_t>(memory_->TranslateVirtual(state_ptr),
-                                   static_cast<uint32_t>(state_));
+                                   static_cast<uint32_t>(state_.load(std::memory_order_relaxed)));
   return X_E_SUCCESS;
 }
 
@@ -444,75 +467,56 @@ X_HRESULT XmpApp::XMPPlayTitlePlaylist(uint32_t playlist_handle, uint32_t song_h
                  playlist->songs.size(), uint32_t(playback_mode_), uint32_t(repeat_mode_));
   }
   active_playlist_ = playlist;
-  active_song_index_ = index;
-  state_ = State::kPlaying;
-  MusicStart(playlist, index);
-  OnStateChanged();
+  Apply(player_.Play(playlist->songs.size(), index));
   kernel_state_->BroadcastNotification(kMsgPlaybackBehaviorChanged, 1);
   return X_E_SUCCESS;
 }
 
+// 0.3.3: XMPContinue and XMPPause notify only when they change the state. Burnout Revenge calls XMPContinue every
+// frame on some screens (175 calls in a race route on the PC, run xmp_trace1); each call broadcast the state, and
+// the game answers an idle notification by starting its next song (sub_822CB4F0).
 X_HRESULT XmpApp::XMPContinue() {
   REXKRNL_DEBUG("XMPContinue()");
-  if (state_ == State::kPaused) {
-    state_ = State::kPlaying;
-  }
-  OnStateChanged();
+  auto global_lock = global_critical_region_.Acquire();
+  Apply(player_.Continue());
   return X_E_SUCCESS;
 }
 
 X_HRESULT XmpApp::XMPStop(uint32_t unk) {
   assert_zero(unk);
   REXKRNL_DEBUG("XMPStop({:08X})", unk);
+  auto global_lock = global_critical_region_.Acquire();
   active_playlist_ = nullptr;  // ?
-  active_song_index_ = 0;
-  state_ = State::kIdle;
-  MusicStop();  // burnout-nx
-  OnStateChanged();
+  Apply(player_.Stop());  // burnout-nx: the song stopped too
   return X_E_SUCCESS;
 }
 
 X_HRESULT XmpApp::XMPPause() {
   REXKRNL_DEBUG("XMPPause()");
-  if (state_ == State::kPlaying) {
-    state_ = State::kPaused;
-  }
-  OnStateChanged();
+  auto global_lock = global_critical_region_.Acquire();
+  Apply(player_.Pause());
   return X_E_SUCCESS;
 }
 
 X_HRESULT XmpApp::XMPNext() {
   REXKRNL_DEBUG("XMPNext()");
-  if (!active_playlist_) {
-    return X_E_NOTFOUND;
-  }
-  if (active_playlist_->songs.empty()) return X_E_NOTFOUND;  // burnout-nx
-  state_ = State::kPlaying;
-  active_song_index_ = (active_song_index_ + 1) % active_playlist_->songs.size();
-  MusicStart(active_playlist_, active_song_index_);  // burnout-nx
-  OnStateChanged();
+  auto global_lock = global_critical_region_.Acquire();
+  if (!active_playlist_ || active_playlist_->songs.empty()) return X_E_NOTFOUND;
+  Apply(player_.Step(+1));  // burnout-nx: the song played too
   return X_E_SUCCESS;
 }
 
 X_HRESULT XmpApp::XMPPrevious() {
   REXKRNL_DEBUG("XMPPrevious()");
-  if (!active_playlist_) {
-    return X_E_NOTFOUND;
-  }
-  if (active_playlist_->songs.empty()) return X_E_NOTFOUND;  // burnout-nx
-  state_ = State::kPlaying;
-  if (!active_song_index_) {
-    active_song_index_ = static_cast<int>(active_playlist_->songs.size()) - 1;
-  } else {
-    --active_song_index_;
-  }
-  MusicStart(active_playlist_, active_song_index_);  // burnout-nx
-  OnStateChanged();
+  auto global_lock = global_critical_region_.Acquire();
+  if (!active_playlist_ || active_playlist_->songs.empty()) return X_E_NOTFOUND;
+  Apply(player_.Step(-1));  // burnout-nx: the song played too
   return X_E_SUCCESS;
 }
 
 void XmpApp::OnStateChanged() {
-  kernel_state_->BroadcastNotification(kMsgStateChanged, static_cast<uint32_t>(state_));
+  kernel_state_->BroadcastNotification(kMsgStateChanged,
+                                       static_cast<uint32_t>(state_.load(std::memory_order_relaxed)));
 }
 
 X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
@@ -577,6 +581,10 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       playback_mode_ = static_cast<PlaybackMode>(uint32_t(args->playback_mode));
       repeat_mode_ = static_cast<RepeatMode>(uint32_t(args->repeat_mode));
       unknown_flags_ = args->flags;
+      {
+        auto global_lock = global_critical_region_.Acquire();
+        player_.SetBehavior(uint32_t(args->playback_mode), uint32_t(args->repeat_mode));
+      }
       kernel_state_->BroadcastNotification(kMsgPlaybackBehaviorChanged, 0);
       return X_E_SUCCESS;
     }
@@ -658,10 +666,12 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       assert_zero(args->unk_ptr);
       REXKRNL_DEBUG("XMPGetInfo?({:08X}, {:08X})", uint32_t(args->unk_ptr),
                     uint32_t(args->info_ptr));  // burnout-nx: was an error line at every call
-      if (!active_playlist_ || size_t(active_song_index_) >= active_playlist_->songs.size()) {
+      auto global_lock = global_critical_region_.Acquire();
+      const int song_index = player_.song();
+      if (!active_playlist_ || size_t(song_index) >= active_playlist_->songs.size()) {
         return X_E_FAIL;
       }
-      auto& song = active_playlist_->songs[active_song_index_];
+      auto& song = active_playlist_->songs[song_index];
       memory::store_and_swap<uint32_t>(info + 0, song->handle);
       memory::store_and_swap<std::u16string>(info + 4 + 572 + 0, song->name);
       memory::store_and_swap<std::u16string>(info + 4 + 572 + 40, song->artist);
@@ -696,7 +706,10 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       }* args = memory_->TranslateVirtual<decltype(args)>(buffer_ptr);
       static_assert_size(decltype(*args), 12);
 
-      assert_true((args->xmp_client == 0x00000002 && args->controller == 0x00000000) ||
+      // burnout-nx 0.3.3: Burnout Revenge's XMPRestoreBackgroundMusic passes 4 when the controller it read before its
+      // override was not 0 (now that XMPGetPlaybackController reports 1).
+      assert_true((args->xmp_client == 0x00000002 &&
+                   (args->controller == 0x00000000 || args->controller == 0x00000004)) ||
                   (args->xmp_client == 0x00000000 && args->controller == 0x00000001));
       REXKRNL_DEBUG("XMPSetPlaybackController({:08X}, {:08X})", uint32_t(args->controller),
                     uint32_t(args->playback_client));
@@ -718,7 +731,13 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       assert_true(args->xmp_client == 0x00000002);
       REXKRNL_DEBUG("XMPGetPlaybackController({:08X}, {:08X}, {:08X})", uint32_t(args->xmp_client),
                     uint32_t(args->controller_ptr), uint32_t(args->locked_ptr));
-      memory::store_and_swap<uint32_t>(memory_->TranslateVirtual(args->controller_ptr), 0);
+      // burnout-nx 0.3.3: 1, the title is in control of the music, whenever its playlists are played for real
+      // (xmp_title_playback): a Switch has no music of the user's own to hand control to. Xenia always wrote 0
+      // (the user's music in control). Burnout Revenge reads it as "IsInControl" in its EA Trax menu, shows the
+      // song banner in a race (sub_822ADBA8), pauses the song and raises its own pause-menu sound (0.0 -> 1.0) in
+      // the pause menu (sub_822ADD90, sub_822ADEE8) only when it reads 1 here.
+      const uint32_t controller = REXCVAR_GET(xmp_title_playback) ? 1u : 0u;
+      memory::store_and_swap<uint32_t>(memory_->TranslateVirtual(args->controller_ptr), controller);
       memory::store_and_swap<uint32_t>(memory_->TranslateVirtual(args->locked_ptr), 0);
 
       if (!XThread::GetCurrentThread()->main_thread()) {
