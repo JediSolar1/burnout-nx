@@ -50,6 +50,7 @@ class CustomMusicStream {
   uint32_t source_channels() const;
   uint32_t source_bits() const;
   uint32_t decode_errors() const;
+  std::string Diagnostics() const;  // one line for the log (counters read without a lock: approximate)
 
  private:
   struct Impl;

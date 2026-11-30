@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -375,6 +376,10 @@ struct CustomMusicStream::Impl {
     return true;
   }
   std::vector<uint8_t> wav_left;  // a WAV sample frame cut by a chunk's end
+  // Diagnostics (0.4.0, the first Switch tests): parser calls, those that took and gave nothing, packets sent,
+  // a parser given up on.
+  uint64_t parses = 0, idle_parses = 0, packets = 0;
+  bool stuck = false;
 
   void SendPacket(const uint8_t* data, int size) {
     if (av_new_packet(packet, size) < 0) return;
@@ -424,7 +429,13 @@ struct CustomMusicStream::Impl {
       return true;
     }
     // FLAC: the parser cuts the bytes into frames for the decoder.
-    for (;;) {
+    for (uint32_t spins = 0;; ++spins) {
+      if (spins > 100000) {  // a parser that neither takes bytes nor gives frames: give the song up, never hang
+        ++errors;
+        stuck = true;
+        input_done = true;
+        return false;
+      }
       if (chunk_at >= chunk.size()) {
         bool underrun = false;
         if (!ReadChunk(&underrun)) {
@@ -453,7 +464,10 @@ struct CustomMusicStream::Impl {
         continue;
       }
       chunk_at += size_t(used);
+      ++parses;
+      if (used == 0 && out_size == 0) ++idle_parses;
       if (out_size > 0) {
+        ++packets;
         const size_t before = fifo.size();
         SendPacket(out, out_size);
         if (fifo.size() > before) return true;
@@ -557,5 +571,13 @@ uint32_t CustomMusicStream::source_rate() const { return impl_->h.rate; }
 uint32_t CustomMusicStream::source_channels() const { return impl_->h.channels; }
 uint32_t CustomMusicStream::source_bits() const { return impl_->h.bits; }
 uint32_t CustomMusicStream::decode_errors() const { return impl_->errors; }
+std::string CustomMusicStream::Diagnostics() const {
+  char b[160];
+  std::snprintf(b, sizeof(b), "%llu parses (%llu idle), %llu packets, %u errors, %u underruns%s, %zu samples waiting",
+                (unsigned long long)impl_->parses, (unsigned long long)impl_->idle_parses,
+                (unsigned long long)impl_->packets, impl_->errors, impl_->underruns, impl_->stuck ? ", parser stuck" : "",
+                impl_->fifo.size() / 2 - impl_->fifo_begin);
+  return b;
+}
 
 }  // namespace rex::audio

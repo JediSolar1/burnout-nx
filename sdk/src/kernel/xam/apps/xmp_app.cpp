@@ -324,6 +324,21 @@ void XmpApp::MusicLoaderMain() {
       }
       if (!custom || !custom->Prefetch()) break;
     }
+    {  // 0.4.0: a custom song's decoding, every 10 s for its first two minutes (the first Switch tests)
+      static auto last = std::chrono::steady_clock::now();
+      static int said = 0;
+      std::shared_ptr<rex::audio::CustomMusicStream> custom;
+      {
+        std::lock_guard<std::mutex> lock(m.mutex);
+        custom = m.custom;
+      }
+      const auto now = std::chrono::steady_clock::now();
+      if (custom && said < 12 && now - last > std::chrono::seconds(10)) {
+        last = now;
+        ++said;
+        REXKRNL_INFO("XMP: custom song: {}", custom->Diagnostics());
+      }
+    }
     for (;;) {
       std::string path, id;
       bool host = false;

@@ -381,3 +381,45 @@ debug log, menus and two race loads):
 Not in this version as far as the code shows: dedicated frontend themes in the EA Trax rotation (the game's own
 sounds, `sound\*.xwb`, go through its XAudio/XMA path, untouched here), music processing on boost or crash (no XMP
 call for it; `XMPSetVolume` fades are the game's and are applied).
+
+**Correction (2026-11-30, 0.4.0): "In control" is the other way round.** 0.3.3 answered
+`XMPGetPlaybackController` with 1. On the PC, the same route into Pause > Options shows MUSIC VOLUME selectable
+with 0 (0.3.2, run `cmp032_opts`) and greyed out, skipped by the cursor, with 1 (the 0.3.3 code, `jb_menu3`,
+`jb_pages2`): the game reads 1 as "the player's own music is in control" and hands the music volume to the system.
+So 1 is right only while a user's own soundtrack plays, which a Switch never has, and 0.4.0 answers 0 again
+(Xenia's value). What 0.3.3 said follows from 1 (the in-race banner of `sub_822ADBA8`, pausing the song in
+the pause menu) was never seen on a screen; with 0 the menus' TRAX box shows (0.3.2 capture of `xmp_trace1`) and the
+game pauses the song on its pausing screens (`sub_822ADD90` with +776 = 2, an XMPPause in `xmp_trace1` and
+`emu_trax1`). The other 0.3.3 fixes stand. 0.3.3's releases (b027, b028) carry the greyed MUSIC VOLUME.
+
+## The Jukebox mod and the MODS menu (2026-11-30, release 0.4.0)
+
+- **One music system.** The game keeps deciding when a song starts (its rotation, skips, pauses, fades); at each
+  `XMPPlayTitlePlaylist` XmpApp asks the Jukebox (`sdk/src/kernel/xam/apps/xmp_jukebox.cpp`, rules in
+  `jukebox_core.h`) which file to play. NORMAL answers "as asked" (0.3.3 exactly), SHUFFLE / CUSTOM TRACKS / ALL MUSIC
+  answer from a shuffled round of eligible songs. With nothing eligible the player parks: idle without a notice (the
+  game would ask again at once), and the notice is sent when songs come back (`XmpApp::JukeboxChanged`). A mode or
+  switch change that makes the playing song ineligible stops it (the game's next song is then the Jukebox's); while
+  paused, the song is silenced and skipped at XMPContinue, so a page never resumes a paused game's music.
+- **Own songs** (`sdk/src/audio/custom_music.cpp`): FLAC through FFmpeg's FLAC decoder and parser (turned on in
+  `sdk/thirdparty`), WAV parsed directly; the loader thread reads the file 1 MiB ahead, the audio worker decodes from
+  memory only (an underrun plays silence and is counted, it never blocks); the same cubic resampler as the game's
+  songs. The test FLAC (16-bit 44.1 kHz) played its 225.52 s to the end on the PC (`jb_pc1`).
+- **The banner and the TRAX box** read the game's song table (manager `0x8268748C`, `+236 + 12 n`: title, artist,
+  album pointers); for a Jukebox song the asked song's three pointers are pointed at our guest strings and put back at
+  the next song (`app/src/burnout_jukebox.cpp`). The strings live at `0xFB...` on the PC, so the check takes any
+  pointer from `0x40000000` up. Not yet seen on a screen (the box appears for seconds at a song's start).
+- **Pause > Options rows** (`app/src/burnout_menu_patch.cpp`): the package `pauseoptions` of `fe/InGame{SP,CR,GP,M2,MP}.bin`
+  gets an import of `b4Components/B4GameMenuOption` (the pause menu's own button), two placed buttons below MUSIC
+  VOLUME (JUKEBOX only while the Jukebox runs; MODS always), their init (label, tab index 2 and 3, focus manager) and
+  a frame script whose A handler calls `MenuScreenManager.SelectedOption(19010 / 19011)`. The constant table grows
+  in place (the strings after it move into the 3 KiB of padding before the next package, the 16-byte package trailer
+  moves to the new end); the movie's additions use its own free tail. Made at each start into `cache/menu_patch/fe/`
+  and laid over the game's files after the mods. The option dispatch `sub_821EC580` (both `SelectedOption`
+  bindings call it) is hooked for the two numbers (a full post-codegen pass made its callers call the hook). Crash
+  Tour (`InGameCT`, no B4GameMenuOption) and online pause menus are unchanged.
+- **The pages** (`app/src/burnout_mod_pages.cpp`) are the port's, drawn with ImGui shapes over the paused game. The
+  game's frame captures do not include them, so their look has not been checked in a capture; their behaviour has
+  (`mod_pages_test_keys`, below).
+- **Test aid:** `mod_pages_test_keys = "AUURRB"` presses keys on an open page, one every 0.8 s (a scripted pad
+  reaches the game, not the pages).

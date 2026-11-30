@@ -317,3 +317,26 @@ Resumed 01:09 after the pause. Runs `out/pc_runs/renut11` to `renut40`, builds `
   controller read 0); `XMPRestoreBackgroundMusic` now passes controller 4; 0 warnings, 0 XMP errors. Audio is
   muted in emulator runs: nothing was listened to. Everyday build (26 min). Releases `debug-beta-0.3.3` (guard,
   b027) and `release-candidate-0.3.3` (everyday, b028), neither run on a console when made.
+
+## 2026-11-30: the Jukebox mod and the MODS menu, release 0.4.0 (branch `claude/jukebox-040`, worktree `bnx-trax`)
+
+- The owner's console logs of 2026-11-29 23:29 (build stamp `e4e698a9fc+changes`, the uncommitted 0.3.3 tree of
+  both b027 and b028; the logs and `stacks_profile.flag` come from the debug kind, so most likely b027): assessed in
+  the 0.4.0 report; the profiler's "10.0 s" intervals ran up to 25.6 s (audout samples), which inflates its fps and CPU.
+- Host tests (`tools\run_sdk_tests.bat`): `jukebox_core_test`, `mod_rules_test`, `xmp_title_player_test` (with
+  Park; its control mode still fails 3 checks, as it must): all passed.
+- PC runs (Vulkan, test save, `app/out/pc/mods/jukebox` with the owner's test FLAC copied in, a 24-bit test tone, a
+  broken FLAC, a text file named .mp3 and a WAV copy of the FLAC):
+  - `jb_pc1` CUSTOM TRACKS: tone, FLAC (225 s, to its end), tone, FLAC; broken, unsupported and duplicate files
+    skipped with reasons. `jb_pc2` ALL MUSIC: an EA Trax song chosen. `jb_pc3`/`jb_pc4`: tags read right after the
+    ARTIST fix (twenty one pilots / The Contract / Breach - CD Edition).
+  - `jb_menu1`-`jb_menu3`: the prototype patch's JUKEBOX and MODS rows under MUSIC VOLUME, in the game's style,
+    taking the cursor. MUSIC VOLUME greyed out: traced to 0.3.3's controller = 1 by `cmp032_opts` (0.3.2 build,
+    MUSIC VOLUME selectable); reverted to 0. `jb_pages3`: the program's own patch (5 bundles), JUKEBOX opens the page;
+    test keys A U U R R B: `ea:00` off, SHUFFLE (song goes on), CUSTOM TRACKS (paused song silenced, skipped at
+    continue), back; `jukebox.ini` written. `jb_mods1`/`jb_mods2`: MODS page, A A A B: off, on, off, saved at once.
+    `jb_off1`: next start with the Jukebox off: not loaded, only the MODS row, the game's EA Trax. `jb_badini`: a
+    damaged `mods.ini` read with what it had and rewritten.
+- Converter (`mods/jukebox/tools/convert_tracks.py`): the test FLAC and a WAV copied byte for byte; an MP3 under a
+  Unicode folder name to 24-bit FLAC; an ALAC clip to 16-bit FLAC with identical decoded samples (MD5); `--rate 48000`
+  gives 48 kHz 16-bit; an existing output is skipped; a broken input is reported; the source's SHA-256 unchanged.
