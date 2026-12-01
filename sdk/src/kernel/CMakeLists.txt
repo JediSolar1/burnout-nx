@@ -28,6 +28,7 @@ set(REXKERNEL_SOURCES
     xam/apps/xgi_app.cpp
     xam/apps/xlivebase_app.cpp
     xam/apps/xmp_app.cpp
+    xam/apps/xmp_jukebox.cpp  # burnout-nx (2026-11-30): the Jukebox mod's song choice and library
 
     # XBDM subsystem - provides __imp__Xbdm* symbols
     xbdm/xbdm_module.cpp

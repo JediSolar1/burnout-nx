@@ -10,11 +10,14 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include <rex/kernel/xam/apps/xmp_jukebox.h>
+#include <rex/kernel/xam/apps/xmp_title_player.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/xam/app_manager.h>
 #include <rex/thread/mutex.h>
@@ -101,23 +104,31 @@ class XmpApp : public system::xam::App {
 
   // burnout-nx (2026-11-29, xmp_title_playback): the title playlists played for real. The songs are decoded on the
   // audio worker thread (a host client of the audio system, MusicFill) and loaded on a thread of their own.
+  // 0.3.3: the player's state lives in player_ (xmp_title_player.h); Apply carries out what it asks for.
   struct Music;
   Playlist* FindPlaylist(uint32_t playlist_handle, uint32_t storage_ptr);  // under global_critical_region_
+  void Apply(XmpTitlePlayer::Effects effects);                            // under global_critical_region_
   void MusicStart(const Playlist* playlist, int song_index);
+  // 0.4.0 (the Jukebox, xmp_jukebox.h): after a change of its mode, its switches or its library (any thread).
+  void JukeboxChanged();
+  void PublishJukeboxState();  // under global_critical_region_
+  bool parked_ = false;        // no eligible song: idle without a notice (global_critical_region_)
+  bool pending_skip_ = false;  // the paused song stopped being eligible: skipped at XMPContinue (same)
+  JukeboxSong jukebox_choice_;  // the Jukebox's answer for the song being started (same)
   void MusicStop();
-  void MusicSongEnded();
+  void MusicSongEnded(bool failed);
   void MusicLoaderMain();
   static void MusicFill(void* user, size_t client_index);
   std::unique_ptr<Music> music_;
 
-  State state_;
+  XmpTitlePlayer player_;                    // (global_critical_region_)
+  std::atomic<State> state_;                 // player_.state(), for the audio worker
   PlaybackClient playback_client_;
   PlaybackMode playback_mode_;
   RepeatMode repeat_mode_;
   uint32_t unknown_flags_;
   float volume_;
   Playlist* active_playlist_;
-  int active_song_index_;
 
   rex::thread::global_critical_region global_critical_region_;
   std::unordered_map<uint32_t, Playlist*> playlists_;

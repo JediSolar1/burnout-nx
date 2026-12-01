@@ -44,6 +44,18 @@ namespace blur {
 
 // The menu's fonts (the console's own shared font at two sizes, on the Switch); from the app's OnConfigureFonts.
 void AddGameMenuFonts(ImFontAtlas* atlas);
+// burnout-nx (2026-11-30): the menu's font and its size for this display (the mod pages draw with it).
+ImFont* GameMenuFont(const ImGuiIO& io, float* size);
+
+// burnout-nx (2026-11-30, 0.4.1): the game's own menus open this one on a tab (their EXTERNAL SETTINGS and
+// ACHIEVEMENTS rows). Any thread; it opens at the next frame, or changes tab when already open. Opened this way, B
+// closes it too (back to the game's menu, its row still chosen) and the game's menus are not drawn under it.
+enum class GameMenuPage { kSettings, kAchievements };
+void RequestGameMenu(GameMenuPage page);
+// Whether the menu, opened from a game menu's row, covers the game's menus now (the menus' draw hook asks).
+bool GameMenuCoveringGame();
+// Whether the menu is open (or opening, or waiting for its buttons' release): the pad is its own then.
+bool GameMenuShown();
 
 class GameMenuDialog : public rex::ui::ImGuiDialog {
  public:
@@ -55,7 +67,7 @@ class GameMenuDialog : public rex::ui::ImGuiDialog {
 
   // The F8 bind (the UI thread): opens the menu, or closes it when open.
   void Toggle();
-  bool WantsFrame() const override { return state_ != State::kClosed; }
+  bool WantsFrame() const override;
 
   // One choice of a setting: its text, its value as the key takes it (SetFlagByName) and as the file writes it.
   struct Choice {
@@ -113,6 +125,8 @@ class GameMenuDialog : public rex::ui::ImGuiDialog {
   std::vector<Setting> controls_[4];
   bool loaded_ = false;
   float row_height_ = 0.0f;
+  bool from_game_ = false;   // opened by a game menu's row (RequestGameMenu): B closes it as well
+  double opened_at_ = 0.0;   // ImGui time of that opening (game_menu_test_close)
 };
 
 // banjo-nx (2026-11-19, the user: "the menu ... to have all the current items in the toml exposed to the user from

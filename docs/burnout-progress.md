@@ -269,3 +269,123 @@ Resumed 01:09 after the pause. Runs `out/pc_runs/renut11` to `renut40`, builds `
   `3 3 3 3 3 3 3 3 3 3 3`, car select showed the Alienware car with CARS WON 14 / 89 (the save had 3), the race
   started with it.
 
+
+## 2026-11-29 matte cars (branch claude/project-thread-awetfw)
+
+- Capture first: `tools/rdc_cubes_bound.py` (new) over `out/rdc/sky3/race.rdc` frames 2-3: the 30 car paint and
+  glass draws of the frame sample bindless cube slot 2, the 1x1 null cube (all zero); the six reflection faces go by
+  `vkCmdCopyImage` into one 2D 128x128 image (texture 4233), and no 128x128 cube exists. `rdc_bindings.py` on two
+  car draws: their cube read is table index 2 (null).
+- PC runs (Vulkan, `out/race_script.txt`, the test save): `cube1` (diagnostic build, cube binds only: no line, so
+  no fetch constant said cube), `cube2` (cube and 128x128 binds logged): the reflection texture's fetch constant
+  reads 128x128x6, dimension 2D (`dword5` 0x200). The game's `SetTextureHeader` and `GetType` read from the generated
+  code: type 5 is this XDK's cube (notes, "Cube textures made through CreateTexture").
+- Fix in `hooks/resource.cpp`, PC build, run `cubefix1` (240 s): log line "first texture header of resource type 5
+  (128x128x6 ...): dimension 3", the cube fetch now bound as a 6-layer cube (slot 115, dimension 3); car paint
+  glossy, rear window reflecting (`out/pc_runs/cubefix_ab`, the same frame of `cube1` and `cubefix1` at 180 s).
+  Other resource types seen: 3 (2D) and 8 (one 32x32x32 array texture). No error lines besides the known ones.
+- Switch guard build (`app/out/switch-guard`, 22:08 CST, NRO SHA-256 `2C49DBC62A92...`). Ryujinx `emu_cube20` (300 s,
+  `out/emu_cube20.toml` = `emu_sync19` plus `burnout_renut_diag_cube = 8`): the race reached (its pause menu), 0 error
+  lines, 0 guard differences; the type-5 header made as a cube and its fetch bound as a 6-layer cube (dimension 3).
+  The 3D scene itself is black in Ryujinx as always (issue 5, emulator only), so the paint cannot be judged there.
+  Packed as `debug-beta-0.3.2` for the owner's console test.
+- Console (the owner, a second Switch without sys-botbase; logs in `out/console_runs/hw_cube1`): `renut_040` is
+  debug-beta-0.3.2 (8.5 minutes, races, 0 error lines, the type-5 cube line); the owner: "cars look good". Then
+  release-candidate-0.3.2 from the everyday build (archive b026), not itself run on a console when made.
+
+## 2026-11-29 (evening): EA Trax rotation, release 0.3.3 (branch `claude/eatrax-033`, worktree `bnx-trax`)
+
+- Testers of 0.3.2: "too little variety, the menu music goes on in the race". Read the game's EA Trax manager in the
+  recompiled code (findings in `burnout-notes.md`, "EA Trax"): one rotation for menus and races, per-song on/off and
+  shuffle only, songs change at a song's end or a skip.
+- PC `xmp_trace1` (0.3.2 PC build, 900 s, `out/race_script_long.txt`, debug log): songs 04, 03, 18, 33 one after
+  another at each song's end (about 3 minutes each), none at race load or start; 175 `XMPContinue` calls each
+  broadcast a state change; later plays read stale handles (96000000, FFFFFFFF, 00000000) from the title's storage.
+  The console log `renut_040` (0.3.2) also has a song ending at 22:23:11 and music after it.
+- Changes: `sdk/include/rex/kernel/xam/apps/xmp_title_player.h` (new, the player state), `xmp_app.h/.cpp`
+  (controller 1, notify on change only, missing songs end after 2-60 s, lookup by storage first, song log lines),
+  host test `sdk/tests/xmp_title_player_test.cpp` in `tools/run_sdk_tests.bat` (and the compiler path quoted there).
+  Host test: all passed; its `control` mode (0.3.2's behaviours) fails 3 checks, as it must.
+- PC build (fresh worktree, 32 min). `trax_pc1` (900 s, same route, debug log): songs 20, 38, 23, 16 at each song's
+  end across menus and the race; 364 `XMPContinue` calls and 7 state notifications (4 plays, 3 ends); 0 `[warn]`;
+  one `[error]`, an FFmpeg XMA line of the game's own sounds (seen before this change). `trax_missing1` (840 s, a
+  test game root with the odd-numbered songs removed and `02.wma` replaced by junk; 0 errors): 16 played, 29
+  missing given up on after 2 s, 18 played, 35 missing given up on after 2 s, 00 played.
+- Switch guard build (33 min) and Ryujinx `emu_trax1` (480 s, `out/emu_trax.toml` = `emu_cube20` without the cube
+  log, debug log; the script presses START and A in turn): the race reached; 19.wma then 32.wma at its end; 18
+  `XMPPause` calls from the race's pause menu, each followed by `XMPContinue` (0.3.2 never paused there: the
+  controller read 0); `XMPRestoreBackgroundMusic` now passes controller 4; 0 warnings, 0 XMP errors. Audio is
+  muted in emulator runs: nothing was listened to. Everyday build (26 min). Releases `debug-beta-0.3.3` (guard,
+  b027) and `release-candidate-0.3.3` (everyday, b028), neither run on a console when made.
+
+## 2026-11-30: the Jukebox mod and the MODS menu, release 0.4.0 (branch `claude/jukebox-040`, worktree `bnx-trax`)
+
+- The owner's console logs of 2026-11-29 23:29 (build stamp `e4e698a9fc+changes`, the uncommitted 0.3.3 tree of
+  both b027 and b028; the logs and `stacks_profile.flag` come from the debug kind, so most likely b027): assessed in
+  the 0.4.0 report; the profiler's "10.0 s" intervals ran up to 25.6 s (audout samples), which inflates its fps and CPU.
+- Host tests (`tools\run_sdk_tests.bat`): `jukebox_core_test`, `mod_rules_test`, `xmp_title_player_test` (with
+  Park; its control mode still fails 3 checks, as it must): all passed.
+- PC runs (Vulkan, test save, `app/out/pc/mods/jukebox` with the owner's test FLAC copied in, a 24-bit test tone, a
+  broken FLAC, a text file named .mp3 and a WAV copy of the FLAC):
+  - `jb_pc1` CUSTOM TRACKS: tone, FLAC (225 s, to its end), tone, FLAC; broken, unsupported and duplicate files
+    skipped with reasons. `jb_pc2` ALL MUSIC: an EA Trax song chosen. `jb_pc3`/`jb_pc4`: tags read right after the
+    ARTIST fix (twenty one pilots / The Contract / Breach - CD Edition).
+  - `jb_menu1`-`jb_menu3`: the prototype patch's JUKEBOX and MODS rows under MUSIC VOLUME, in the game's style,
+    taking the cursor. MUSIC VOLUME greyed out: traced to 0.3.3's controller = 1 by `cmp032_opts` (0.3.2 build,
+    MUSIC VOLUME selectable); reverted to 0. `jb_pages3`: the program's own patch (5 bundles), JUKEBOX opens the page;
+    test keys A U U R R B: `ea:00` off, SHUFFLE (song goes on), CUSTOM TRACKS (paused song silenced, skipped at
+    continue), back; `jukebox.ini` written. `jb_mods1`/`jb_mods2`: MODS page, A A A B: off, on, off, saved at once.
+    `jb_off1`: next start with the Jukebox off: not loaded, only the MODS row, the game's EA Trax. `jb_badini`: a
+    damaged `mods.ini` read with what it had and rewritten.
+- Converter (`mods/jukebox/tools/convert_tracks.py`): the test FLAC and a WAV copied byte for byte; an MP3 under a
+  Unicode folder name to 24-bit FLAC; an ALAC clip to 16-bit FLAC with identical decoded samples (MD5); `--rate 48000`
+  gives 48 kHz 16-bit; an existing output is skipped; a broken input is reported; the source's SHA-256 unchanged.
+- Switch guard and everyday builds; Ryujinx (guard build, `out/emu_trax.toml`, CUSTOM TRACKS): `emu_jb1` the menu patch
+  made at start (5 bundles), the library read (2 songs, 217 ms), the FLAC opened (156 ms) but no music level was logged
+  in the following minute; `emu_jb2` (the WAV tone only) played and advanced; after adding decode diagnostics and a
+  guard against a parser that neither takes nor gives (`5a7b6b1c`), `emu_jb3` and `emu_jb4` played the FLAC (levels
+  logged every 10 s, 0 underruns, 0 decode errors). The silence of `emu_jb1` was not reproduced; cause open.
+  Releases `debug-beta-0.4.0` (b029) and `release-candidate-0.4.0` (b030), with `mods/jukebox/` (no songs), neither
+  run on a console when made. Audio is muted in these runs: nothing was listened to.
+
+## 2026-11-30 (afternoon): the second-Options crash, the menus' rows, release 0.4.1 (branch `claude/jukebox-040`, `bnx-trax`)
+
+- **The owner's logs (0.4.0 on the console).** Nine sessions of build `5a7b6b1ca0`; six end in `[bad call] target
+  00000000 lr 8243D618` after a second Pause > Options, one of them with the Jukebox off (`mods.ini`, restarted) and
+  one with no page ever opened. All seven abort records symbolised against the build folders' ELFs, whose code
+  segments are byte for byte those of the packaged 0.4.0 NROs: `InvalidFunctionTrap` <- `__imp__sub_8243CE50`.
+- **Reproduced on the PC** (`cr_pc1`, Jukebox off): Options three times, the same fatal call on a later opening.
+  Root cause and fix: `docs/burnout-notes.md`, "0.4.1: the second Options crash". `tools/apt_check.py`: every package
+  of the 30 shipped FE bundles keeps the loader's rule; 0.4.0's patched `pauseoptions` broke it (478 elements, 446
+  constants).
+- **PC runs on the fix (reproduced on this revision):** `cr_pc2` (the repro, Jukebox off: three openings, no fatal);
+  `soak_on2` (Jukebox on: 22 Options openings, each followed by RETRY, the event's intro and 8 s of driving; in turn
+  plain, MODS page, EXTERNAL SETTINGS, ACHIEVEMENTS, JUKEBOX page with LT pressed four times: modes stepped CUSTOM >
+  ALL MUSIC > NORMAL > SHUFFLE > CUSTOM each time; 0 fatal); `cfg_off` (Jukebox off after a Jukebox-on cache: the
+  stamp differed, files made again without JUKEBOX, `[jukebox] ... not loaded`; MODS and EXTERNAL SETTINGS opened; 0
+  fatal); `dd_probe` (the Jukebox folder absent, `mods.ini` still `jukebox = on`: the line dropped, nothing of the
+  Jukebox started); `dd_test1/2` (Driver Details > Settings: EXTERNAL SETTINGS and ACHIEVEMENTS open the game menu
+  on the right tab and come back; the screen opened four times; rows moved into the hidden AUDIO OUTPUT slot after
+  `dd_test1`'s capture showed a gap). Captures show the game's menus hidden while a page is up. Pages and the game
+  menu are ImGui: the game's captures do not include them, so their look was not checked in a capture; their
+  behaviour was, through `mod_pages_test_keys` and `game_menu_test_close`.
+- **Seen on screen (PC):** the front end's EA Trax box named a custom song ("My Test Tone"), the banner patch's first
+  sighting.
+- **Ryujinx** (`emu_menu3`, guard build b031): menus patched on the emulated SD (version 3), the game's icons read,
+  the Jukebox on with 2 custom songs, Pause > Options opened four times with all six rows shown; 0 fatal. The scripted
+  MODS opening there did not land (the emulator's timing); not repeated.
+- **Builds:** b031 guard `01EBDD52...`, b032 everyday `CD36A43C...` (commit `8d3e3edf`). Releases debug-beta-0.4.1 and
+  release-candidate-0.4.1. Not run on a console: that needs the owner's go-ahead.
+
+## 2026-11-30 (evening): 0.4.1 on the console used the game's own menus; release 0.4.2
+
+- **The owner's logs (release-candidate-0.4.1, renut_011 to 013):** the Jukebox mod loaded and played, the game menu
+  opened, but every start logged `[menu] cache/menu_patch could not be emptied: the game's own menus are used`, so no
+  JUKEBOX, MODS, EXTERNAL SETTINGS or ACHIEVEMENTS rows. The card held 0.4.0's `cache/menu_patch`; on the Switch
+  `std::filesystem::remove_all` left it (0.4.0 ignored that and overwrote its files). The PC, and Ryujinx's SD,
+  removed the folder, so no test before saw it.
+- **Fix (`c0693cee`):** the folder is emptied file by file, a bundle that stays is overwritten, and only an old copy
+  that can be neither removed nor replaced stops the overlay. Checked on the PC (`stale_pc`) and in Ryujinx
+  (`emu_stale`) starting over an old folder with stray files: 6 menus made, strays removed. That the Switch's own
+  file system now gets through is still for the console to show.
+- **Builds:** b033 guard, b034 everyday. Releases debug-beta-0.4.2 and release-candidate-0.4.2.

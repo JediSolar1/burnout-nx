@@ -35,3 +35,14 @@
    VC-1 decoders (config_masseffect_wmv3.h), whose sources sdk/thirdparty/CMakeLists.txt always compiled; culdcept-nx,
    banjo-nx, vivapinata-nx and nights-nx include it here the same way. */
 #include "config_masseffect_wmv3.h"
+
+/* burnout-nx (2026-11-30, the Jukebox mod): FLAC, for the player's own songs (sdk/src/audio/custom_music.cpp). Its
+   sources (flacdec, flac, flacdata, flacdsp, flac_parser, golomb) are listed in sdk/thirdparty/CMakeLists.txt. */
+#undef CONFIG_FLAC_DECODER
+#define CONFIG_FLAC_DECODER 1
+#undef CONFIG_FLAC_PARSER
+#define CONFIG_FLAC_PARSER 1
+#undef CONFIG_FLACDSP
+#define CONFIG_FLACDSP 1
+#undef CONFIG_GOLOMB
+#define CONFIG_GOLOMB 1

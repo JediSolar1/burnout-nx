@@ -2232,7 +2232,7 @@ void TransitionTextureLocked(HostTexture *texture, plume::RenderTextureLayout la
   texture->layout = layout;
 }
 
-TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetch, BindEffects *fx) {
+static TextureBinding BindTextureLockedImpl(u32 texture_va, const TextureFetch &device_fetch, BindEffects *fx) {
   TextureBinding binding;
   binding.dimension = HostDimension(device_fetch);
   binding.slot = NullSlot(binding.dimension);
@@ -2573,6 +2573,57 @@ TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetc
   binding.stacked = t.stacked;
   binding.scale = t.scale;
   binding.lod_scale = t.extra_levels ? t.scale : RenderScale{};
+  return binding;
+}
+
+// burnout-nx (2026-11-29, the matte cars): burnout_renut_diag_cube lines (0 = off) about cube fetches: each cube
+// fetch's address, its header's and the device's description, what is at its page in the resolve targets and the
+// texture table, and the binding it got (the 1x1 null cube or a host texture, and of which dimension).
+REXCVAR_DEFINE_INT32(burnout_renut_diag_cube, 0, "Burnout/Renut",
+                     "Diagnostic: log this many distinct cube texture binds ([cube]: fetch, resolve destination at its "
+                     "page, binding). 0 = off")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetch, BindEffects *fx) {
+  TextureBinding binding = BindTextureLockedImpl(texture_va, device_fetch, fx);
+  static const int32_t diag_cube = REXCVAR_GET(burnout_renut_diag_cube);
+  if (diag_cube > 0 && device_fetch.Dimension() == TextureDimension::Cube) [[unlikely]] {
+    static std::vector<uint64_t> seen;
+    const uint64_t key = uint64_t(texture_va) << 32 | binding.slot << 2 | u32(binding.dimension);
+    if (int32_t(seen.size()) < diag_cube && std::find(seen.begin(), seen.end(), key) == seen.end()) {
+      seen.push_back(key);
+      const auto *header = (texture_va & 3u) || !texture_va ? nullptr : GuestPtr<const d3d::BaseTexture>(texture_va);
+      TextureFetch hf = header ? TextureFetch::FromHeader(header->Format) : TextureFetch{};
+      u32 dw, dh, dd, hw = 0, hh = 0, hd = 0;
+      device_fetch.Size(dw, dh, dd);
+      if (header && hf.IsTexture())
+        hf.Size(hw, hh, hd);
+      std::string at_page = "none";
+      if (auto it = g_resolve_targets.find(device_fetch.BasePage()); it != g_resolve_targets.end() && it->second) {
+        const HostTexture &r = *it->second;
+        at_page = fmt::format("{:08X} {}x{} dim {} layers {} fmt {} desc {:08X} {:08X} {:08X}", r.guest_va, r.width,
+                              r.height, u32(r.dimension), r.depth, u32(r.guest_format), r.desc[1], r.desc[2],
+                              r.desc[5]);
+      }
+      std::string own = "none";
+      if (texture_va && !(texture_va & 3u)) {
+        if (auto it = g_textures.find(texture_va); it != g_textures.end() && it->second) {
+          const HostTexture &t = *it->second;
+          own = fmt::format("{}x{} dim {} layers {} gpu_written {} uploaded {} texture {}", t.width, t.height,
+                            u32(t.dimension), t.depth, t.gpu_written, t.uploaded, t.texture ? "yes" : "no");
+        }
+      }
+      RGPU_INFO("[cube] frame {}: fetch {:08X}: device {}x{}x{} fmt {} tiled {} page {:05X} mips {:05X} packed {} "
+                "desc {:08X} {:08X} {:08X} {:08X} {:08X} {:08X}; header {} {}x{}x{} dim {} page {:05X}; resolve dest "
+                "at its page: {}; own texture: {}; bound slot {}{} dim {}",
+                g_frame, texture_va, dw, dh, dd, u32(device_fetch.Format()), device_fetch.Tiled(),
+                device_fetch.BasePage(), device_fetch.MipPage(), device_fetch.PackedMips(), device_fetch.dword[0],
+                device_fetch.dword[1], device_fetch.dword[2], device_fetch.dword[3], device_fetch.dword[4],
+                device_fetch.dword[5], header ? "yes" : "no", hw, hh, hd, header ? u32(hf.Dimension()) : 0u,
+                header ? hf.BasePage() : 0u, at_page, own, binding.slot,
+                binding.slot == kNullTextureCubeSlot ? " (null cube)" : "", u32(binding.dimension));
+    }
+  }
   return binding;
 }
 

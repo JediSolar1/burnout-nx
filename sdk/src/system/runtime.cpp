@@ -13,6 +13,7 @@
 #include <rex/cvar.h>
 #include <rex/filesystem/devices/host_path_device.h>
 #include <rex/filesystem/devices/null_device.h>
+#include <rex/filesystem/mods.h>
 #include <rex/filesystem/vfs.h>
 #include <rex/logging.h>
 #include <rex/perf/counter.h>
@@ -330,6 +331,10 @@ bool Runtime::SetupVfs() {
     REXSYS_ERROR("Runtime::SetupVfs: Failed to initialize host path device");
     return false;
   }
+  // burnout-nx (2026-11-27): the mods that are on, laid over the game's files (rex/filesystem/mods.h). After
+  // Initialize, so the VFS index on the SD stays the game folder's alone.
+  rex::filesystem::ApplyMods(device.get());
+  rex::filesystem::ApplyGeneratedFiles(device.get());  // burnout-nx (2026-11-30): a program's generated files
   if (!file_system_->RegisterDevice(std::move(device))) {
     REXSYS_ERROR("Runtime::SetupVfs: Failed to register host path device");
     return false;

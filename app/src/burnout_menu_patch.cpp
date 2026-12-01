@@ -1,0 +1,909 @@
+// burnout-nx (2026-11-30, release 0.4.0): JUKEBOX and MODS rows in the game's own Pause > Options menu.
+//
+// The pause menus are Apt (EA's Flash) movies in the in-game FE bundles (fe/InGame*.bin): a bundle of named packages
+// (magic 9592E537), each an Apt movie ("Apt Data:7", big endian, the layout OpenSAGE documents) and its constant file.
+// The package "pauseoptions" places two volume rows (EFFECTS VOLUME, MUSIC VOLUME). At start, before the game runs,
+// this reads the player's own bundles through the game folder's device, adds to each one's pauseoptions:
+//   - an import of b4Components/B4GameMenuOption (the button the pause menu itself uses: CONTINUE, OPTIONS, ...),
+//   - one placed button a row below MUSIC VOLUME for JUKEBOX (only when the Jukebox mod runs) and one for MODS (always,
+//     so mod management never depends on an optional mod), each with the init the pause menu's buttons have,
+//   - a frame script whose A handler calls MenuScreenManager.SelectedOption(19010 or 19011);
+// writes the bundles to cache/menu_patch/fe/ next to the program and lays that folder over the game's files the way a
+// mod is laid (rex::filesystem::SetGeneratedFiles). The game's own files are never changed; the copies are made from
+// the player's files on their device and are not distributed. The hook on the game's option dispatch
+// (sub_821EC580, MenuScreenManager.SelectedOption of every screen) opens the port's pages for those two numbers.
+// Crash Tour's bundle (InGameCT) has no B4GameMenuOption to import and online play has its own menu: both unchanged.
+#include "burnout_menu_patch.h"
+
+#include <algorithm>
+#include <atomic>
+#include <climits>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+#include <rex/filesystem.h>
+#include <rex/filesystem/devices/host_path_device.h>
+#include <rex/filesystem/entry.h>
+#include <rex/filesystem/file.h>
+#include <rex/filesystem/mods.h>
+#include <rex/graphics/pipeline/texture/util.h>
+#include <rex/hook.h>
+#include <rex/logging.h>
+#include <rex/platform.h>
+#include <rex/ppc/func.h>
+
+#include "burnout_mod_pages.h"
+#include "game_menu.h"
+
+namespace burnout::menu_patch {
+
+// Guest memory as the hooks see it (the PC build maps 0xE0000000 and up a page further, as burnout_dlc_unlock.cpp).
+static uint8_t* GuestHost(uint8_t* base, uint32_t va) {
+#if REX_PLATFORM_WIN32
+  return base + va + (va >= 0xE0000000u ? 0x1000u : 0u);
+#else
+  return base + va;
+#endif
+}
+static uint32_t GuestWord(uint8_t* base, uint32_t va) {
+  uint32_t v;
+  std::memcpy(&v, GuestHost(base, va), 4);
+  return __builtin_bswap32(v);
+}
+static void GuestHalfAdd(uint8_t* base, uint32_t va, int add) {
+  uint16_t v;
+  std::memcpy(&v, GuestHost(base, va), 2);
+  v = uint16_t(__builtin_bswap16(v) + add);
+  v = __builtin_bswap16(v);
+  std::memcpy(GuestHost(base, va), &v, 2);
+}
+
+namespace {
+
+constexpr uint32_t kJukeboxOption = 19010;
+constexpr uint32_t kModsOption = 19011;
+constexpr uint32_t kExternalSettingsOption = 19012;
+constexpr uint32_t kAchievementsOption = 19013;
+constexpr float kRowX = 217.8f;  // the pause menu's buttons' x
+
+uint32_t U32(const std::vector<uint8_t>& b, size_t o) {
+  return (uint32_t(b[o]) << 24) | (uint32_t(b[o + 1]) << 16) | (uint32_t(b[o + 2]) << 8) | b[o + 3];
+}
+void P32(std::vector<uint8_t>& b, size_t o, uint32_t v) {
+  b[o] = uint8_t(v >> 24);
+  b[o + 1] = uint8_t(v >> 16);
+  b[o + 2] = uint8_t(v >> 8);
+  b[o + 3] = uint8_t(v);
+}
+void PF(std::vector<uint8_t>& b, size_t o, float f) {
+  uint32_t v;
+  std::memcpy(&v, &f, 4);
+  P32(b, o, v);
+}
+float F32(const std::vector<uint8_t>& b, size_t o) {
+  const uint32_t v = U32(b, o);
+  float f;
+  std::memcpy(&f, &v, 4);
+  return f;
+}
+std::string CStr(const std::vector<uint8_t>& b, size_t o) {
+  std::string s;
+  while (o < b.size() && b[o]) s += char(b[o++]);
+  return s;
+}
+
+struct Fail {
+  std::string why;
+};
+
+// ActionScript for Apt: operands on 4-byte boundaries, pushes through arrays of constant indices.
+struct Asm {
+  uint32_t base;
+  std::vector<uint8_t> b;
+  std::vector<std::pair<size_t, std::vector<uint32_t>>> fix;
+  explicit Asm(uint32_t at) : base(at) {}
+  void Align() {
+    while (b.size() % 4) b.push_back(0);
+  }
+  void Op(uint8_t c) { b.push_back(c); }
+  void Word(uint32_t v) {
+    for (int i = 3; i >= 0; --i) b.push_back(uint8_t(v >> (i * 8)));
+  }
+  void Push(std::vector<uint32_t> consts) {
+    Op(0x96);
+    Align();
+    Word(uint32_t(consts.size()));
+    fix.push_back({b.size(), std::move(consts)});
+    Word(0);
+  }
+  template <typename Body>
+  void Function(Body body, uint32_t empty) {  // DefineFunction2, no name or arguments, register 1 = _global
+    Op(0x8E);
+    Align();
+    Word(empty);
+    Word(0);
+    for (uint8_t x : {2, 0x01, 0x2A, 0}) b.push_back(x);
+    Word(empty);
+    const size_t size_at = b.size();
+    Word(0);
+    Word(0x98765432);
+    Word(0x12345678);
+    const size_t start = b.size();
+    body(*this);
+    const uint32_t size = uint32_t(b.size() - start);
+    for (int i = 0; i < 4; ++i) b[size_at + i] = uint8_t(size >> ((3 - i) * 8));
+  }
+  std::vector<uint8_t> Finish() {
+    // One array per push, never shared: the game's loader turns each array's indices into pointers in place.
+    Align();
+    for (auto& [at, consts] : fix) {
+      const uint32_t here = base + uint32_t(b.size());
+      for (int i = 0; i < 4; ++i) b[at + i] = uint8_t(here >> ((3 - i) * 8));
+      for (uint32_t c : consts) Word(c);
+    }
+    return b;
+  }
+};
+constexpr uint8_t kGetVar = 0x1C, kGetMember = 0x4E, kSetVar = 0x1D, kCallMethod = 0x52, kPop = 0x17, kEnd = 0x00;
+
+struct Row {
+  std::string name, label;
+  uint32_t option;
+};
+
+struct Const {
+  uint32_t type, value;
+  std::string text;  // a new string
+  bool fresh = false;
+};
+
+// Every push (0x96) and constant pool (0x88) element of a movie, as the offset of its word in b, in the order the
+// game's loader and unloader visit them (sub_82460C00 / sub_82461060 over the characters, sub_8247F028 /
+// sub_8247E790 over each sprite's or movie's frames, sub_8243CE50 over one action stream).
+std::vector<size_t> PushElements(const std::vector<uint8_t>& b, size_t apt, size_t movie) {
+  std::vector<size_t> out;
+  auto in = [&](size_t o, size_t n) {
+    if (o + n > b.size()) throw Fail{"a movie offset leaves the bundle"};
+  };
+  auto walk = [&](uint32_t off) {
+    if (!off) return;
+    size_t p = apt + off;
+    for (;;) {
+      in(p, 1);
+      const uint8_t op = b[p++];
+      if (!op) return;
+      auto aligned = [&](size_t n) {
+        const size_t q = apt + ((p - apt + 3) & ~size_t(3));
+        in(q, n);
+        p = q + n;
+        return q;
+      };
+      switch (op) {
+        case 0xA2: case 0xAE: case 0xAF: case 0xB0: case 0xB1: case 0xB2: case 0xB3: case 0xB5:
+          p += 1;
+          break;
+        case 0xA3: case 0xB6:
+          p += 2;
+          break;
+        case 0xB4: case 0xB7:
+          p += 4;
+          break;
+        case 0xA1: case 0xA4: case 0xA5: case 0xA6: case 0xA7: case 0x99: case 0x9D: case 0xB8:
+        case 0x81: case 0x87: case 0x9F: case 0x8B: case 0x8C: case 0x94:
+          aligned(4);
+          break;
+        case 0x83: aligned(8); break;
+        case 0x9B: aligned(24); break;
+        case 0x8E: aligned(28); break;  // DefineFunction2: the body follows inline
+        case 0x8F: aligned(20); break;
+        case 0x88: case 0x96: {
+          const size_t q = aligned(8);
+          const uint32_t n = U32(b, q), arr = U32(b, q + 4);
+          in(apt + arr, size_t(n) * 4);
+          for (uint32_t k = 0; k < n; ++k) out.push_back(apt + arr + k * 4);
+          break;
+        }
+        default:
+          break;  // no operand
+      }
+    }
+  };
+  auto frames = [&](size_t fr) {
+    const uint32_t n = U32(b, fr), ptr = U32(b, fr + 4);
+    for (uint32_t f = 0; f < n; ++f) {
+      const uint32_t ni = U32(b, apt + ptr + f * 8), items = U32(b, apt + ptr + f * 8 + 4);
+      for (uint32_t i = 0; i < ni; ++i) {
+        const size_t it = apt + U32(b, apt + items + i * 4);
+        in(it, 64);
+        switch (U32(b, it)) {
+          case 1: walk(U32(b, it + 4)); break;
+          case 8: walk(U32(b, it + 8)); break;
+          case 3:
+            if (const uint32_t poa = U32(b, it + 60)) {
+              const uint32_t m = U32(b, apt + poa), list = U32(b, apt + poa + 4);
+              for (uint32_t k = 0; k < m; ++k) walk(U32(b, apt + list + k * 12 + 8));
+            }
+            break;
+          default: break;
+        }
+      }
+    }
+  };
+  const uint32_t nchar = U32(b, movie + 20), chars = U32(b, movie + 24);
+  const uint32_t nimp = U32(b, movie + 40), imps = U32(b, movie + 44);
+  for (uint32_t c = 0; c < nchar; ++c) {
+    bool imported = false;
+    for (uint32_t i = 0; i < nimp; ++i) imported |= U32(b, apt + imps + i * 16 + 8) == c;
+    const uint32_t p = U32(b, apt + chars + c * 4);
+    if (imported || !p) continue;
+    const uint32_t type = U32(b, apt + p);
+    if (type == 5 || type == 9) frames(apt + p + 8);
+  }
+  return out;
+}
+
+// Writes the constant table (it grows in place: the strings it grows over, and new strings, go to the free room after
+// the constant file), the count, the package's sizes and its 16-byte trailer after the new end.
+void WriteConstants(std::vector<uint8_t>& b, size_t pkg, size_t con, size_t con_end, size_t next,
+                    const std::vector<uint8_t>& trailer, uint32_t items_off, uint32_t ncon,
+                    std::vector<Const> table) {
+  const uint32_t old_end = items_off + ncon * 8, new_end = items_off + uint32_t(table.size()) * 8;
+  uint32_t at = uint32_t(con_end - con);
+  auto put_string = [&](const std::string& s) {
+    if (con + at + s.size() + 1 + trailer.size() > next) throw Fail{"the constants do not fit before the next package"};
+    std::memcpy(&b[con + at], s.c_str(), s.size() + 1);
+    const uint32_t o = at;
+    at += uint32_t(s.size() + 1);
+    return o;
+  };
+  std::map<uint32_t, uint32_t> moved;
+  std::map<std::string, uint32_t> added;
+  for (auto& c : table) {
+    if (c.type != 1) continue;
+    if (c.fresh) {
+      auto [it, inserted] = added.emplace(c.text, 0);
+      if (inserted) it->second = put_string(c.text);
+      c.value = it->second;
+      c.fresh = false;
+    } else if (c.value >= old_end && c.value < new_end) {
+      auto [it, inserted] = moved.emplace(c.value, 0);
+      if (inserted) it->second = put_string(CStr(b, con + c.value));
+      c.value = it->second;
+    } else if (c.value < old_end) {
+      throw Fail{"a string inside the constant table"};
+    }
+  }
+  const uint32_t new_con_end = (at + 15) & ~15u;
+  if (con + new_con_end + trailer.size() > next) throw Fail{"the constants do not fit before the next package"};
+  if (new_end > old_end) std::fill(b.begin() + con + old_end, b.begin() + con + new_end, 0);
+  for (size_t i = 0; i < table.size(); ++i) {
+    P32(b, con + items_off + i * 8, table[i].type);
+    P32(b, con + items_off + i * 8 + 4, table[i].value);
+  }
+  P32(b, con + 0x18, uint32_t(table.size()));
+  const uint32_t grow = uint32_t(con + new_con_end - con_end);
+  P32(b, pkg + 20, U32(b, pkg + 20) + grow);
+  P32(b, pkg + 8, U32(b, pkg + 8) + grow);
+  std::memcpy(&b[con + new_con_end], trailer.data(), trailer.size());
+}
+
+// Which menu and how its rows sit. The game's own rows keep their places unless `moves` names them.
+struct MenuSpec {
+  const char* bundle_kind;   // for the log
+  const char* package;       // the Apt package in the bundle
+  const char* import_movie;  // the button component the rows use
+  const char* import_name;
+  const char* after;         // the rows go after this placement in the frame's display list
+  float x;                   // the rows' x
+  float first_y, gap;        // the first new row's y and the step (the movie's units: 640 x 480)
+  uint32_t first_tab;        // the first new row's m_tabIndex (the game's focus order)
+  std::vector<std::pair<std::string, float>> moves;  // game rows given a new y
+};
+
+// Adds the rows to one menu movie of the bundle. Throws Fail when the bundle is not as expected.
+void PatchMenu(std::vector<uint8_t>& b, const MenuSpec& spec, const std::vector<Row>& rows) {
+  if (b.size() < 16 || U32(b, 0) != 0x9592E537) throw Fail{"not an FE bundle"};
+  const uint32_t count = U32(b, 8), table = U32(b, 12);
+  size_t pkg = 0;
+  std::vector<size_t> starts;
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint32_t e = U32(b, table + i * 4);
+    starts.push_back(U32(b, e + 4));
+    if (CStr(b, U32(b, e)) == spec.package) pkg = U32(b, e + 4);
+  }
+  if (!pkg) throw Fail{std::string("no ") + spec.package + " package"};
+  size_t next = b.size();
+  for (size_t s : starts)
+    if (s > pkg && s < next) next = s;
+  const size_t apt = pkg + U32(b, pkg + 12), con = pkg + U32(b, pkg + 16), con_end = pkg + U32(b, pkg + 20);
+  const size_t pkg_end = pkg + U32(b, pkg + 8);
+  if (std::memcmp(&b[apt], "Apt Data:7", 10) || std::memcmp(&b[con], "Apt constant file", 17))
+    throw Fail{"unexpected package layout"};
+  if (pkg_end - con_end != 16) throw Fail{"unexpected package end"};
+  for (size_t i = pkg_end; i < next; ++i)
+    if (b[i]) throw Fail{"no free room after the package"};
+  const size_t movie = apt + U32(b, con + 0x14);
+  const uint32_t ncon = U32(b, con + 0x18), items_off = U32(b, con + 0x1C);
+  if (U32(b, movie) != 9 || U32(b, movie + 8) != 1) throw Fail{"unexpected movie"};
+  {
+    // The game's own movie as the game keeps it: element n on constant n (else this reading of the format is wrong).
+    const std::vector<size_t> before = PushElements(b, apt, movie);
+    if (before.size() != ncon) throw Fail{"the movie's pushes and constants differ in number"};
+    for (size_t n = 0; n < before.size(); ++n)
+      if (U32(b, before[n]) != n) throw Fail{"the movie's constants are not in walk order"};
+  }
+  const std::vector<uint8_t> trailer(b.begin() + con_end, b.begin() + pkg_end);
+  std::fill(b.begin() + con_end, b.begin() + pkg_end, 0);
+
+  // ---- Constants: found, or added. These indices are provisional: the table is rebuilt in walk order at the end ----
+  std::vector<Const> consts;
+  for (uint32_t i = 0; i < ncon; ++i)
+    consts.push_back({U32(b, con + items_off + i * 8), U32(b, con + items_off + i * 8 + 4)});
+  auto text_of = [&](size_t i) -> std::optional<std::string> {
+    if (consts[i].type != 1) return std::nullopt;
+    if (consts[i].fresh) return consts[i].text;
+    if (consts[i].value >= con_end - con) return std::nullopt;
+    return CStr(b, con + consts[i].value);
+  };
+  auto S = [&](const std::string& s) -> uint32_t {
+    for (size_t i = 0; i < consts.size(); ++i)
+      if (auto t = text_of(i); t && *t == s) return uint32_t(i);
+    consts.push_back({1, 0, s, true});
+    return uint32_t(consts.size() - 1);
+  };
+  auto V = [&](uint32_t type, uint32_t value) -> uint32_t {
+    for (size_t i = 0; i < consts.size(); ++i)
+      if (consts[i].type == type && consts[i].value == value && !consts[i].fresh) return uint32_t(i);
+    consts.push_back({type, value});
+    return uint32_t(consts.size() - 1);
+  };
+  const uint32_t up_down = S("Up/Down"), focus_dirs = S("m_focusDirs"), m_label = S("m_label"),
+                 m_enabled = S("m_bEnabled"), m_ref_fm = S("m_refFM"), root_gfm = S("_root.gFM"),
+                 m_init_sel = S("m_initiallySelected"), m_tab = S("m_tabIndex"), m_visible = S("m_bVisible"),
+                 global = S("_global"), msm = S("MenuScreenManager"), selected = S("SelectedOption"),
+                 inputcode = S("INPUTCODE"), forward = S("MENUPAGEFORWARD"), forward2 = S("MENUPAGEFORWARD2"),
+                 self = S("this"), set_on_input = S("setOnInput");
+  const uint32_t yes = V(5, 1), no = V(5, 0), one = V(7, 1), two = V(7, 2);
+  std::vector<uint32_t> row_name, row_label, row_option, row_tab;
+  for (size_t n = 0; n < rows.size(); ++n) {
+    row_name.push_back(S(rows[n].name));
+    row_label.push_back(S(rows[n].label));
+    row_option.push_back(V(7, rows[n].option));
+    row_tab.push_back(V(7, spec.first_tab + uint32_t(n)));
+  }
+
+  // ---- The movie's free tail ----
+  size_t used = con - apt;
+  while (used && !b[apt + used - 1]) --used;
+  const uint32_t base = uint32_t((used + 15) & ~size_t(15));
+  std::vector<uint8_t> out;
+  auto put = [&](const std::vector<uint8_t>& blob) {
+    while (out.size() % 4) out.push_back(0);
+    const uint32_t o = base + uint32_t(out.size());
+    out.insert(out.end(), blob.begin(), blob.end());
+    return o;
+  };
+  auto bytes_of = [](const std::string& s) { return std::vector<uint8_t>(s.begin(), s.end() + 1); };
+  auto words = [](std::initializer_list<uint32_t> w) {
+    std::vector<uint8_t> v;
+    for (uint32_t x : w)
+      for (int i = 3; i >= 0; --i) v.push_back(uint8_t(x >> (i * 8)));
+    return v;
+  };
+  const uint32_t nchar = U32(b, movie + 20), chars = U32(b, movie + 24);
+  const uint32_t nimp = U32(b, movie + 40), imps = U32(b, movie + 44);
+  const uint32_t new_char = nchar;
+  const uint32_t imp_movie = put(bytes_of(spec.import_movie));
+  const uint32_t imp_name = put(bytes_of(spec.import_name));
+  std::vector<uint8_t> imp_table(b.begin() + apt + imps, b.begin() + apt + imps + nimp * 16);
+  const auto added = words({imp_movie, imp_name, new_char, 0});
+  imp_table.insert(imp_table.end(), added.begin(), added.end());
+  const uint32_t imps_at = put(imp_table);
+  std::vector<uint8_t> char_table(b.begin() + apt + chars, b.begin() + apt + chars + nchar * 4);
+  char_table.insert(char_table.end(), 4, 0);
+  const uint32_t chars_at = put(char_table);
+  P32(b, movie + 20, nchar + 1);
+  P32(b, movie + 24, chars_at);
+  P32(b, movie + 40, nimp + 1);
+  P32(b, movie + 44, imps_at);
+  const uint32_t empty_at = put(words({0}));
+
+  const size_t frame = apt + U32(b, movie + 12);
+  const uint32_t nitems = U32(b, frame);
+  const size_t items = apt + U32(b, frame + 4);
+  std::map<std::string, size_t> places;
+  std::vector<uint32_t> depths;
+  for (uint32_t i = 0; i < nitems; ++i) {
+    const size_t it = apt + U32(b, items + i * 4);
+    if (U32(b, it) != 3) continue;
+    depths.push_back(U32(b, it + 8));
+    if (U32(b, it + 52)) places[CStr(b, apt + U32(b, it + 52))] = it;
+  }
+  if (!places.count(spec.after)) throw Fail{std::string("no ") + spec.after + " row"};
+  const size_t after = places[spec.after];
+  if (!U32(b, after + 60)) throw Fail{"the anchor row has no clip actions"};
+  for (const auto& [name, y] : spec.moves) {
+    if (!places.count(name)) throw Fail{"no " + name + " row"};
+    PF(b, places[name] + 36, y);
+  }
+  const size_t ca = apt + U32(b, apt + U32(b, after + 60) + 4);
+  const std::vector<uint8_t> ca_flags(b.begin() + ca, b.begin() + ca + 8);
+  std::vector<uint32_t> new_places;
+  for (size_t n = 0; n < rows.size(); ++n) {
+    const uint32_t name_at = put(bytes_of(rows[n].name));
+    Asm a(base + ((uint32_t(out.size()) + 3) & ~3u));
+    const std::pair<uint32_t, uint32_t> init[] = {{focus_dirs, up_down}, {m_label, row_label[n]}, {m_enabled, yes},
+                                                  {m_ref_fm, root_gfm},  {m_init_sel, no},          {m_tab, row_tab[n]},
+                                                  {m_visible, yes}};
+    for (auto [k, v] : init) {
+      a.Push({k, v});
+      a.Op(kSetVar);
+    }
+    a.Op(kEnd);
+    const uint32_t init_at = put(a.Finish());
+    std::vector<uint8_t> clip = ca_flags;
+    const auto ptr = words({init_at});
+    clip.insert(clip.end(), ptr.begin(), ptr.end());
+    const uint32_t ca_at = put(clip);
+    const uint32_t poa_at = put(words({1, ca_at}));
+    std::vector<uint8_t> place(64, 0);
+    P32(place, 0, 3);
+    P32(place, 4, U32(b, after + 4));
+    uint32_t depth = 200 + uint32_t(n) * 2;
+    while (std::find(depths.begin(), depths.end(), depth) != depths.end()) ++depth;
+    depths.push_back(depth);
+    P32(place, 8, depth);
+    P32(place, 12, new_char);
+    PF(place, 16, 1.0f);
+    PF(place, 28, 1.0f);
+    PF(place, 32, spec.x);
+    PF(place, 36, spec.first_y + spec.gap * float(n));
+    P32(place, 40, 0xFFFFFFFF);
+    P32(place, 52, name_at);
+    P32(place, 56, 0xFFFFFFFF);
+    P32(place, 60, poa_at);
+    new_places.push_back(put(place));
+  }
+  // The frame script: A on a row reports its option to the game.
+  Asm a(base + ((uint32_t(out.size()) + 3) & ~3u));
+  for (size_t n = 0; n < rows.size(); ++n) {
+    for (uint32_t code : {forward, forward2}) {
+      const uint32_t opt = row_option[n];
+      a.Function(
+          [&](Asm& f) {
+            f.Push({opt, one, global});
+            f.Op(kGetVar);
+            f.Push({msm});
+            f.Op(kGetMember);
+            f.Push({selected});
+            f.Op(kCallMethod);
+            f.Op(kPop);
+          },
+          empty_at);
+      a.Push({global});
+      a.Op(kGetVar);
+      a.Push({inputcode});
+      a.Op(kGetMember);
+      a.Push({code});
+      a.Op(kGetMember);
+      a.Push({two, self});
+      a.Op(kGetVar);
+      a.Push({row_name[n]});
+      a.Op(kGetMember);
+      a.Push({set_on_input});
+      a.Op(kCallMethod);
+      a.Op(kPop);
+    }
+  }
+  a.Op(kEnd);
+  const uint32_t script_at = put(a.Finish());
+  const uint32_t act_at = put(words({1, script_at}));
+  std::vector<uint32_t> order;
+  for (uint32_t i = 0; i < nitems; ++i) order.push_back(U32(b, items + i * 4));
+  auto pos = std::find(order.begin(), order.end(), uint32_t(after - apt));
+  pos = pos == order.end() ? order.end() : pos + 1;
+  order.insert(pos, new_places.begin(), new_places.end());
+  order.push_back(act_at);
+  std::vector<uint8_t> list;
+  for (uint32_t x : order) {
+    const auto w = words({x});
+    list.insert(list.end(), w.begin(), w.end());
+  }
+  const uint32_t list_at = put(list);
+  if (base + out.size() > con - apt) throw Fail{"no room in the movie"};
+  std::memcpy(&b[apt + base], out.data(), out.size());
+  P32(b, frame, uint32_t(order.size()));
+  P32(b, frame + 4, list_at);
+
+  // ---- The constants, one per pushed value in the game's walk order ----
+  // The game unloads a movie by writing each push element's ordinal back into its array (sub_8247E790 through
+  // sub_8243CE50, a counter that runs over the whole movie), and loads it by reading that number as the element's
+  // constant. The game's own movies keep element n on constant n (all 440 in each pauseoptions). Rows placed among
+  // the game's items shift every later element, so the table is rebuilt in that order: one entry for every element.
+  // (0.4.0 kept the game's table and added 6 entries: the first load read the right constants, the unload renumbered,
+  // and the second load read entries past the table's end: the null call at 0x8243D618 on the second Options.)
+  const std::vector<size_t> elements = PushElements(b, apt, movie);
+  std::vector<Const> walked;
+  walked.reserve(elements.size());
+  for (size_t at : elements) {
+    const uint32_t i = U32(b, at);
+    if (i >= consts.size()) throw Fail{"a push names no constant"};
+    P32(b, at, uint32_t(walked.size()));
+    walked.push_back(consts[i]);
+  }
+  WriteConstants(b, pkg, con, con_end, next, trailer, items_off, ncon, std::move(walked));
+  // What the game will see on every load from now on: element n on constant n, each of a type its loader converts
+  // (sub_8243CE50 knows 1 and 3 to 8; any other gives the null value object the 0.4.0 crash called).
+  const std::vector<size_t> check = PushElements(b, apt, movie);
+  if (check.size() != U32(b, con + 0x18)) throw Fail{"constants and pushes differ in number"};
+  for (size_t n = 0; n < check.size(); ++n) {
+    const uint32_t type = U32(b, con + items_off + n * 8);
+    if (U32(b, check[n]) != n || type < 1 || type > 8 || type == 2) throw Fail{"constants out of order"};
+  }
+}
+
+// The menus and their rows. Pause > Options: the two volume rows move up to make room (the game's prompts sit at the
+// bottom); Driver Details > Settings: under MUSIC VOLUME, where AUDIO OUTPUT sits (the screen hides that row on the Xbox 360,
+// and so here: the rows take its place; it is still the focus order's 3).
+constexpr float kPauseTop = 196.0f;  // Pause > Options: EFFECTS VOLUME's new y (the game's: 256, MUSIC 298)
+constexpr float kPauseGap = 40.0f;
+const MenuSpec kPauseOptions{"in-race",
+                             "pauseoptions",
+                             "b4Components/B4GameMenuOption",
+                             "GameMenuOption",
+                             "btn_volume_effects",
+                             kRowX,
+                             kPauseTop + 2.0f * kPauseGap,
+                             kPauseGap,
+                             2,
+                             {{"btn_volume_effects", kPauseTop}, {"btn_volume_music", kPauseTop + kPauseGap}}};
+const MenuSpec kDriverSettings{"front end", "driverdetailssettings", "b4Components/B4LongMenuOption",
+                               "B4LongMenuOption", "takedown_btn", 17.6f, 265.0f, 40.0f, 4, {}};
+
+bool ReadDeviceFile(rex::filesystem::HostPathDevice* device, const std::string& path, std::vector<uint8_t>* out,
+                    size_t offset = 0, size_t size = SIZE_MAX) {
+  rex::filesystem::Entry* entry = device->ResolvePath(path);
+  if (!entry || offset > entry->size()) return false;
+  rex::filesystem::File* file = nullptr;
+  if (XFAILED(entry->Open(rex::filesystem::FileAccess::kGenericRead, &file)) || !file) return false;
+  out->assign(std::min(size, entry->size() - offset), 0);
+  size_t done = 0;
+  while (done < out->size()) {
+    size_t got = 0;
+    const size_t want = std::min<size_t>(out->size() - done, 1u << 20);
+    if (XFAILED(file->ReadSync(std::span<uint8_t>(out->data() + done, want), offset + done, &got)) || !got) break;
+    done += got;
+  }
+  file->Destroy();
+  return done == out->size();
+}
+
+// The source's identity for the stamp: its size and write time as the device (with any data mod laid over) gives them.
+std::string Identity(rex::filesystem::HostPathDevice* device, const std::string& path) {
+  rex::filesystem::Entry* entry = device->ResolvePath(path);
+  if (!entry) return "absent";
+  return std::to_string(entry->size()) + ":" + std::to_string(entry->write_timestamp());
+}
+
+// ---- The game's button icons (b4buttontextures: an Apt movie of one 8888 texture, "Buttons.tif") ----
+std::atomic<const ButtonAtlas*> g_buttons{nullptr};  // made once at start, kept for the run
+
+// Reads the package from one bundle without reading the whole bundle: its table, then the package's bytes.
+std::unique_ptr<ButtonAtlas> ReadButtons(rex::filesystem::HostPathDevice* device, const std::string& bundle) {
+  std::vector<uint8_t> head;
+  if (!ReadDeviceFile(device, bundle, &head, 0, 0x10000) || head.size() < 16 || U32(head, 0) != 0x9592E537) throw Fail{"step 1"};
+  const uint32_t count = U32(head, 8), table = U32(head, 12);
+  if (table + count * 4 > head.size()) throw Fail{"step 2"};
+  size_t pkg = 0, next = SIZE_MAX;
+  std::vector<size_t> starts;
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint32_t e = U32(head, table + i * 4);
+    if (e + 8 > head.size()) throw Fail{"step 3"};
+    starts.push_back(U32(head, e + 4));
+    if (CStr(head, U32(head, e)) == "b4buttontextures") pkg = U32(head, e + 4);
+  }
+  if (!pkg) throw Fail{"step 4"};
+  for (size_t s : starts)
+    if (s > pkg && s < next) next = s;
+  std::vector<uint8_t> b;
+  auto R32 = [&](size_t o) {
+    if (o + 4 > b.size()) throw Fail{"short"};
+    return U32(b, o);
+  };
+  auto RF = [&](size_t o) {
+    if (o + 4 > b.size()) throw Fail{"short"};
+    return F32(b, o);
+  };
+  // The whole bundle (a few MB), then the package's bytes alone.
+  if (!ReadDeviceFile(device, bundle, &b) || pkg >= b.size()) throw Fail{"step 5a"};
+  b.erase(b.begin(), b.begin() + pkg);
+  if (next != SIZE_MAX && next - pkg < b.size()) b.resize(next - pkg);
+  if (b.size() < 0x3000)
+    throw Fail{"step 5"};
+  const size_t apt = R32(12), con = R32(16), con_end = R32(20), size = R32(8);
+  // (this package is "Apt Data:6", the menus "Apt Data:7"; the parts read here are laid out alike in both)
+  if (con + 0x20 > b.size() || std::memcmp(&b[apt], "Apt Data:", 9)) throw Fail{"not an Apt package"};
+  const size_t movie = apt + R32(con + 0x14);
+  const uint32_t chars = R32(movie + 24), nexp = R32(movie + 48), exps = R32(movie + 52);
+  // The texture: its header a page after the package, the fetch constant at +0x44, the texels a page later.
+  const size_t hdr = (size + 0xFFF) & ~size_t(0xFFF);
+  if (hdr + 0x1000 > b.size()) throw Fail{"step 7"};
+  const uint32_t f0 = R32(hdr + 0x44), f1 = R32(hdr + 0x48), f2 = R32(hdr + 0x4C);
+  const uint32_t w = (f2 & 0x1FFF) + 1, h = ((f2 >> 13) & 0x1FFF) + 1;
+  if ((f1 & 0x3F) != 6 || !(f0 & 0x80000000u) || w > 1024 || h > 1024) throw Fail{"step 8"};  // 8_8_8_8, tiled
+  const size_t texels = hdr + 0x1000;
+  const uint32_t pitch = (w + 31) & ~31u, rows = (h + 31) & ~31u;
+  if (texels + size_t(pitch) * rows * 4 > b.size()) throw Fail{"step 9"};
+  auto atlas = std::make_unique<ButtonAtlas>();
+  atlas->width = w;
+  atlas->height = h;
+  atlas->rgba.resize(size_t(w) * h * 4);
+  for (uint32_t y = 0; y < h; ++y)
+    for (uint32_t x = 0; x < w; ++x) {
+      const size_t o = texels + size_t(rex::graphics::texture_util::GetTiledOffset2D(int32_t(x), int32_t(y), pitch, 2));
+      uint8_t* d = &atlas->rgba[(size_t(y) * w + x) * 4];
+      d[0] = b[o + 1];  // A R G B in the texture (8in32)
+      d[1] = b[o + 2];
+      d[2] = b[o + 3];
+      d[3] = b[o];
+    }
+  // Each export (A, B, LT ...) is a sprite placing one shape; the shape's geometry record (after the constant file)
+  // holds its six vertices (the shape's bounds) and the texture matrix that maps them into the texture.
+  for (uint32_t k = 0; k < nexp; ++k) {
+    const std::string name = CStr(b, apt + R32(apt + exps + k * 8));
+    const size_t sprite = apt + R32(apt + chars + R32(apt + exps + k * 8 + 4) * 4);
+    if (R32(sprite) != 5) continue;
+    const size_t fr = apt + R32(sprite + 12);
+    const size_t place = apt + R32(apt + R32(fr + 4));
+    if (R32(place) != 3) continue;
+    const size_t shape = apt + R32(apt + chars + R32(place + 12) * 4);
+    if (R32(shape) != 1) continue;
+    const float x0 = RF(shape + 8), y0 = RF(shape + 12), x1 = RF(shape + 16), y1 = RF(shape + 20);
+    for (size_t o = con_end; o + 0x78 <= std::min(b.size(), size_t(size)); o += 4) {
+      if (R32(o) != 8 || R32(o + 4) != 0x10000 || R32(o + 0x1C) != 0x60000) continue;
+      float lo_x = 1e9f, lo_y = 1e9f, hi_x = -1e9f, hi_y = -1e9f;
+      for (int v = 0; v < 6; ++v) {
+        lo_x = std::min(lo_x, RF(o + 0x48 + v * 8));
+        hi_x = std::max(hi_x, RF(o + 0x48 + v * 8));
+        lo_y = std::min(lo_y, RF(o + 0x4C + v * 8));
+        hi_y = std::max(hi_y, RF(o + 0x4C + v * 8));
+      }
+      if (std::fabs(lo_x - x0) > 0.05f || std::fabs(lo_y - y0) > 0.05f || std::fabs(hi_x - x1) > 0.05f ||
+          std::fabs(hi_y - y1) > 0.05f)
+        continue;
+      const float a = RF(o + 0x20), bb = RF(o + 0x24), c = RF(o + 0x28), d = RF(o + 0x2C),
+                  tx = RF(o + 0x30), ty = RF(o + 0x34);
+      ButtonAtlas::Icon icon;
+      icon.u0 = a * x0 + c * y0 + tx;
+      icon.v0 = bb * x0 + d * y0 + ty;
+      icon.u1 = a * x1 + c * y1 + tx;
+      icon.v1 = bb * x1 + d * y1 + ty;
+      icon.aspect = (y1 - y0) > 0.0f ? (x1 - x0) / (y1 - y0) : 1.0f;
+      atlas->icons[name] = icon;
+      break;
+    }
+  }
+  if (!atlas->icons.count("LT")) throw Fail{"step 10"};
+  return atlas;
+}
+
+constexpr int kPatchVersion = 3;  // 0.4.1: constants in walk order; four rows; Driver Details > Settings
+
+std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
+  const auto exe = rex::filesystem::GetExecutableFolder();
+  if (exe.empty() || !device) return {};
+  // The game's own button icons for the Jukebox page (read whatever the stamp says: a few hundred KB).
+  for (const char* bundle : {"fe\\InGameSP.bin", "fe/InGameSP.bin", "fe\\FeMain.bin", "fe/FeMain.bin"}) {
+    std::unique_ptr<ButtonAtlas> atlas;
+    try {
+      atlas = ReadButtons(device, bundle);
+    } catch (const Fail& f) {
+      REXLOG_INFO("[menu] {}: no button icons ({})", bundle, f.why);
+    }
+    if (atlas) {
+      REXLOG_INFO("[menu] the game's button icons read ({} of them, {}x{})", atlas->icons.size(), atlas->width,
+                  atlas->height);
+      g_buttons.store(atlas.release());
+      break;
+    }
+  }
+  if (!g_buttons.load()) REXLOG_WARN("[menu] the game's button icons not read: the pages draw plain prompts");
+
+  const auto root = exe / "cache" / "menu_patch";
+  // Beside the folder, not in it: the folder is laid over the game's files whole.
+  const auto stamp_path = exe / "cache" / "menu_patch.stamp";
+  std::vector<Row> pause_rows, front_rows;
+  const bool jukebox = rex::filesystem::ModRunning("jukebox");
+  if (jukebox) pause_rows.push_back({"btn_jukebox", "JUKEBOX", kJukeboxOption});
+  pause_rows.push_back({"btn_mods", "MODS", kModsOption});
+  for (auto* rows : {&pause_rows, &front_rows}) {
+    rows->push_back({"btn_external_settings", "EXTERNAL SETTINGS", kExternalSettingsOption});
+    rows->push_back({"btn_achievements", "ACHIEVEMENTS", kAchievementsOption});
+  }
+  struct Job {
+    const char* bundle;
+    const MenuSpec* spec;
+    const std::vector<Row>* rows;
+  };
+  const Job jobs[] = {{"InGameSP.bin", &kPauseOptions, &pause_rows}, {"InGameCR.bin", &kPauseOptions, &pause_rows},
+                      {"InGameGP.bin", &kPauseOptions, &pause_rows}, {"InGameM2.bin", &kPauseOptions, &pause_rows},
+                      {"InGameMP.bin", &kPauseOptions, &pause_rows}, {"FeMain.bin", &kDriverSettings, &front_rows}};
+
+  // The stamp: this patch's version, the rows (the Jukebox's switch among them) and each source's identity. Files made
+  // under another stamp (an older release, the Jukebox on at the last start, a changed or modded bundle) are never
+  // laid over the game: the folder is emptied and made again. Made but unchanged: used as they are (no 40 MB write
+  // to the SD card at every start).
+  std::string stamp = "version " + std::to_string(kPatchVersion) + "\nrows";
+  for (const Row& r : pause_rows) stamp += " " + r.name;
+  stamp += "\n";
+  for (const Job& j : jobs) stamp += std::string(j.bundle) + " " + Identity(device, std::string("fe\\") + j.bundle) + "\n";
+  std::error_code ec;
+  {
+    std::ifstream in(stamp_path, std::ios::binary);
+    std::string old((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (in.good() || in.eof()) {
+      if (old == stamp) {
+        int present = 0;
+        for (const Job& j : jobs) present += std::filesystem::is_regular_file(root / "fe" / j.bundle, ec);
+        if (present) {
+          REXLOG_INFO("[menu] patched menus up to date ({} file(s), version {})", present, kPatchVersion);
+          return root;
+        }
+      }
+    }
+  }
+  std::filesystem::remove(stamp_path, ec);
+  // Our own copies only, made again from the player's files. File by file: on the Switch std::filesystem::remove_all
+  // leaves a folder that has files in it (0.4.1's first console run kept 0.4.0's files and patched nothing). A folder
+  // that stays (empty) is harmless; a file that stays is not, and then nothing is laid over the game.
+  {
+    std::vector<std::filesystem::path> files, dirs;
+    for (auto it = std::filesystem::recursive_directory_iterator(root, ec);
+         !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+      std::error_code e2;
+      if (it->is_directory(e2))
+        dirs.push_back(it->path());
+      else
+        files.push_back(it->path());
+    }
+    ec.clear();
+    for (const Job& j : jobs) files.push_back(root / "fe" / j.bundle);
+    for (const auto& f : files) std::filesystem::remove(f, ec);
+    std::sort(dirs.begin(), dirs.end(), [](const auto& a, const auto& b) { return a.native().size() > b.native().size(); });
+    for (const auto& d : dirs) std::filesystem::remove(d, ec);
+    std::filesystem::remove(root, ec);
+    ec.clear();
+    int left = 0;
+    for (auto it = std::filesystem::recursive_directory_iterator(root, ec);
+         !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+      std::error_code e2;
+      if (!it->is_directory(e2)) {
+        // One of the bundles made below is overwritten whole (or, if it cannot be, nothing is laid over: see below).
+        bool ours = false;
+        for (const Job& j : jobs) ours |= it->path() == root / "fe" / j.bundle;
+        if (ours) continue;
+        ++left;
+        REXLOG_WARN("[menu] {} could not be removed", rex::path_to_utf8(it->path()));
+      }
+    }
+    ec.clear();
+    if (left) {
+      REXLOG_WARN("[menu] cache/menu_patch still holds {} old file(s): the game's own menus are used", left);
+      return {};
+    }
+  }
+  std::filesystem::create_directories(root / "fe", ec);
+  int made = 0;
+  for (const Job& j : jobs) {
+    std::vector<uint8_t> data;
+    if (!ReadDeviceFile(device, std::string("fe\\") + j.bundle, &data) &&
+        !ReadDeviceFile(device, std::string("fe/") + j.bundle, &data)) {
+      REXLOG_WARN("[menu] fe/{} not read: its {} menu stays the game's", j.bundle, j.spec->package);
+      if (std::filesystem::exists(root / "fe" / j.bundle, ec)) {
+        REXLOG_WARN("[menu] an old fe/{} stays in cache/menu_patch: the game's own menus are used", j.bundle);
+        return {};
+      }
+      continue;
+    }
+    try {
+      PatchMenu(data, *j.spec, *j.rows);
+    } catch (const Fail& f) {
+      REXLOG_WARN("[menu] fe/{}: {}; its {} menu stays the game's", j.bundle, f.why, j.spec->package);
+      if (std::filesystem::exists(root / "fe" / j.bundle, ec)) {
+        REXLOG_WARN("[menu] an old fe/{} stays in cache/menu_patch: the game's own menus are used", j.bundle);
+        return {};
+      }
+      continue;
+    }
+    if (std::filesystem::exists(root / "fe" / j.bundle, ec)) REXLOG_INFO("[menu] fe/{}: the old copy is overwritten", j.bundle);
+    std::ofstream o(root / "fe" / j.bundle, std::ios::binary | std::ios::trunc);
+    o.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
+    o.close();
+    if (!o) {
+      REXLOG_WARN("[menu] cache/menu_patch/fe/{} not written", j.bundle);
+      std::filesystem::remove(root / "fe" / j.bundle, ec);
+      if (std::filesystem::exists(root / "fe" / j.bundle, ec)) {
+        REXLOG_WARN("[menu] an old fe/{} stays in cache/menu_patch: the game's own menus are used", j.bundle);
+        return {};
+      }
+      continue;
+    }
+    ++made;
+  }
+  if (!made) return {};  // nothing written: nothing laid over
+  {
+    std::ofstream s(stamp_path, std::ios::binary | std::ios::trunc);  // last: a cut-short run makes them again
+    s << stamp;
+  }
+  REXLOG_INFO("[menu] menus patched (version {}): Pause > Options {}MODS, EXTERNAL SETTINGS, ACHIEVEMENTS; Driver "
+              "Details > Settings EXTERNAL SETTINGS, ACHIEVEMENTS; {} bundle(s)",
+              kPatchVersion, jukebox ? "JUKEBOX, " : "", made);
+  return root;
+}
+
+}  // namespace
+
+void Install() { rex::filesystem::SetGeneratedFiles(&MakeFiles); }
+
+const ButtonAtlas* Buttons() { return g_buttons.load(); }
+
+}  // namespace burnout::menu_patch
+
+REX_EXTERN(__imp__sub_821EC580);  // the game's dispatch of a screen's option (r3: the screen manager, r4: the option)
+REX_EXTERN(__imp__sub_82426FC0);  // the game's draw of its menus (the Apt root movie), once a frame
+REX_EXTERN(__imp__sub_8245E0A0);  // its first step: the menus' draw depth +1 and their per-frame pass
+
+// The game's option dispatch (MenuScreenManager.SelectedOption of every screen, sub_821D04F0 and sub_821ADF30 call
+// it with the screen manager and the number): our rows' numbers open the port's pages and menus, the rest go to the
+// game. The game's screen stays as it is (its row chosen): the port's page takes the pad until it closes, then the
+// game has it back once every button is up.
+REX_HOOK_RAW(sub_821EC580) {
+  namespace mp = burnout::menu_patch;
+  const uint32_t option = ctx.r4.u32;
+  switch (option) {
+    case mp::kJukeboxOption:
+      REXLOG_INFO("[menu] JUKEBOX chosen");
+      burnout::mod_pages::Open(burnout::mod_pages::Page::kJukebox);
+      return;
+    case mp::kModsOption:
+      REXLOG_INFO("[menu] MODS chosen");
+      burnout::mod_pages::Open(burnout::mod_pages::Page::kMods);
+      return;
+    case mp::kExternalSettingsOption:
+      REXLOG_INFO("[menu] EXTERNAL SETTINGS chosen");
+      blur::RequestGameMenu(blur::GameMenuPage::kSettings);
+      return;
+    case mp::kAchievementsOption:
+      REXLOG_INFO("[menu] ACHIEVEMENTS chosen");
+      blur::RequestGameMenu(blur::GameMenuPage::kAchievements);
+      return;
+    default:
+      __imp__sub_821EC580(ctx, base);
+  }
+}
+
+// While a page or the game menu opened from a row covers the screen, the game's menus are not drawn: only the paused
+// race (or the front end's background) and the port's page are seen. Everything else the draw does is kept: the depth
+// count +1 and the per-frame pass (sub_8245E0A0), then the count -1, as the original does around the tree's draw
+// (sub_82477078). The game's menus stay loaded and keep their state; they are drawn again from the next frame.
+REX_HOOK_RAW(sub_82426FC0) {
+  if (!burnout::mod_pages::Covering() && !blur::GameMenuCoveringGame()) {
+    __imp__sub_82426FC0(ctx, base);
+    return;
+  }
+  constexpr uint32_t kRoot = 0x82D397E0;   // -26656 from 0x82D40000: the menus' root object (0 before the menus)
+  constexpr uint32_t kDepth = 0x82D3A538;  // -23240: the draw depth count (halfword)
+  if (!burnout::menu_patch::GuestWord(base, kRoot)) return;
+  __imp__sub_8245E0A0(ctx, base);
+  burnout::menu_patch::GuestHalfAdd(base, kDepth, -1);
+}
