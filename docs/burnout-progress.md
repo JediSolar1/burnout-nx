@@ -442,3 +442,23 @@ their own entry below.
   package of the real game in Node and in headless Chrome (811 files, 3.37 GB) checked by `check_zip.py`; the case
   where the NRO's address cannot be read falls back to the player's file; the shader cache option is disabled and
   writes nothing. No page was published.
+
+### 2026-12-02: 0.5.0 in the emulator (Switch guard build, correctness only)
+
+Three runs of `tools/run_ryujinx.ps1 -Build switch-guard -Visible`, on the emulator's own test card, which held a
+0.4 install (its `mods/jukebox` config and two songs were kept; the 0.5.0 `mod.ini` and `jukebox.bnx` were copied
+over it and the old `mod.ini` kept beside it under a new name).
+
+- **`emu_050_ach`, `emu_050_ach2` (ACHIEVEMENTS):** with a made-up unlock file of three achievements in the
+  emulator's test profile (renamed afterwards, not the owner's save), the page is drawn in the game's style with
+  3/36 and 30G/1000G; R shows ONLINE ONLY and L returns to REGULAR. Window shots of both tabs were taken. The width
+  of the note on the ONLINE ONLY tab was changed after those shots and **not** photographed again.
+- **`emu_050_juke` (the final guard build):** `[plugins] jukebox: running (jukebox 0.5.0)`, `host 0.5.0 (interface
+  1): 1 of 1 plugin mod(s) running`; the library found the 2 kept songs; mode CUSTOM TRACKS played one when the game
+  asked for a song. The game's 41 songs were listed with none off. On the JUKEBOX page, A on rows 2 and 3 gave
+  `ea:02 off` and `ea:03 off`, each with `[trax] the game's EA TRAX switch of song N set off`; LT changed the mode
+  to ALL MUSIC, and the next song the game asked for was played as `ea:13`.
+- **Not shown in the emulator:** a change made on the game's own EA TRAX screen reaching the Jukebox (shown on PC
+  only); the saved switches after a restart (PC only); the second opening of Options with patched menus
+  (`tools/apt_check.py` was not rerun for 0.5.0).
+- **Not run on a console.** Loading a position-independent module on hardware is unproven until a console run.
