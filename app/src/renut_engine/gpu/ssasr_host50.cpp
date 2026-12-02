@@ -28,9 +28,13 @@ REXCVAR_DEFINE_BOOL(ssasr_renut_host50, true, "Banjo/Enhancements",
 // waits for the stores before either. And N23 (323, the capture pool's big captures apart): _malloc_r the same (0.24-0.25
 // ms a frame against 0.19) and three races of it 31.7-32.6 ms a frame at 1,200 draws against 5E/5F's 30.5-31.1 (its big
 // takes lock the pool's mutex one at a time, against the render thread's returns).
-REXCVAR_DEFINE_STRING(ssasr_renut_host50_off, "45,320,323", "Banjo/Enhancements",
+// ssasr-nx (2026-11-28, loadsK's console A/B, 3 and 3 at Seaside Hill): N60 (360, the next capture's state buffer
+// prefetched for write) and N61 (361, SsFilter's memo) off too: on 31.2-31.5 ms a frame at 1,200 draws against off
+// 30.3-31.1, and the heavy windows 38.9 ms against 37.1 (host code 7.24 against 6.06).
+REXCVAR_DEFINE_STRING(ssasr_renut_host50_off, "45,320,323,360,361", "Banjo/Enhancements",
                       "ssasr_renut_host50: the ideas left as before (their numbers, comma separated: \"2,5\"; by default "
-                      "45, measured worse, 320 (N20), measured no better, and 323 (N23), no better and maybe worse)")
+                      "45, measured worse, 320 (N20), measured no better, 323 (N23), no better and maybe worse, and 360 "
+                      "and 361 (N60, N61), measured worse)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(ssasr_renut_host50_verify, false, "Banjo/Tests",
                     "ssasr_renut_host50's checked forms: #2's marked compare also compares every chunk and counts the "

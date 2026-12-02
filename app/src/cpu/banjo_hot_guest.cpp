@@ -81,6 +81,7 @@ extern "C" const bool g_banjo_store_cards = false;
 #include "me/me_verify.h"
 
 #include "cpu/hot/banjo_hand_natives.h"  // the hand-written natives the copies ask first (hot/hand.txt)
+#include "cpu/hot/banjo_merged_loads.h"  // port 438: the merged vector loads' helpers (and their PC check)
 #include "hot/banjo_hot_all.h"  // app/generated/hot: the copies (tools/localize_native.py)
 
 REXCVAR_DECLARE(bool, banjo_cpu_verify);
@@ -103,6 +104,17 @@ std::atomic<uint64_t> g_guard_nan_sign_only{0};
 REXCVAR_DEFINE_BOOL(banjo_hot_guard_prefix, true, "Banjo/Enhancements",
                     "The guard: when the copy and the original both stop (an atomic or a call outside the copy), compare "
                     "the stores each made before it (counted in the [hot] summary; a difference is logged, not acted on)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 439 (2026-11-30; Theft4-NX's guard, its U12 8056393): a difference of those stores was counted at once, so one
+// another thread made between the two logged runs (a counter it bumps, a buffer it fills) counted like a wrong copy.
+// Now the pass is made again, as for a difference (Check: three passes in a row), and it counts only when every pass
+// has it; the ones that went away when made again are counted apart. Safe to make again: both logged forms ran on
+// copies of the registers and were rolled back from their logs (Attempt), so nothing has run for real. Only the
+// guard's counts change, never what a call returns; false: counted at the first pass, as before.
+REXCVAR_DEFINE_BOOL(banjo_hot_guard_prefix_repeat, true, "Banjo/Enhancements",
+                    "The guard: a difference of the stores before a stop (banjo_hot_guard_prefix) is made again like a "
+                    "difference and counted only when every pass has it (those that went away counted apart); false: "
+                    "counted at the first pass")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // sasrt-nx (2026-11-11, port 72; its idea 43 F1-F4): tools/vmx_float_macros.py's fast forms against the exact ones, on
 // the console itself (x86 cannot reproduce NEON's estimates). With the key, a thread started at the first hook runs N
@@ -165,6 +177,35 @@ REXCVAR_DEFINE_BOOL(banjo_hot_count, false, "Banjo/Enhancements",
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 // No hand natives: console profile evidence is required.
+
+// Port 438 (2026-11-30; Theft4-NX's theft4_merged_loads_verify, its U31 c2a5bf5): the PC test of the copies' merged
+// vector loads (tools/localize_native.py, merge_vector_loads; cpu/hot/banjo_merged_loads.h, Check). The guard compares a
+// copy only when it does not reach a call outside itself; this compares every merged load the run makes. Only in a
+// build with CMake RENUT_HOT_MERGED_LOADS_VERIFY (on the files that compile copies); elsewhere the key is read by
+// nothing.
+REXCVAR_DEFINE_BOOL(banjo_hot_merged_loads_verify, false, "Banjo/Enhancements",
+                    "Test: every merged lvlx / lvrx / vor load of the copies also makes the original two loads at the "
+                    "same addresses and compares the three vectors (\"[hot] DIFFERENCE merged load\"; a count line at "
+                    "each power of two and every 2^22 checks). Only in a build with RENUT_HOT_MERGED_LOADS_VERIFY")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+#if defined(RENUT_HOT_MERGED_LOADS_VERIFY)
+namespace banjo::hot::merged_loads {
+bool VerifyKey() {
+  static const bool on = REXCVAR_GET(banjo_hot_merged_loads_verify);
+  return on;
+}
+void Checked(bool same, uint32_t e1) {
+  static std::atomic<uint64_t> checked{0}, differ{0};
+  const uint64_t n = checked.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (!same && differ.fetch_add(1, std::memory_order_relaxed) < 16)
+    REXLOG_WARN("[hot] DIFFERENCE merged load at {:08X} (the lvlx / lvrx / vor against the merged load)", e1);
+  if ((n & (n - 1)) == 0 || (n & ((1ull << 22) - 1)) == 0)  // at 1, 2, 4, ... and every 2^22
+    REXLOG_INFO("[hot] merged loads (banjo_hot_merged_loads_verify): {} checked, {} differ", n,
+                differ.load(std::memory_order_relaxed));
+}
+}  // namespace banjo::hot::merged_loads
+#endif
+
 namespace banjo::hand {
 void Count(uint32_t, uint32_t) {}
 }
@@ -764,10 +805,19 @@ void Counted(Hook& h, PPCContext& ctx, uint8_t* base) {
 
 namespace {
 
-enum class Outcome { kEqual, kDifferent, kNotComparable, kPathsDiffer };
+// Port 439: kPrefixDiffer, both forms stopped and their stores before the stop differ (banjo_hot_guard_prefix_repeat).
+enum class Outcome { kEqual, kDifferent, kNotComparable, kPathsDiffer, kPrefixDiffer };
+constexpr int kGuardPasses = 3;  // Check's passes for a difference to count (port 439: Report names it too)
+
+// Port 439: banjo_hot_guard_prefix_repeat, read once (Attempt returns kPrefixDiffer only with it; Report words its line).
+bool PrefixRepeat() {
+  static const bool on = REXCVAR_GET(banjo_hot_guard_prefix_repeat);
+  return on;
+}
 
 // One pass of the guard (the steps at the top of this file). kEqual and kDifferent: the recompiled original has run
-// for real and `diff` says what differed. kNotComparable / kPathsDiffer: nothing has run for real yet.
+// for real and `diff` says what differed. kNotComparable / kPathsDiffer / kPrefixDiffer: nothing has run for real yet
+// (kPrefixDiffer: `diff` says where the stores before the stop differ).
 Outcome Attempt(Hook& h, PPCContext& ctx, uint8_t* base, Scratch& t, std::string& diff) {
   const uint32_t hw_before = ctx.fpscr.getcsr();
   const uint32_t csr_before = ctx.fpscr.csr;
@@ -814,16 +864,20 @@ Outcome Attempt(Hook& h, PPCContext& ctx, uint8_t* base, Scratch& t, std::string
     }
     if (prefix && native_stopped && reference_stopped && !overflow) {  // port 74, its idea 35
       std::string where;
-      if (PrefixEqual(base, native_written, reference_written, where)) {
+      const bool equal = PrefixEqual(base, native_written, reference_written, where);
+      TrimWritten(native_written);
+      TrimWritten(reference_written);
+      if (equal) {
         h.prefix_equal.fetch_add(1, std::memory_order_relaxed);
+      } else if (PrefixRepeat()) {
+        diff = std::move(where);  // port 439: Check makes the pass again before counting it
+        return Outcome::kPrefixDiffer;
       } else {
         const uint64_t n = h.prefix_differ.fetch_add(1, std::memory_order_relaxed) + 1;
         if (n <= 2)
           REXLOG_WARN("[hot] {}: the stores before the stop differ (banjo_hot_guard_prefix; not acted on): {}",
                       h.name, where);
       }
-      TrimWritten(native_written);
-      TrimWritten(reference_written);
     }
     return Outcome::kNotComparable;
   }
@@ -950,10 +1004,36 @@ void Check(Hook& h, PPCContext& ctx, uint8_t* base, uint32_t& counter) {
   // the decoder is filling), the runs differ without either being wrong. So on a difference the inputs are put back
   // (the registers the call came with, the bytes it wrote) and the whole pass is made again, twice at most: a wrong
   // copy differs every time, a race does not.
-  constexpr int kAttempts = 3;
+  constexpr int kAttempts = kGuardPasses;
+  // Port 439 (2026-11-30; Theft4-NX's U12 8056393): a prefix difference (kPrefixDiffer, banjo_hot_guard_prefix_repeat)
+  // is made again like a difference: nothing has run for real, so the next pass starts from the same registers and the
+  // memory as it is now. prefix_differ counts it when every pass has it, prefix_not_repeated when the next pass does
+  // not (whatever that pass gives). Theft4 counted every not-comparable pass after the first as not repeated, also one
+  // after a real difference: here the previous pass's outcome decides. not_repeated stays "differed (kDifferent /
+  // kPathsDiffer) and compared equal when repeated": a prefix difference before an equal pass is not one of those.
+  // Diagnostic only: before this port a call's first prefix difference ended it as not comparable, so a call with one
+  // is never switched off by its other passes either (Theft4's could be, after a prefix difference and a real one:
+  // fewer than three real differences in a row). Without the key no pass gives kPrefixDiffer and all is as before.
+  Outcome previous = Outcome::kEqual;  // the pass before this one (kEqual: none; an equal pass ends the loop)
+  int prefix_passes = 0;               // passes in a row with a prefix difference, this one included
+  bool prefix_seen = false;            // a pass so far gave kPrefixDiffer
+  bool differed = false;               // a pass so far gave kDifferent or kPathsDiffer
   for (int attempt = 1;; ++attempt) {
     const Outcome outcome = Attempt(h, ctx, base, t, diff);
-    if (outcome == Outcome::kNotComparable) {
+    if (previous == Outcome::kPrefixDiffer && outcome != Outcome::kPrefixDiffer)
+      h.prefix_not_repeated.fetch_add(1, std::memory_order_relaxed);
+    previous = outcome;
+    prefix_passes = outcome == Outcome::kPrefixDiffer ? prefix_passes + 1 : 0;
+    prefix_seen |= outcome == Outcome::kPrefixDiffer;
+    if (outcome == Outcome::kPrefixDiffer && attempt < kAttempts) continue;
+    if (outcome == Outcome::kPrefixDiffer && prefix_passes == kAttempts) {
+      const uint64_t n = h.prefix_differ.fetch_add(1, std::memory_order_relaxed) + 1;
+      if (n <= 2)
+        REXLOG_WARN("[hot] {}: the stores before the stop differ ({} passes in a row; banjo_hot_guard_prefix; not "
+                    "acted on): {}",
+                    h.name, kAttempts, diff);
+    }
+    if (outcome == Outcome::kNotComparable || outcome == Outcome::kPrefixDiffer) {
       h.not_comparable.fetch_add(1, std::memory_order_relaxed);
       if (h.verify) {
         h.orig(ctx, base);
@@ -965,9 +1045,10 @@ void Check(Hook& h, PPCContext& ctx, uint8_t* base, uint32_t& counter) {
     if (outcome == Outcome::kEqual) {
       h.compared.fetch_add(1, std::memory_order_relaxed);
       ::me::native::g_verify_native_checks.fetch_add(1, std::memory_order_relaxed);  // the "[verify]" line
-      if (attempt > 1) h.not_repeated.fetch_add(1, std::memory_order_relaxed);
+      if (differed) h.not_repeated.fetch_add(1, std::memory_order_relaxed);  // port 439: was attempt > 1
       return;
     }
+    differed = true;
     if (attempt < kAttempts) {
       if (outcome == Outcome::kDifferent) {  // the original has run: put its inputs back
         ctx = t.in;
@@ -979,6 +1060,11 @@ void Check(Hook& h, PPCContext& ctx, uint8_t* base, uint32_t& counter) {
         ctx.fpscr.setcsr(hw_entry);
       }
       continue;
+    }
+    if (prefix_seen) {  // port 439: not a difference in every pass; not comparable, as the first prefix one made it
+      h.not_comparable.fetch_add(1, std::memory_order_relaxed);
+      if (outcome == Outcome::kPathsDiffer) h.orig(ctx, base);  // nothing has run for real yet (kDifferent: it has)
+      return;
     }
     // It repeated.
     h.compared.fetch_add(1, std::memory_order_relaxed);
@@ -1118,7 +1204,8 @@ void Report() {
     return;
   }
   // One line per hook that was reached, so each fits the log's line and a tool reads one function per line.
-  uint64_t compared = 0, not_comparable = 0, differences = 0, not_repeated = 0, prefix_equal = 0, prefix_differ = 0;
+  uint64_t compared = 0, not_comparable = 0, differences = 0, not_repeated = 0, prefix_equal = 0, prefix_differ = 0,
+           prefix_not_repeated = 0;  // port 439
   uint32_t reached = 0, on = 0, direct = 0, bulk_total = 0, bulk_reached = 0, bulk_on = 0;
   // banjo_hot_bulk_lines: every 6th report (about once a minute), so a long run's log stays small.
   static uint32_t report_number = 0;
@@ -1128,6 +1215,7 @@ void Report() {
     bulk_total += h->bulk;
     prefix_equal += h->prefix_equal.load(std::memory_order_relaxed);  // port 74, its idea 35 (every hook)
     prefix_differ += h->prefix_differ.load(std::memory_order_relaxed);
+    prefix_not_repeated += h->prefix_not_repeated.load(std::memory_order_relaxed);  // port 439
     if (state == kUninit) continue;
     ++reached;
     on += state == kOn || state == kDirect;
@@ -1167,10 +1255,12 @@ void Report() {
   }
   REXLOG_INFO("[hot] native copies: {} reached, {} on ({} direct, no guard); bulk copies (banjo_cpu_native_bulk {}): {} "
               "of {} reached, {} on; {} calls compared so far, {} not comparable ({} of them stopped in both forms "
-              "with the same stores before the stop, {} not), {} differed once and not when repeated, differences: "
-              "{} (registers that differed only in a NaN's sign, taken as the same: {}){}",
+              "with the same stores before the stop, {} not{}, {} more not when made again), {} differed once and not "
+              "when repeated, differences: {} (registers that differed only in a NaN's sign, taken as the same: {}){}",
               reached, on, direct, REXCVAR_GET(banjo_cpu_native_bulk) ? "on" : "off", bulk_reached, bulk_total, bulk_on,
-              compared, not_comparable, prefix_equal, prefix_differ, not_repeated, differences,
+              compared, not_comparable, prefix_equal, prefix_differ,
+              PrefixRepeat() ? fmt::format(" in {} passes in a row", kGuardPasses) : std::string(),  // port 439
+              prefix_not_repeated, not_repeated, differences,
               g_guard_nan_sign_only.load(std::memory_order_relaxed),  // blur-nx (2026-11-13, #69)
               // port 78, its idea 27: a build without the guard's forms compares nothing, whatever the keys say.
               BANJO_HOT_GUARD_FORMS ? "" : " (this build has no guard forms, SASRT_HOT_GUARD_FORMS OFF: nothing compared)");

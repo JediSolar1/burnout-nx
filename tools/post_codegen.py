@@ -110,6 +110,24 @@ def run(*args):
         sys.exit(f'post_codegen: {os.path.basename(args[0])} failed ({result.returncode})')
 
 
+def game_xex():
+    """Port 412 (2026-11-30; tekken6-nx v1.0.1's game_xex, github.com/xsaja/tekken6-nx 6b29114e): the executable the
+    manifest names (app/renut_manifest.toml's file_path, relative to app/), so a port whose game folder lives outside
+    the repository gets it too. Without it ro_constants ran without --xex and folded the loads of the XEX's import
+    records into constants (not exact: Tekken 6 counted 478). Hardened: no manifest, no file_path in it, or no file
+    there, and it is app/assets/default.xex, as before."""
+    fallback = os.path.join(APP, 'assets', 'default.xex')
+    try:
+        manifest = open(os.path.join(APP, 'renut_manifest.toml'), encoding='utf-8').read()
+    except OSError:
+        return fallback
+    m = re.search(r'^\s*file_path\s*=\s*"([^"]+)"', manifest, re.M)
+    if not m:
+        return fallback
+    path = os.path.normpath(os.path.join(APP, m.group(1)))
+    return path if os.path.isfile(path) else fallback
+
+
 def tool(name):
     return os.path.join(ROOT, 'tools', name)
 
@@ -126,7 +144,7 @@ def main():
     if not os.path.isfile(IMAGE):
         sys.exit('post_codegen: out/renut_image.bin is missing (the image dump of the code generator): run the PC '
                  'build through tools\\pc_env.bat, which sets REXGLUE_DUMP_IMAGE, or set it for one codegen run')
-    xex = os.path.join(APP, 'assets', 'default.xex')
+    xex = game_xex()  # port 412
     # banjo-nx (2026-10-29): and the title update's patch next to it (the image is the patched one).
     xexp = xex + 'p'
     if os.path.isfile(xexp) and os.path.getmtime(xexp) > os.path.getmtime(IMAGE):
@@ -181,7 +199,7 @@ def main():
     run(tool('pch_neon_shuffles.py'), pch)
     # --xex: loads of the XEX's import records (kernel variable addresses the loader writes) stay loads (from
     # peggle2-nx, 2026-10-15; found by futari-nx: 77 such loads were folded here).
-    xex = os.path.join(ROOT, 'app', 'assets', 'default.xex')
+    xex = game_xex()  # port 412: the manifest's executable
     run(tool('ro_constants.py'), '--gen', gen, '--image', IMAGE, *(['--xex', xex] if os.path.isfile(xex) else []))
     run(tool('float_loads.py'), '--gen', gen)
     run(tool('frame_traffic.py'), '--gen', gen)
@@ -351,6 +369,9 @@ def main():
     # REX_SSASR_LOOSE_BARRIERS), on the final text of the generated files and the copies.
     run(tool('ssasr_loose_barriers.py'), '--gen', gen)
     run(tool('ssasr_stale_census.py'), '--gen', gen)
+    # Port 469 (upstream ReXGlue SDK v0.12): a guest call in tail position as a guaranteed tail call; last of all, on the
+    # final text, so no step above sees the new form (BANJO_GEN_TAIL_CALLS=0: none).
+    run(tool('tail_calls.py'), '--gen', gen)
     config = open(os.path.join(APP, 'renut_config.toml'), encoding='utf-8').read()
     extras = [name for key, name in (('non_volatile_as_local', 'non-volatile locals'), ('non_argument_as_local', 'non-argument locals'),
                                      ('fp_mode_lookahead', 'fp mode lookahead'), ('div_inline', 'CPU rounds 1-3'))
@@ -385,8 +406,8 @@ def keep_unchanged_times(gen):
     new = {}
     kept = 0
     # The inputs of the generator's build step besides the manifest (codegen.d, and the generator itself).
-    inputs = [os.path.join(os.path.dirname(gen), 'renut_config.toml'), os.path.join(os.path.dirname(gen), 'assets',
-              'default.xex'), os.path.join(os.path.dirname(gen), 'config', 'renut_funcs.toml'),
+    inputs = [os.path.join(os.path.dirname(gen), 'renut_config.toml'), game_xex(),  # port 412
+              os.path.join(os.path.dirname(gen), 'config', 'renut_funcs.toml'),
               os.path.join(os.path.dirname(gen), 'config', 'renut_hooks.toml'),
               os.path.join(os.environ.get('REXSDK_DIR', os.path.join(ROOT, 'sdk')), 'out', 'win-amd64', 'rexglue.exe')]
     floor = max([os.stat(p).st_mtime_ns for p in inputs if os.path.isfile(p)] or [0])

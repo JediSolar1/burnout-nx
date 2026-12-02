@@ -118,7 +118,7 @@ class XmpApp : public system::xam::App {
   void MusicStop();
   void MusicSongEnded(bool failed);
   void MusicLoaderMain();
-  static void MusicFill(void* user, size_t client_index);
+  static void MusicFill(void* user);  // rex::audio::AudioSystem::HostFrameCallback
   std::unique_ptr<Music> music_;
 
   XmpTitlePlayer player_;                    // (global_critical_region_)

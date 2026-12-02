@@ -39,6 +39,9 @@
 #include <pthread.h>
 #include <rex/sys_counters.h>  // deadpool-nx (deadpool_switch_profiler_counters): RexSwitchPerfAdd
 #include "profiler/switch_cpu_profiler.h"  // banjo-nx (2026-10-28): the A/B halves' CPU a frame
+// Port 431 (Theft4-NX's U20): a thread's name (sdk/src/ui/switch_perf.cpp; libnx's handle of the calling thread).
+extern "C" void RexSwitchPerfSetThreadName(uint32_t handle, const char *name);
+extern "C" uint32_t threadGetCurHandle(void);
 #endif
 
 #include <plume_render_interface.h>
@@ -137,6 +140,21 @@ REXCVAR_DECLARE(bool, banjo_renut_delta_prefetch);
 // discard is not the blend's no-op there is not found yet; the native renderer keeps banjo_gpu_blend_skip.
 // banjo-nx (2026-10-26, setter rewrite): d3d_native.h g_touch_compare.
 // banjo-nx (2026-11-20, render-thread batch): the 10 s report's per-draw counts (Latch().counts).
+// Port 431 (2026-11-30; Theft4-NX's U20, github.com/TheGabr0-AI/Theft4-NX sync-clean): the renderer's host threads named.
+REXCVAR_DEFINE_BOOL(renut_name_host_threads, true, "Renut",
+                    "Switch: the renderer's host threads take names as they start (\"renut render\", \"renut submit\", "
+                    "\"renut untile N\", \"renut stage\", \"renut record\", \"rnbg <what>\" for the background "
+                    "workers, \"uam compile\" and \"rnbg spare\" in plume): the CPU profiler's rows say which thread is "
+                    "which (\"thread\" before), and switch_thread_priorities / switch_thread_cores / "
+                    "switch_yield_backoff_exempt can name them (a prefix there that matches one of these now applies to "
+                    "it). false: unnamed, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 432 (Theft4-NX's U26): the draw counts follow the logger's level.
+REXCVAR_DEFINE_BOOL(renut_draw_counts_by_level, true, "Renut",
+                    "banjo_renut_draw_counts only where the 10 s report's lines are logged: the core logger at info, "
+                    "debug or trace (log_level, or a per-category level); at warn or error they were counted for lines "
+                    "never written. false: counted at every level but \"off\", as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(banjo_renut_draw_counts, true, "Banjo/Renut",
                     "The 10 s report's per-draw statistics counts (the GPU round's item counts, plume's binds and "
                     "barriers, the shared and pushed constant counts, the depth counters): a load and a store each, "
@@ -373,6 +391,16 @@ REXCVAR_DEFINE_STRING(banjo_renut_smaa_after_ps, "981A6A58F2ABFA42", "Banjo/Enha
                       "banjo_renut_smaa: pixel shaders (16-digit hex hashes, comma separated) whose draw is the frame's "
                       "final composite; SMAA runs on its target right after it, once a frame. N&B: 981A6A58F2ABFA42, "
                       "the bloom and depth-of-field composite before the HUD (emulator trace of 2026-10-21)");
+// ssasr-nx (2026-12-01, for 1.0.1; the user: "make SMAA apply to 3d menu elements which it currently doesn"): composites
+// SMAA also follows that are not the gameplay frame's (the menus' own: SSASR's 3D menus composite with D6F2FBF7B8B8BD8C,
+// the race's shader with other constants). banjo_renut_smaa_after_ps also says which frames are gameplay (the internal
+// resolution and the HUD's upscale follow its shaders: render/surfaces.cpp, render/ui_scale.cpp), so a menu composite
+// listed there would draw the menus at the race's resolution; listed here, SMAA alone runs after it (once a frame, before
+// the menu's 2D, as after the race's).
+REXCVAR_DEFINE_STRING(banjo_renut_smaa_also_after_ps, "", "Banjo/Enhancements",
+                      "banjo_renut_smaa: more pixel shaders (16-digit hex hashes, comma separated) whose draw is a "
+                      "composite SMAA runs after (the menus' own), without counting the frame as gameplay as "
+                      "banjo_renut_smaa_after_ps does (no internal resolution or HUD upscale). SSASR: D6F2FBF7B8B8BD8C");
 // banjo-nx (2026-10-21, internal resolution, the user's request; sa2-nx and Peggle 2 switch resolution by mode too).
 REXCVAR_DEFINE_INT32(banjo_renut_render_height_handheld, 720, "Banjo/Enhancements",
                      "NOT exact, the user's request (2026-10-21): on deko3d, the height of the 3D image in handheld mode: "
@@ -1947,6 +1975,7 @@ bool SmaaOn() {
 int SmaaQuality() { return REXCVAR_GET(banjo_renut_smaa_quality); }
 double SmaaThreshold() { return REXCVAR_GET(banjo_renut_smaa_threshold); }
 std::string SmaaAfterPsList() { return REXCVAR_GET(banjo_renut_smaa_after_ps); }
+std::string SmaaAlsoAfterPsList() { return REXCVAR_GET(banjo_renut_smaa_also_after_ps); }  // ssasr-nx (2026-12-01)
 int32_t SmaaCompareSeconds() { return REXCVAR_GET(banjo_renut_diag_smaa_compare_s); }
 void CountExpAdjust(int adjust) {
   Bump(g_exp_adjust[0], 1);
@@ -2129,108 +2158,15 @@ void CountDeviceSwizzle(uint32_t frame) {
 
 namespace {
 template <int kTarget>
-[[gnu::always_inline]] inline bool KeyOn(bool key) {
+[[maybe_unused, gnu::always_inline]] inline bool KeyOn(bool key) {
   return key && g_ab_off.load(std::memory_order_relaxed) != kTarget;
 }
 }  // namespace
-bool ColorHandOverOn() {
-  static const bool on = REXCVAR_GET(banjo_deko3d_color_handover);
-  return KeyOn<73>(on);
-}
-// blur-nx (2026-11-10, port 76; its key 211): ResolvedAlias's EXPAND / FLOAT pairs (render/textures.cpp).
-bool ExpandAliasOn() {
-  static const bool on = REXCVAR_GET(blur_renut_expand_alias);
-  return KeyOn<211>(on);
-}
-// blur-nx (2026-11-10, port 76; its key 212): ResolveTarget's kept destination and the converting draw (textures.cpp,
-// draw.cpp).
-bool ResolveKeepDestOn() {
-  static const bool on = REXCVAR_GET(blur_renut_resolve_keep_dest);
-  return KeyOn<212>(on);
-}
-// blur-nx (2026-11-10, port 76; its key 213): D3DQuery_GetData's answer (d3d/hooks/state.cpp AnswerOcclusionQuery).
-bool OcclusionQueriesOn() {
-  static const bool on = REXCVAR_GET(blur_renut_occlusion_queries);
-  return KeyOn<213>(on);
-}
-// blur-nx (2026-11-10, port 76; its key 215): render/surfaces.cpp CaptureStackHeaders, NoteSurfaceHeader.
-bool StackSurfaceHeadersOn() {
-  static const bool on = REXCVAR_GET(blur_renut_stack_surface_headers);
-  return KeyOn<215>(on);
-}
-// blur-nx (2026-11-10, port 76; its key 216): render/draw.cpp's sample-grid resolve.
-bool SampleGridResolveOn() {
-  static const bool on = REXCVAR_GET(blur_renut_sample_grid_resolve);
-  return KeyOn<216>(on);
-}
-// blur-nx (2026-11-10, port 76; its key 217): render/surfaces.cpp GetHostSurfaceSlow.
-bool SurfaceSizeGuardOn() {
-  static const bool on = REXCVAR_GET(blur_renut_surface_size_guard);
-  return KeyOn<217>(on);
-}
-// blur-nx (2026-11-10, port 76; its key 218): render/draw.cpp ResolveStateLocked's EDRAM wipe, surfaces.cpp
-// ColorEdramWipedLocked.
-bool WipeOverwrittenOn() {
-  static const bool on = REXCVAR_GET(blur_renut_wipe_overwritten);
-  return KeyOn<218>(on);
-}
-// blur-nx (2026-11-10, port 76; its key 219): render/draw.cpp ResolveStateLocked's exponent bias.
-bool ResolveExpBiasOn() {
-  static const bool on = REXCVAR_GET(blur_renut_resolve_exp_bias);
-  return KeyOn<219>(on);
-}
-bool DepthSlicesOn() {
-  static const bool on = REXCVAR_GET(ssasr_renut_depth_slices);
-  return on;
-}
-// blur-nx (2026-11-11, port 76; its key 221): render/draw.cpp ResolveStateLocked's multisampled slice resolves.
-bool MsSliceResolveOn() {
-  static const bool on = REXCVAR_GET(blur_renut_ms_slice_resolve);
-  return KeyOn<221>(on);
-}
-// blur-nx (2026-11-11, port 76; its key 220): render/draw.cpp InheritEdramBeforeDrawLocked.
-bool EdramInheritOn() {
-  static const bool on = REXCVAR_GET(blur_renut_edram_inherit);
-  return KeyOn<220>(on);
-}
-bool ScanOutHandOverOn() {
-  static const bool on = REXCVAR_GET(banjo_deko3d_scanout_handover);
-  return KeyOn<74>(on);
-}
-bool DepthHandOverSampledOn() {
-  static const bool on = REXCVAR_GET(banjo_deko3d_depth_handover_sampled);
-  return KeyOn<75>(on);
-}
-bool DepthReadLayoutOn() {
-  static const bool on = REXCVAR_GET(banjo_deko3d_depth_read_layout);
-  return KeyOn<76>(on);
-}
-bool ResolveKeepsTargetOn() {
-  static const bool on = REXCVAR_GET(banjo_deko3d_resolve_keeps_target);
-  return KeyOn<77>(on);
-}
-bool PresentNoPowOn() {
-  static const bool on = REXCVAR_GET(banjo_renut_present_no_pow);
-  return KeyOn<78>(on);
-}
-bool PresentTexelLoadOn() {
-  static const bool on = REXCVAR_GET(banjo_renut_present_texel_load);
-  return KeyOn<79>(on);
-}
-bool GammaUploadOnceOn() {
-  static const bool on = REXCVAR_GET(banjo_renut_gamma_upload_once);
-  return on;
-}
 void CountColorNotLeft(int why) {
   g_color_not_left[why].store(g_color_not_left[why].load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
 }
 void CountColorHandOver(int what) {
   g_color_handover[what].store(g_color_handover[what].load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
-}
-
-bool DepthHandOverReadOnlyOn() {
-  static const bool on = REXCVAR_GET(banjo_deko3d_depth_handover_readonly);
-  return on && g_ab_off.load(std::memory_order_relaxed) != 64;
 }
 
 void CountHandOver(int what) {
@@ -2246,14 +2182,6 @@ void CountSkippedResolve(bool depth) {
 }
 
 // (CountDepthWords: inline in the header since 2026-11-20)
-
-
-
-// vivapinata-nx (2026-11-12, port 115): vivapinata_depth_resolve_skip_unread, but in A/B 156's off half.
-bool DepthResolveSkipUnreadOn() {
-  static const bool on = REXCVAR_GET(vivapinata_depth_resolve_skip_unread);
-  return on && g_ab_off.load(std::memory_order_relaxed) != 156;
-}
 
 void CountDepthResolveSkip(int what) {
   Bump(g_depth_resolve_skip[what], 1);
@@ -2677,12 +2605,25 @@ uint64_t PmullHash(const void *data, size_t size, uint64_t seed) {
 #endif
 }
 
+// Port 431 (renut_name_host_threads): after the thread's own priority and core, so a named entry of
+// switch_thread_priorities / switch_thread_cores (none in the base's tomls) is applied over them, as for the guest's.
+void NameHostThread(const char *name) {
+#if REX_PLATFORM_SWITCH
+  static const bool on = REXCVAR_GET(renut_name_host_threads);
+  if (on && name)
+    RexSwitchPerfSetThreadName(threadGetCurHandle(), name);
+#else
+  (void)name;
+#endif
+}
+
 void OnRenderThreadStart() {
   LatchTuning();  // banjo-nx (2026-10-27): before any draw reads the switches (Latch's plain load)
 #if REX_PLATFORM_SWITCH
   const bool priority_ok = RexSwitchSetCurrentThreadPriorityOk(kRenderThreadPriority);
   const int32_t core = REXCVAR_GET(banjo_ring_core);
   const bool core_ok = core < 0 || RexSwitchPinCurrentThreadToCore(int(core));
+  NameHostThread("renut render");  // port 431
   REXLOG_INFO("[renut] render thread at priority 0x{:X}{}, {} (banjo_ring_core), now on core {}",
               kRenderThreadPriority, priority_ok ? "" : " (NOT accepted)",
               core < 0 ? std::string("not pinned")
@@ -2702,6 +2643,7 @@ void OnSubmitWorkerStart(int32_t core) {
 #if REX_PLATFORM_SWITCH
   const bool priority_ok = RexSwitchSetCurrentThreadPriorityOk(kRenderThreadPriority);
   const bool core_ok = core < 0 || RexSwitchPinCurrentThreadToCore(int(core));
+  NameHostThread("renut submit");  // port 431
   REXLOG_INFO("[renut] submit worker at priority 0x{:X}{}, {} (ssasr_submit_worker_core), now on core {}",
               kRenderThreadPriority, priority_ok ? "" : " (NOT accepted)",
               core < 0 ? std::string("not pinned")
@@ -2713,6 +2655,14 @@ void OnSubmitWorkerStart(int32_t core) {
 }
 
 int BackgroundThreadPriority() { return kBackgroundPriority; }  // blur-nx (2026-11-18, #11)
+#if REX_PLATFORM_SWITCH
+namespace {
+// Port 431: "rnbg <what>" (Theft4-NX's names; 31 characters at most, the profiler's slot).
+void NameBackgroundThread(const char *what) {
+  NameHostThread(fmt::format("rnbg {}", what ? what : "").substr(0, 31).c_str());
+}
+}  // namespace
+#endif
 void OnBackgroundThreadStart(const char *what) {
 #if REX_PLATFORM_SWITCH
   const bool priority_ok = RexSwitchSetCurrentThreadPriorityOk(kBackgroundPriority);
@@ -2721,6 +2671,7 @@ void OnBackgroundThreadStart(const char *what) {
   if (REXCVAR_GET(sasrt_compile_threads_core) != -2 && std::string_view(what) != "ring cleaner") {
     const int32_t key_core = REXCVAR_GET(sasrt_compile_threads_core);
     const bool place_ok = PlaceCompileThreadByKey();
+    NameBackgroundThread(what);  // port 431
     REXLOG_INFO("[renut] {} at priority 0x{:X}{}, {}{} (sasrt_compile_threads_core)", what, kBackgroundPriority,
                 priority_ok ? "" : " (NOT accepted)",
                 key_core < 0 ? fmt::format("floating on every core of the process (mask 0x{:X})", RexSwitchProcessCoreMask())
@@ -2730,6 +2681,7 @@ void OnBackgroundThreadStart(const char *what) {
   }
   const int32_t core = BackgroundCore();  // banjo-nx (2026-10-27): the system core when there is one
   const bool core_ok = core < 0 || RexSwitchPinCurrentThreadToCore(int(core));
+  NameBackgroundThread(what);  // port 431
   REXLOG_INFO("[renut] {} at priority 0x{:X}{}, {} (banjo_background_compile_core / banjo_system_core_compiles)",
               what, kBackgroundPriority,
               priority_ok ? "" : " (NOT accepted)",
@@ -2753,6 +2705,7 @@ void OnCopyHelperStart(uint32_t index) {
   const int priority = int(kRenderThreadPriority);
   const bool priority_ok = RexSwitchSetCurrentThreadPriorityOk(priority);
   const bool core_ok = RexSwitchPinCurrentThreadToCore(core);
+  NameHostThread(fmt::format("renut untile {}", index).c_str());  // port 431
   REXLOG_INFO("[renut] untile helper {} at priority 0x{:X}{}, core {}{}", index, priority,
               priority_ok ? "" : " (NOT accepted)", core, core_ok ? "" : " (NOT accepted)");
 #else
@@ -2973,6 +2926,8 @@ Latched g_latched;
 std::atomic<bool> g_latched_ready{false};
 
 void LatchTuning() {
+  static std::once_flag once;
+  std::call_once(once, [] {
   g_latched.bool_spec = ::renut::gpu::UsesVulkanBindings() && EnhancementActive(EnhancementGroup::kNonCpu, REXCVAR_GET(banjo_gpu_bool_spec));
   g_latched.tess_grid = EnhancementActive(EnhancementGroup::kNonCpu, REXCVAR_GET(banjo_gpu_tess_grid));
   g_latched.depth_only = EnhancementActive(EnhancementGroup::kNonCpu, REXCVAR_GET(banjo_gpu_depth_only));
@@ -3018,9 +2973,42 @@ void LatchTuning() {
   g_latched.small_captures = REXCVAR_GET(banjo_renut_small_captures);
   g_latched.delta_masks = REXCVAR_GET(banjo_renut_delta_masks);
   g_latched.delta_prefetch = REXCVAR_GET(banjo_renut_delta_prefetch);
-  g_latched.counts = REXCVAR_GET(log_level) != "off" && REXCVAR_GET(banjo_renut_draw_counts);  // banjo-nx (2026-11-20, batch #4)
+  g_latched.color_handover = REXCVAR_GET(banjo_deko3d_color_handover);
+  g_latched.expand_alias = REXCVAR_GET(blur_renut_expand_alias);
+  g_latched.resolve_keep_dest = REXCVAR_GET(blur_renut_resolve_keep_dest);
+  g_latched.occlusion_queries = REXCVAR_GET(blur_renut_occlusion_queries);
+  g_latched.stack_surface_headers = REXCVAR_GET(blur_renut_stack_surface_headers);
+  g_latched.sample_grid_resolve = REXCVAR_GET(blur_renut_sample_grid_resolve);
+  g_latched.surface_size_guard = REXCVAR_GET(blur_renut_surface_size_guard);
+  g_latched.wipe_overwritten = REXCVAR_GET(blur_renut_wipe_overwritten);
+  g_latched.resolve_exp_bias = REXCVAR_GET(blur_renut_resolve_exp_bias);
+  g_latched.depth_slices = REXCVAR_GET(ssasr_renut_depth_slices);
+  g_latched.ms_slice_resolve = REXCVAR_GET(blur_renut_ms_slice_resolve);
+  g_latched.edram_inherit = REXCVAR_GET(blur_renut_edram_inherit);
+  g_latched.scanout_handover = REXCVAR_GET(banjo_deko3d_scanout_handover);
+  g_latched.depth_handover_sampled = REXCVAR_GET(banjo_deko3d_depth_handover_sampled);
+  g_latched.depth_read_layout = REXCVAR_GET(banjo_deko3d_depth_read_layout);
+  g_latched.resolve_keeps_target = REXCVAR_GET(banjo_deko3d_resolve_keeps_target);
+  g_latched.present_no_pow = REXCVAR_GET(banjo_renut_present_no_pow);
+  g_latched.present_texel_load = REXCVAR_GET(banjo_renut_present_texel_load);
+  g_latched.gamma_upload_once = REXCVAR_GET(banjo_renut_gamma_upload_once);
+  g_latched.depth_handover_readonly = REXCVAR_GET(banjo_deko3d_depth_handover_readonly);
+  g_latched.depth_resolve_skip_unread = REXCVAR_GET(vivapinata_depth_resolve_skip_unread);
+  // banjo-nx (2026-11-20, batch #4). Port 432 (2026-11-30; Theft4-NX's U26, renut_draw_counts_by_level): only where
+  // the 10 s report's lines that read them are logged (the core logger at info or below: the global level and a
+  // per-category one alike); "warn" or "error" counted for lines never written. Key off: off at "off" only, as before.
+  {
+    static const bool by_level = REXCVAR_GET(renut_draw_counts_by_level);
+    bool logged = REXCVAR_GET(log_level) != "off";
+    if (by_level) {
+      if (spdlog::logger *core = rex::GetLoggerRaw(rex::log::core()))
+        logged = core->should_log(spdlog::level::info);
+    }
+    g_latched.counts = logged && REXCVAR_GET(banjo_renut_draw_counts);
+  }
   g_latched.ready = true;  // banjo-nx (2026-11-20, batch #3): Latch() reads this one
   g_latched_ready.store(true, std::memory_order_release);
+  });
 }
 
 }  // namespace banjo::renut_gpu

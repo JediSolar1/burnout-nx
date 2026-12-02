@@ -17,6 +17,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <array>  // ssasr-nx (2026-12-01)
 #include <vector>
 
 #include <plume_render_interface.h>
@@ -176,6 +177,11 @@ struct VideoState {
   std::unique_ptr<plume::RenderDescriptorSet> sampler_set;
   std::vector<bool> texture_slot_used;
   uint32_t texture_slots_in_use = 0;  // dynamic slots taken (TextureSlotsInUseLocked)
+  // ssasr-nx (2026-12-01, the Sunshine Tour shader work): each slot's level-0 query size (what the texture size buffer
+  // has for it: width, height, depth or layers; deko3d only, zeros elsewhere), and a count of the changes to it
+  // (TextureSlotDimsLocked, render/draw.cpp's stacked layer counts and texel step sizes).
+  std::vector<std::array<uint32_t, 3>> texture_slot_dims;
+  uint64_t texture_slot_dims_epoch = 0;
   std::vector<bool> sampler_slot_used;
   std::unique_ptr<plume::RenderTexture> null_texture;
   std::unique_ptr<plume::RenderTextureView> null_texture_view;
@@ -187,6 +193,14 @@ struct VideoState {
   std::unique_ptr<plume::RenderTexture> poison_texture;
   std::unique_ptr<plume::RenderTextureView> poison_texture_view;
   bool null_texture_initialized = false;
+  // ssasr-nx (2026-12-01, the Sunshine Tour shader work): the GPU's reciprocal table (rcp_table_cs), dispatched in the
+  // first command list and read once its slot's frame has run (plume::Deko3DSetRcpTable).
+  bool rcp_table_requested = false;
+  int rcp_table_slot = -1;
+  std::unique_ptr<plume::RenderBuffer> rcp_table_buffer;
+  std::unique_ptr<plume::RenderDescriptorSet> rcp_table_set;
+  std::unique_ptr<plume::RenderBuffer> rcp_mantissa_buffer;
+  std::unique_ptr<plume::RenderDescriptorSet> rcp_mantissa_set;
   std::unique_ptr<plume::RenderSampler> linear_clamp_sampler;
   std::unique_ptr<plume::RenderSampler> point_clamp_sampler;
 
@@ -309,6 +323,30 @@ struct VideoState {
   // (texel_readback_cs, in target_readback_layout).
   std::unique_ptr<plume::RenderShader> texel_readback_cs;
   std::unique_ptr<plume::RenderPipeline> texel_readback_pipeline;
+  // ssasr-nx (2026-12-01, deko3d only): the GPU's reciprocals of 1 .. 16384 (render/draw.cpp RequestRcpTableLocked).
+  std::unique_ptr<plume::RenderShader> rcp_table_cs;
+  std::unique_ptr<plume::RenderPipeline> rcp_table_pipeline;
+  // ssasr-nx (2026-12-01, the second set): the GPU's reciprocal of every significand and its test values
+  // (rcp_mantissa_cs; plume::Deko3DGpuRcp).
+  std::unique_ptr<plume::RenderShader> rcp_mantissa_cs;
+  std::unique_ptr<plume::RenderPipeline> rcp_mantissa_pipeline;
+  // ssasr-nx (2026-12-01, the present work): the scan-out through the gamma table by the compute engine (present_lut_cs,
+  // ssasr_present_compute): its layout and pipeline, a storage descriptor for each swapchain image and a table buffer and
+  // set for each frame slot (the table version each holds); the check's target, framebuffer, readbacks and the slot
+  // whose check waits.
+  std::unique_ptr<plume::RenderShader> present_lut_cs;
+  std::unique_ptr<plume::RenderPipelineLayout> present_cs_layout;
+  std::unique_ptr<plume::RenderPipeline> present_cs_pipeline;
+  std::vector<uint32_t> present_cs_image_slots;  // a bindless slot for each swapchain image, its load / store descriptor
+  std::vector<bool> present_cs_image_written;   // the slot's descriptor is the image's (cleared at each swapchain build)
+  std::unique_ptr<plume::RenderBuffer> present_cs_table[kFramesInFlight];
+  std::unique_ptr<plume::RenderDescriptorSet> present_cs_table_set[kFramesInFlight];
+  uint32_t present_cs_table_version[kFramesInFlight] = {};
+  std::unique_ptr<plume::RenderTexture> present_check_target;
+  std::unique_ptr<plume::RenderFramebuffer> present_check_framebuffer;
+  std::unique_ptr<plume::RenderBuffer> present_check_readback[2];
+  uint32_t present_check_width = 0, present_check_height = 0, present_check_row = 0;
+  int present_check_slot = -1;
   std::unique_ptr<plume::RenderDescriptorSet> texel_readback_set[kFramesInFlight];
   const plume::RenderBuffer *texel_readback_set_buffer[kFramesInFlight] = {};
 
@@ -422,6 +460,10 @@ public:
                                    plume::RenderTextureView *view);
   // Rewritten to the null texture once the in-flight frames are done with it.
   static void FreeTextureSlotLocked(uint32_t slot);
+  // ssasr-nx (2026-12-01): slot's level-0 query size as the shaders' texture size buffer has it (3 words; zeros for a
+  // slot out of range or off deko3d), and a count that changes whenever any slot's size does.
+  static const uint32_t *TextureSlotDimsLocked(uint32_t slot);
+  static uint64_t TextureSlotDimsEpochLocked();
   // The bindless texture slots taken (freed ones count until the in-flight
   // frames are done with them).
   static uint32_t TextureSlotsInUseLocked();

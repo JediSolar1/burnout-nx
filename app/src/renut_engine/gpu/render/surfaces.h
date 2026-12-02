@@ -44,6 +44,13 @@ struct DepthImage {
     uint32_t slot = UINT32_MAX;
   };
   std::vector<View> views;
+  // ssasr-nx (2026-11-28, ssasr_handover_pingpong): the views of its row alias (plume::Deko3DRowAlias), for a destination
+  // with fewer rows than the image; they go with the image as 'views' do.
+  std::vector<View> row_views;
+  // ssasr-nx (2026-11-28, ssasr_handover_pingpong): HostSurface::pp_strip of the image when it left its target (a held
+  // image is not written), and its rect.
+  uint64_t pp_strip = 0;
+  plume::RenderRect pp_strip_rect{};
   // The target it was made for or last taken from: a surface takes it back only when these are its own.
   uint32_t host_width = 0, host_height = 0;
   plume::RenderFormat format = plume::RenderFormat::UNKNOWN;
@@ -114,6 +121,20 @@ struct HostSurface {
     int32_t cleared[4][4] = {};  // left, top, right, bottom (host pixels)
   } ms_sibling;
   uint64_t rect_clears = 0;  // vivapinata-nx (2026-11-11): the colour clears of it (each also counts in writes)
+  // ssasr-nx (2026-12-01, the shader-cost goal's batch 2; ssasr_resolve_dirty_rect, A/B 317): the last single-sample
+  // colour resolves of this target (up to four destinations) and, since each, the writes whose rect is known (draws:
+  // their viewport, two pixels wider, cut to the scissor) and those rects' union in host pixels. A later resolve of the
+  // same rect into the same destination, which still holds that resolve (its resolve_signature), with every write since
+  // known, copies only the union (render/draw.cpp ResolveTargetsLocked): the rest of the destination is already the
+  // target's. The post chain's nine shrinking passes (ps CA5502336441F260) each resolve the whole 1280x720.
+  struct RrEntry {
+    uint32_t dest_va = 0;
+    uint64_t sig = 0;
+    int32_t x1 = 0, y1 = 0, x2 = 0, y2 = 0, dest_x = 0, dest_y = 0;
+    uint64_t generation = 0, writes = 0, tracked = 0;
+    int32_t left = 0, top = 0, right = 0, bottom = 0;  // empty while right <= left
+  } rr[4];
+  uint32_t rr_next = 0;
 
   // The view and bindless slot shaders read the target through (depth
   // resolves); made on first use, see SurfaceSampleSlotLocked.
@@ -127,7 +148,16 @@ struct HostSurface {
   // used its stencil (a draw with the stencil test, a stencil clear): a clear of the depth alone hands the image over
   // only when nothing has. A stencil nothing writes is undefined either way (a depth resolve's words read it as is).
   std::vector<DepthImage::View> handover_views;
+  std::vector<DepthImage::View> handover_row_views;  // ssasr-nx (2026-11-28): DepthImage::row_views of the target's image
+  // ssasr-nx (2026-11-28, ssasr_handover_pingpong): what its image holds outside pp_strip_rect: a whole clear's colour as a
+  // token (0: not known), true while 'writes' is still pp_strip_writes (any write not accounted for ends it).
+  uint64_t pp_strip = 0;
+  plume::RenderRect pp_strip_rect{};
+  uint64_t pp_strip_writes = 0;
   uint32_t handed = 0;
+  // Port 466 (2026-12-01, renut_handover_quarantine; render/draw.cpp): resolves of this target left in its image that
+  // were lost (the target written before they were drawn out). Once one is, its later resolves are drawn, not left.
+  uint32_t handover_lost = 0;
   bool stencil_used = false;
   // banjo-nx (2026-10-28, banjo_renut_clear_repeat; from sa2-nx's sa2_renut_clear_repeat, credit sa2-nx; render/draw.cpp
   // ClearTargets): the last whole clear's values and the image (generation) and writes it left; a whole clear of the same
@@ -237,6 +267,12 @@ struct StackHeaderSet {
   d3d::SurfaceDesc desc[5] = {};
 };
 void CaptureStackHeaders(const u8 *device, StackHeaderSet &out);
+// Port 458 (2026-11-30; the cache-key audit): the header GetHostSurfaceLocked reads for 'surface_va' when it is not the
+// live one (a replayed operation's captured header, or the stack's last-bound fallback); false: the live words.
+bool CapturedSurfaceDescLocked(u32 surface_va, d3d::SurfaceDesc &out);
+// ssasr-nx (2026-11-28): the latched mode (1: off, blur_renut_stack_surface_headers false; 2: the stack's; 3: every
+// surface's), for a caller that skips the call when it is off.
+int StackHeaderModeNow();
 void SetReplayStackHeaders(const StackHeaderSet *set);
 // blur-nx (2026-11-10, port 76; its key 216: blur_renut_sample_grid_resolve): for a 4x or 2x colour surface, the
 // single-sampled target over the same EDRAM base with the same host format and scale whose pixels are its samples (4x:
@@ -247,9 +283,11 @@ HostSurface *SampleGridAliasLocked(const HostSurface *surface);
 bool OverlapWrittenSinceLocked(const HostSurface *surface, uint64_t seq);
 // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_chain_reuse): banjo-nx's surface epoch (bumped by every target built, retired,
 // unused or rebound, the resolution scale latched and the tiling extent set).
-uint64_t SurfaceEpochLocked();
+extern uint64_t g_surface_epoch;
+[[gnu::always_inline]] inline uint64_t SurfaceEpochLocked() { return g_surface_epoch; }
 // banjo-nx (2026-10-20, from sa2-nx): banjo-nx's framebuffer epoch (bumped when a framebuffer is retired).
-uint64_t FramebufferEpochLocked();
+extern uint64_t g_framebuffer_epoch;
+[[gnu::always_inline]] inline uint64_t FramebufferEpochLocked() { return g_framebuffer_epoch; }
 
 // Only if one exists already.
 HostSurface *FindHostSurfaceLocked(u32 surface_va);
@@ -316,6 +354,13 @@ uint32_t DepthImageViewSlotLocked(plume::RenderTexture *texture, plume::RenderFo
                                   std::vector<DepthImage::View> &views, const plume::RenderComponentMapping &mapping);
 // render/draw.cpp: a depth target is about to go; the destinations that still hold its content get it first.
 void DepthHandOverBeforeRetireLocked(HostSurface *surface);
+// ssasr-nx (2026-12-01, ssasr_ui_depth_partial; render/draw.cpp): the UI depth target filled in parts is filled whole
+// before it moves to another layout than depth writes, and forgotten when it or the scene's depth target goes.
+void UiDepthPartialBeforeTransitionLocked(HostSurface *surface, plume::RenderTextureLayout layout);
+void UiDepthPartialBeforeRetireLocked(const HostSurface *surface);
+// ssasr-nx (2026-12-01, ssasr_cascade_layers): a target going (render/draw.cpp); a new image's generation.
+void CascadeLayersForgetSurfaceLocked(const HostSurface *surface);
+uint64_t NewImageGenerationLocked();
 
 // Framebuffer over up to 4 color targets plus depth; cached per target set.
 plume::RenderFramebuffer *GetFramebufferLocked(HostSurface *const *colors, uint32_t color_count,

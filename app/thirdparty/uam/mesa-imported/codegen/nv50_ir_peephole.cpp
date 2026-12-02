@@ -5448,6 +5448,17 @@ struct BanjoLiveness
    std::vector<BasicBlock *> blocks;
    std::vector<std::vector<uint8_t>> liveIn, liveOut;
    size_t n = 0;
+   // pgr3-nx (2026-12-01): false when the function is too big for the tables (build allocated nothing): the passes
+   // that use them (GlobalSink, Remat; flags 65536 and 262144) leave it as it is. Both only move or copy instructions,
+   // so a shader compiles to the same results without them.
+   bool ok = false;
+
+   // pgr3-nx (2026-12-01): the tables are two of blocks x values bytes, and every pass of the fixed point scanned and
+   // copied whole rows. A blown-up shader (Project Gotham Racing 3's ps_96ACDB44E6073A72: 647 KB of GLSL, a switch whose
+   // fall-throughs SPIRV-Cross had duplicated) asked for gigabytes: on the Switch the allocation failed and uam wrote
+   // through a null pointer (Ryujinx: an invalid access at 0 under BanjoLiveness::build, the game gone at a race's load);
+   // on the PC uam died. At most kCells (16 Mi) cells a table, 32 MB for the two: about 4,000 values in 4,000 blocks.
+   static constexpr size_t kCells = size_t(16) << 20;
 
    static bool gpr(Value *v) { return v && v->asLValue() && v->reg.file == FILE_GPR; }
    static unsigned words(const Value *v) { return (v->reg.size + 3) / 4; }
@@ -5458,16 +5469,25 @@ struct BanjoLiveness
       n = f->allLValues.getSize();
       for (IteratorRef it = f->cfg.iteratorCFG(); !it->end(); it->next())
          blocks.push_back(BasicBlock::get(reinterpret_cast<Graph::Node *>(it->get())));
+      static const bool stats = getenv("UAM_LIVENESS_STATS") != nullptr;  // the PC tool only
+      if (stats)
+         fprintf(stderr, "banjo liveness: %zu blocks x %zu values = %zu cells%s\n", blocks.size(), n,
+                 blocks.size() * n, blocks.size() && n > kCells / blocks.size() ? " (over the budget: skipped)" : "");
+      if (blocks.empty() || n > kCells / blocks.size())
+         return;  // ok stays false
       std::unordered_map<BasicBlock *, size_t> index;
       for (size_t b = 0; b < blocks.size(); ++b)
          index[blocks[b]] = b;
       liveIn.assign(blocks.size(), std::vector<uint8_t>(n, 0));
       liveOut.assign(blocks.size(), std::vector<uint8_t>(n, 0));
+      ok = true;
+      // pgr3-nx: the two rows of the block at hand, made once (each pass made and dropped two rows a block).
+      std::vector<uint8_t> out(n, 0), in(n, 0);
       for (bool changed = true; changed;) {
          changed = false;
          for (size_t b = blocks.size(); b-- > 0;) {
             BasicBlock *bb = blocks[b];
-            std::vector<uint8_t> out(n, 0);
+            std::fill(out.begin(), out.end(), 0);
             for (Graph::EdgeIterator ei = bb->cfg.outgoing(); !ei.end(); ei.next()) {
                BasicBlock *s = BasicBlock::get(ei.getNode());
                auto f2 = index.find(s);
@@ -5488,7 +5508,7 @@ struct BanjoLiveness
                      out[p->getSrc(mine)->id] = 1;
                }
             }
-            std::vector<uint8_t> in = out;
+            std::copy(out.begin(), out.end(), in.begin());
             for (Instruction *i = bb->getExit(); i; i = i->prev) {
                if (i->op == OP_PHI) {
                   if (gpr(i->getDef(0)))
@@ -5544,7 +5564,7 @@ GlobalSink::run(Function *fn)
    BanjoLiveness L;
    L.build(fn);
    const size_t nb = L.blocks.size();
-   if (nb < 2)
+   if (nb < 2 || !L.ok)  // pgr3-nx: over the tables' budget: the function stays as it is
       return true;
    std::unordered_map<BasicBlock *, size_t> index;
    for (size_t b = 0; b < nb; ++b)
@@ -5705,6 +5725,8 @@ Remat::run(Function *fn)
 {
    BanjoLiveness L;
    L.build(fn);
+   if (!L.ok)  // pgr3-nx: over the tables' budget: no copies made
+      return true;
    std::unordered_map<BasicBlock *, size_t> index;
    for (size_t b = 0; b < L.blocks.size(); ++b)
       index[L.blocks[b]] = b;
@@ -5902,6 +5924,8 @@ banjoPressureDump(Function *fn)
 {
    BanjoLiveness L;
    L.build(fn);
+   if (!L.ok)  // pgr3-nx: over the tables' budget
+      return;
    unsigned best = 0;
    size_t bestB = 0;
    Instruction *bestI = nullptr;

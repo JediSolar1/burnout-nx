@@ -48,7 +48,9 @@ REXCVAR_DEFINE_STRING(input_script, "", "Input",
                       "poll (buttons A B X Y START BACK UP DOWN LEFT RIGHT LB RB), each held 0.2 s, or as long as "
                       "'@seconds' after the name says; the sticks pushed all the way with LSUP LSDOWN LSLEFT LSRIGHT "
                       "and RSUP RSDOWN RSLEFT RSRIGHT (e.g. '30:LSUP@2.5'), the triggers pulled all the way with LT RT "
-                      "(e.g. '90:RT@300'). While set, user 0 always has a pad "
+                      "(e.g. '90:RT@300'). A button with '@Nr' is held for N of the game's controller reads from "
+                      "the first at or after its time (at most 2 s): never missed, never carried into the next "
+                      "screen (pgr3-nx). While set, user 0 always has a pad "
                       "connected (works minimized, with no controller)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(input_script_sticks, 0, "Input",
@@ -338,6 +340,12 @@ struct ScriptedPress {
   // katamari-nx (2026-11-01): a stick pushed all the way (axis 0-3: left x, left y, right x, right y).
   int axis = -1;
   int16_t value = 0;
+  // pgr3-nx (2026-12-01): 'A@2r' holds the press for that many of the game's controller reads (GetState) from the
+  // first read at or after its time, at most 2 s: a press neither missed while the game reads the pad slowly (a
+  // loading screen) nor carried into the next screen by a fast one (a held A accepted by three menus in a row, the
+  // emulated GPU's runs). 0: held for 'hold' seconds, as before. 'seen': the reads that have seen it.
+  int reads = 0;
+  mutable int seen = 0;
 };
 std::vector<ScriptedPress> ParseInputScript(const std::string& text);
 const std::vector<ScriptedPress>& InputScript() {
@@ -387,8 +395,15 @@ std::vector<ScriptedPress> ParseInputScript(const std::string& text) {
       const double seconds = std::atof(item.substr(0, colon).c_str());
       std::string name = item.substr(colon + 1);
       double hold = 0.2;
+      int reads = 0;
       if (const size_t hold_at = name.find('@'); hold_at != std::string::npos) {
-        hold = std::atof(name.substr(hold_at + 1).c_str());
+        const std::string spec = name.substr(hold_at + 1);
+        if (!spec.empty() && (spec.back() == 'r' || spec.back() == 'R')) {  // pgr3-nx: '@Nr', N controller reads
+          reads = std::max(1, std::atoi(spec.c_str()));
+          hold = 2.0;
+        } else {
+          hold = std::atof(spec.c_str());
+        }
         name.resize(hold_at);
       }
       static const std::pair<const char*, uint16_t> kButtons[] = {
@@ -396,7 +411,11 @@ std::vector<ScriptedPress> ParseInputScript(const std::string& text) {
           {"BACK", 0x0020},  {"LB", 0x0100},   {"RB", 0x0200},   {"A", 0x1000},     {"B", 0x2000},
           {"X", 0x4000},     {"Y", 0x8000}};
       for (const auto& [button, bits] : kButtons)
-        if (name == button) out.push_back({seconds, bits, hold});
+        if (name == button) {
+          ScriptedPress press{seconds, bits, hold};
+          press.reads = reads;
+          out.push_back(press);
+        }
       static const struct {
         const char* name;
         int axis;
@@ -449,12 +468,17 @@ void ScriptedSticks(X_INPUT_GAMEPAD& pad) {
   pad.thumb_ry = axes[3];
 }
 // Buttons the script holds now for user 0 (the clock starts at the first poll); culdcept-nx: or user 1's script.
-uint16_t ScriptedButtons(const std::vector<ScriptedPress>& script = InputScript()) {
+// pgr3-nx (2026-12-01): 'read' is true for the game's controller read (GetState), which counts towards an '@Nr' press.
+uint16_t ScriptedButtons(const std::vector<ScriptedPress>& script = InputScript(), bool read = false) {
   const double now = ScriptSeconds();
   uint16_t buttons = 0;
   for (const ScriptedPress& press : script) {
-    if (press.axis < 0 && now >= press.at && now < press.at + press.hold) {
+    if (press.axis < 0 && now >= press.at && now < press.at + press.hold &&
+        (press.reads == 0 || press.seen < press.reads)) {
       buttons |= press.buttons;
+      if (read && press.reads > 0 && ++press.seen == press.reads)
+        REXLOG_INFO("input_script: {:04X} released after {} reads, {:.0f} ms after its time", press.buttons,
+                    press.reads, (now - press.at) * 1000.0);
       static double logged = -1.0;
       if (logged != press.at) {
         logged = press.at;
@@ -545,7 +569,7 @@ X_RESULT InputSystem::GetState(uint32_t user_index, X_INPUT_STATE* out_state) {
   rex::latency::BeforeInputRead();
   rex::latency::NoteInputRead();
   if (user_index == 0 && !InputScript().empty()) {  // input_script: only the scripted presses
-    const uint16_t buttons = ScriptedButtons();
+    const uint16_t buttons = ScriptedButtons(InputScript(), true);
     static uint32_t packet = 1;
     static uint16_t last = 0;
     if (buttons != last) {
@@ -567,7 +591,7 @@ X_RESULT InputSystem::GetState(uint32_t user_index, X_INPUT_STATE* out_state) {
   }
   if (user_index >= 1 && user_index <= 3 && !InputScriptOther(user_index).empty()) {  // culdcept-nx: _p2-_p4
     if (!ScriptOtherConnected(user_index)) return X_ERROR_DEVICE_NOT_CONNECTED;
-    const uint16_t buttons = ScriptedButtons(InputScriptOther(user_index));
+    const uint16_t buttons = ScriptedButtons(InputScriptOther(user_index), true);
     static uint32_t packets[4] = {1, 1, 1, 1};
     static uint16_t lasts[4] = {};
     if (buttons != lasts[user_index]) {

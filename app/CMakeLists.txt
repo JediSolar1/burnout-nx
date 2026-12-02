@@ -460,6 +460,26 @@ if(SASRT_HOT_CARD_RUNS)
         set_property(SOURCE src/cpu/banjo_hot_shard_${_shard}.cpp APPEND PROPERTY COMPILE_DEFINITIONS SASRT_HOT_CARD_RUNS)
     endforeach()
 endif()
+# Port 438 (2026-11-30; Theft4-NX's merged unaligned vector loads, its U31 c2a5bf5 and U32 3a08f6a): an lvlx / lvrx /
+# vor triple of the copies' running form as one 16-byte load when its two addresses are 16 apart at run time, both
+# halves rebuilt exactly (tools/localize_native.py, merge_vector_loads). Decided when the copies are written: the
+# generator reads this line (app/generated is shared by every build folder, so like BANJO_HOT_SHARD_COUNT it is a set()
+# here, not a folder's cached option), and THEFT4_LOCALIZE_MERGED_LOADS=1 or 0 in post-codegen's environment overrides
+# it. OFF writes the copies exactly as before, so nothing compiles again and nothing here adds a definition. ON since
+# the base's own check on Katamari (2026-11-30: 339 triples in 82 copies; a PC run with RENUT_HOT_MERGED_LOADS_VERIFY
+# and the key, 29,360,128 merged loads compared with the two loads they replace, 0 differ; exact, so on by default by
+# the user's rule). ON changes the copies' code, so retrain the PGO profile as for the switches above. With copies
+# written with them, THEFT4_HOT_MERGED_LOADS_OFF (compile time) compiles the original statements instead.
+set(THEFT4_HOT_MERGED_LOADS ON)
+# Its test: every merged load also makes the original two loads and compares (the key banjo_hot_merged_loads_verify in
+# the run). Only on the files that compile copies (BANJO_HOT_SOURCES), so switching it compiles those again and nothing
+# else; OFF (the default and every release): no check and no call in a merged load.
+option(RENUT_HOT_MERGED_LOADS_VERIFY "Localized copies: a check of every merged vector load (banjo_hot_merged_loads_verify)" OFF)
+if(RENUT_HOT_MERGED_LOADS_VERIFY)
+    set_property(SOURCE ${BANJO_HOT_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS RENUT_HOT_MERGED_LOADS_VERIFY)
+endif()
+message(STATUS "renut: merged vector loads ${THEFT4_HOT_MERGED_LOADS} (THEFT4_HOT_MERGED_LOADS, read by "
+               "tools/localize_native.py when it writes the copies), their check ${RENUT_HOT_MERGED_LOADS_VERIFY}")
 # sasrt-nx (2026-11-10, port 78; its idea 27): the guard's two logged forms of every localized copy (the copy's
 # logged form and the original statements' o_* form: about two thirds of the copies' code; sasrt-nx's NRO +9.3 MB,
 # +12 %) are made only with SASRT_HOT_GUARD_FORMS. Without them (BANJO_HOT_GUARD_FORMS=0, cpu/banjo_hot_guest.h) every hook calls its
@@ -1098,6 +1118,34 @@ if(REXGLUE_PLATFORM_SWITCH)
     # it is missing (DefaultConfigFile). BURNOUT_BUILTIN_CONFIG=OFF: test builds that read a full renut.toml.
     option(BURNOUT_BUILTIN_CONFIG "Switch: the fixed settings compiled in, the player's options in renut.toml" ON)
     if(BURNOUT_BUILTIN_CONFIG)
+        # ssasr-nx (2026-11-28; port 394): both files parsed here as the runtime will (strict TOML: Python's tomllib). The
+        # runtime loads the fixed settings before its log is up, so a file it refuses (a key set twice, say) is refused
+        # without a word and the build runs on the code's defaults: ssasr-nx's defaults toml set one key twice for three
+        # days and no build in that time had its 219 fixed settings. RENUT_TOML_CHECK=OFF skips it; no Python 3.11+
+        # (no tomllib) skips it with a message.
+        option(RENUT_TOML_CHECK "Parse the fixed and player tomls at configure time; stop on an invalid one" ON)
+        if(RENUT_TOML_CHECK)
+            find_package(Python3 COMPONENTS Interpreter QUIET)
+            if(NOT Python3_EXECUTABLE)
+                message(STATUS "RENUT_TOML_CHECK: no Python 3 found, the tomls are not checked")
+            else()
+                foreach(_renut_toml burnout_switch_defaults.toml burnout_switch.toml)
+                    execute_process(
+                        COMMAND "${Python3_EXECUTABLE}" -c "import sys, tomllib; tomllib.load(open(sys.argv[1], 'rb'))"
+                                "${CMAKE_CURRENT_SOURCE_DIR}/${_renut_toml}"
+                        RESULT_VARIABLE _renut_toml_result ERROR_VARIABLE _renut_toml_error)
+                    if(_renut_toml_result EQUAL 0)
+                        continue()
+                    elseif(_renut_toml_error MATCHES "No module named 'tomllib'")
+                        message(STATUS "RENUT_TOML_CHECK: Python ${Python3_VERSION} has no tomllib (3.11+), not checked")
+                        break()
+                    else()
+                        message(FATAL_ERROR "app/${_renut_toml} is not valid TOML (the runtime would ignore all of it):\n"
+                                            "${_renut_toml_error}")
+                    endif()
+                endforeach()
+            endif()
+        endif()
         file(READ "${CMAKE_CURRENT_SOURCE_DIR}/burnout_switch_defaults.toml" BURNOUT_BUILTIN_TEXT)
         file(READ "${CMAKE_CURRENT_SOURCE_DIR}/burnout_switch.toml" BURNOUT_PLAYER_TEXT)
         configure_file("${CMAKE_CURRENT_SOURCE_DIR}/src/burnout_builtin_config.h.in"

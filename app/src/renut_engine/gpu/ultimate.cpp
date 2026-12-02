@@ -2,6 +2,7 @@
 #include "renut_engine/gpu/ultimate.h"
 #include "renut_engine/gpu/sasrt_gpu_round.h"  // sasrt-nx's GPU rounds (port 49): PlainFetchesOn reads item 2
 
+#include <mutex>
 #include <rex/cvar.h>
 
 // rr6-nx (2026-11-05, 44466322; proved on the console: 3,179,991 -> 3,413,348 samples passed in a frame against the
@@ -564,9 +565,14 @@ bool Fixed16ClampOn() {
   static const bool on = REXCVAR_GET(sasrt_renut_fixed16_clamp);
   return on && Fixed16FloatOn();
 }
-bool DepthRestoreOn() {
-  static const bool on = REXCVAR_GET(sasrt_renut_depth_restore);
-  return on;
+bool g_depth_restore_on = false;
+bool g_ultimate_latched = false;
+void LatchUltimate() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    g_depth_restore_on = REXCVAR_GET(sasrt_renut_depth_restore);
+    g_ultimate_latched = true;
+  });
 }
 bool ReverseDepthRemapOn() {
   static const bool on = REXCVAR_GET(sasrt_renut_reverse_depth_remap);

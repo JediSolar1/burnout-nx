@@ -186,9 +186,12 @@ XmpApp::Playlist* XmpApp::FindPlaylist(uint32_t playlist_handle, uint32_t storag
   return nullptr;
 }
 
-void XmpApp::MusicFill(void* user, size_t client_index) {
+void XmpApp::MusicFill(void* user) {
   auto* self = static_cast<XmpApp*>(user);
   Music& m = *self->music_;
+  // Base sync to port 512: the base's host client (hexic2-nx's HostFrameCallback) passes only its argument. The
+  // index is the one RegisterHostClient wrote under the audio system's lock, which the worker takes before it calls.
+  const size_t client_index = m.client_index;
   float pcm[kFramePairs * 2] = {};
   bool ended = false, failed = false;
   {

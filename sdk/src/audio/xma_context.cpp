@@ -19,6 +19,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>  // port 421: std::nothrow, std::bad_alloc
 #include <set>
 #include <system_error>
 #include <thread>
@@ -683,18 +684,25 @@ uint64_t PairKey(uint64_t prev_hash, uint64_t hash) {
 // The key table's first slot for a key (the keys are CRC / multiply-xor mixes: their low bits are spread).
 size_t SlotOf(const FrameCache& c, uint64_t key) { return size_t(key ^ (key >> 32)) & (c.table.size() - 1); }
 
+// True when one more key would pass half the key table (InsertKey doubles it first).
+bool KeysFull(const FrameCache& c) { return (c.table_used + 1) * 2 > c.table.size(); }
+
+// The key table doubled. Port 421: std::bad_alloc from the new array leaves the table as it was (it is made before the
+// swap); AddNode makes this room before it takes a node. Under the cache's lock.
+void GrowKeys(FrameCache& c) {
+  std::vector<FrameCache::KeySlot> old(c.table.size() * 2);
+  old.swap(c.table);
+  for (const FrameCache::KeySlot& s : old) {
+    if (!s.index_plus1) continue;
+    size_t i = SlotOf(c, s.key);
+    while (c.table[i].index_plus1) i = (i + 1) & (c.table.size() - 1);
+    c.table[i] = s;
+  }
+}
+
 // One more (key, node) in the key table, doubled when it would pass half full. Under the cache's lock.
 void InsertKey(FrameCache& c, uint64_t key, uint32_t index) {
-  if ((c.table_used + 1) * 2 > c.table.size()) {
-    std::vector<FrameCache::KeySlot> old(c.table.size() * 2);
-    old.swap(c.table);
-    for (const FrameCache::KeySlot& s : old) {
-      if (!s.index_plus1) continue;
-      size_t i = SlotOf(c, s.key);
-      while (c.table[i].index_plus1) i = (i + 1) & (c.table.size() - 1);
-      c.table[i] = s;
-    }
-  }
+  if (KeysFull(c)) GrowKeys(c);  // (from AddNode never: it has made the room already, port 421)
   size_t i = SlotOf(c, key);
   while (c.table[i].index_plus1) i = (i + 1) & (c.table.size() - 1);
   c.table[i].key = key;
@@ -758,7 +766,7 @@ bool EvictOne(FrameCache& c) {
     c.bytes -= n.cost;
     n.cost = 0;
     n.data.reset();
-    c.free_nodes.push_back(index);
+    c.free_nodes.push_back(index);  // (within the capacity AddNode reserved: no allocation, port 421)
     --c.live;
     ++c.evicted;
     return true;
@@ -768,7 +776,23 @@ bool EvictOne(FrameCache& c) {
 // blur-nx 1.0.2 (issue #9): the memory governor's cap below the cvar's (0: none); see SetXmaFrameCacheCeiling.
 std::atomic<size_t> g_frame_cache_ceiling{0};
 
+// Port 421: a refused allocation's line, at most 8 of them.
+void NodeRefused(const FrameCache& c, size_t need, const char* what) {
+  static std::atomic<uint32_t> refused{0};
+  if (refused.fetch_add(1, std::memory_order_relaxed) < 8)
+    REXAPU_WARN("XMA frame cache: the allocator refused {} ({} bytes of frame; {} nodes, {:.1f} MB cached): the frame "
+                "is not cached",
+                what, need, c.live, double(c.bytes) / double(1 << 20));
+}
+
 // A new node (room made first: EvictOne). Under the cache's lock.
+// Port 421 (2026-11-30; Theft4-NX's XMA frame cache fail-soft, its U30 commit 37bf5bcc): the cache is optional, so an
+// allocation refused here leaves the frame uncached (it was decoded; only its node is missing) instead of ending the
+// game: Theft4's console run ended on std::bad_alloc from the node's new[] on the XMA worker. Everything a new node
+// allocates is allocated before the cache changes: the node's bytes (new (std::nothrow)), a node at the end of the
+// deque, room in free_nodes for every node (so EvictOne's push_back never allocates), the key table's doubling (so
+// InsertKey's never does); a refusal takes the deque's new node back and returns with the cache as it was (the
+// nodes evicted for the room stay evicted). No key: only the out-of-memory path changes, the rest is as before.
 void AddNode(FrameCache& c, uint64_t key, uint64_t format, const uint8_t* prev, uint32_t prev_size, const uint8_t* data,
              uint32_t size, const uint8_t* pcm, uint32_t pcm_bytes) {
   const size_t need = size_t(prev_size) + size + pcm_bytes;
@@ -782,13 +806,34 @@ void AddNode(FrameCache& c, uint64_t key, uint64_t format, const uint8_t* prev, 
   if (cost > limit) return;
   while (c.bytes + cost > limit && EvictOne(c)) {
   }
+  std::unique_ptr<uint8_t[]> bytes(new (std::nothrow) uint8_t[need]);  // port 421
+  if (!bytes) [[unlikely]] {
+    NodeRefused(c, need, "the node's bytes");
+    return;
+  }
+  const bool append = c.free_nodes.empty();
+  int step = 0;  // what is being allocated: 0 the deque's node, 1 room in free_nodes, 2 the key table's doubling
+  try {
+    if (append) {
+      c.nodes.emplace_back();
+      step = 1;
+      if (c.free_nodes.capacity() < c.nodes.size())
+        c.free_nodes.reserve(std::max(c.nodes.size(), c.free_nodes.capacity() * 2));
+    }
+    step = 2;
+    if (KeysFull(c)) GrowKeys(c);
+  } catch (const std::bad_alloc&) {
+    if (append && step > 0) c.nodes.pop_back();  // (a default node, in no table and not in free_nodes)
+    static constexpr const char* kWhat[] = {"a new node", "room in the free list", "the key table's doubling"};
+    NodeRefused(c, need, kWhat[step]);
+    return;
+  }
   uint32_t index;
-  if (!c.free_nodes.empty()) {
+  if (!append) {
     index = c.free_nodes.back();
     c.free_nodes.pop_back();
   } else {
-    index = uint32_t(c.nodes.size());
-    c.nodes.emplace_back();
+    index = uint32_t(c.nodes.size() - 1);
   }
   FrameNode& n = c.nodes[index];
   n.key = key;
@@ -798,7 +843,7 @@ void AddNode(FrameCache& c, uint64_t key, uint64_t format, const uint8_t* prev, 
   n.pcm_bytes = pcm_bytes;
   n.cost = uint32_t(cost);
   n.referenced = 0;
-  n.data.reset(new uint8_t[need]);
+  n.data = std::move(bytes);
   std::memcpy(n.data.get(), prev, prev_size);
   std::memcpy(n.data.get() + prev_size, data, size);
   std::memcpy(n.data.get() + prev_size + size, pcm, pcm_bytes);

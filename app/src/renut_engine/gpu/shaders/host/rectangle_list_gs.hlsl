@@ -92,9 +92,11 @@ Vertex Opposite(Vertex a, Vertex b, Vertex c)
     return d;
 }
 
-float2 ScreenPosition(Vertex v)
+// Port 410 (2026-11-30; itc-nx's universal fix 01 "uam rectangle list GS registers", github.com/EN07Z/itc-nx 0a943f8f):
+// the position is passed, not the whole vertex struct, for uam (deko3d's shader compiler). The same arithmetic.
+float2 ScreenPosition(float4 pos)
 {
-    return v.position.xy / v.position.w;
+    return pos.xy / pos.w;
 }
 
 // How far the corner at p is from a right angle: 0 when its edges to a and b
@@ -116,9 +118,9 @@ void EmitRectangle(Vertex c, Vertex a, Vertex b, inout TriangleStream<OutVertex>
 [maxvertexcount(4)]
 void main(triangle Vertex input[3], inout TriangleStream<OutVertex> output)
 {
-    const float2 p0 = ScreenPosition(input[0]);
-    const float2 p1 = ScreenPosition(input[1]);
-    const float2 p2 = ScreenPosition(input[2]);
+    const float2 p0 = ScreenPosition(input[0].position);
+    const float2 p1 = ScreenPosition(input[1].position);
+    const float2 p2 = ScreenPosition(input[2].position);
     const float s0 = Skew(p0, p1, p2);
     const float s1 = Skew(p1, p2, p0);
     const float s2 = Skew(p2, p0, p1);

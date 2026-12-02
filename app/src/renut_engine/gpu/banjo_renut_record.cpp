@@ -43,6 +43,13 @@ REXCVAR_DEFINE_INT32(banjo_renut_record_worker_core, 0, "Banjo",
 // banjo-nx (2026-11-21, the user's "build core 3"): banjo_renut_record.h.
 // banjo-nx (2026-11-21): on by default on the Switch after console runs c42 (A/B 182: render thread -5.0 % a draw,
 // 68 of 68 pairs; fps +2.8 %) and c43 (batch 2 with it: 6.83 us a draw by day against 7.35). 4-core mode only.
+// Port 440 (2026-11-30; Theft4-NX's U31: its stage never started under banjo_system_core 0): see StageCore.
+REXCVAR_DEFINE_BOOL(renut_stage_core3_fallback, false, "Renut",
+                    "deko3d command stage without the base's system core (banjo_system_core 0, a port with its own "
+                    "thread layout): the stage on core 3 when the process has it, at its priority, sharing the core "
+                    "with whatever the port put there (a placement change, so off by default). false: the stage needs "
+                    "the system core or banjo_deko3d_command_stage_any_core, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(banjo_deko3d_command_stage, BANJO_SWITCH_DEFAULT(true, false), "Banjo/Enhancements",
                     "deko3d renderer (2026-11-21, the core-3 command stage): the render thread records its command "
                     "list into a stream and a thread on the system core (core 3, 4-core mode only) plays it into "
@@ -114,6 +121,7 @@ REXCVAR_DECLARE(bool, banjo_cpu_verify);
 #if REX_PLATFORM_SWITCH
 extern "C" int RexSwitchSystemCore(void);
 extern "C" bool RexSwitchMoveCurrentThreadToSystemCore(int priority);
+extern "C" unsigned RexSwitchProcessCoreMask(void);  // port 440
 #endif
 
 namespace banjo::renut_gpu::record {
@@ -138,6 +146,8 @@ enum Op : uint16_t {
   kD3ReportCounter, kD3ImageTrack, kD3VerifyShared,
   kStageCall,  // banjo-nx (2026-11-21, item 5): StageCall
   kD3PushUniformRaw,  // banjo-nx (2026-11-21, item 3): detail::PushUniformRawBegin
+  kD3InvalidateZcull,  // port 426 (Theft4-NX U32): the depth restore's Zcull drop (its U31 crashed calling plume on the proxy)
+  kD3BindComputeImage,  // ssasr-nx (2026-12-01, the compute scan-out): plume::Deko3DBindComputeImage
   kOpCount
 };
 
@@ -184,11 +194,23 @@ bool On() {
   static const bool on = EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(banjo_renut_record_worker));
   return on && RecordWorkerAbOn();
 }
+#if REX_PLATFORM_SWITCH
+// Port 440 (2026-11-30; Theft4-NX's U31, renut_stage_core3_fallback): the stage's core. The base's system core when there
+// is one; without it (a port that runs banjo_system_core 0 and places its own threads), core 3 when the key is on and the
+// process has core 3; else -1 (as before: the stage needs the system core or banjo_deko3d_command_stage_any_core).
+int StageCore() {
+  const int sys = RexSwitchSystemCore();
+  if (sys >= 0)
+    return sys;
+  static const bool fallback = REXCVAR_GET(renut_stage_core3_fallback);
+  return fallback && (RexSwitchProcessCoreMask() & 0x8u) ? 3 : -1;
+}
+#endif
 // banjo-nx (2026-11-21): the deko3d command stage, in 4-core mode only (on the game's cores it would take their time).
 bool StageOn() {
 #if defined(PLUME_DEKO3D) && REX_PLATFORM_SWITCH
   static const bool on = REXCVAR_GET(banjo_deko3d_command_stage) &&
-                         (RexSwitchSystemCore() >= 0 || REXCVAR_GET(banjo_deko3d_command_stage_any_core));
+                         (StageCore() >= 0 || REXCVAR_GET(banjo_deko3d_command_stage_any_core));  // port 440
   return on && g_ab_off.load(std::memory_order_relaxed) != 182;
 #elif defined(PLUME_DEKO3D)
   static const bool on = REXCVAR_GET(banjo_deko3d_command_stage) && REXCVAR_GET(banjo_deko3d_command_stage_any_core);
@@ -220,13 +242,22 @@ void Worker() {
 #if REX_PLATFORM_SWITCH
   if (g_deko3d_stage) {
     const int priority = REXCVAR_GET(banjo_deko3d_command_stage_priority);
-    const bool moved = RexSwitchMoveCurrentThreadToSystemCore(priority);
-    REXLOG_INFO("[renut] deko3d command stage: thread on the system core {}{} at priority 0x{:X}", RexSwitchSystemCore(),
+    // Port 440: without the base's system core, pinned to core 3 (StageCore, renut_stage_core3_fallback) at the same
+    // priority, through the wrap that keeps core 3 in the mask; otherwise as before.
+    const bool system = RexSwitchSystemCore() >= 0;
+    const int core = StageCore();
+    const bool moved = system || core < 0 ? RexSwitchMoveCurrentThreadToSystemCore(priority)
+                                          : RexSwitchSetCurrentThreadCoresWithSystem(core, 1u << core) &&
+                                                RexSwitchSetCurrentThreadPriorityOk(priority);
+    NameHostThread("renut stage");  // port 431 (Theft4-NX's U20)
+    REXLOG_INFO("[renut] deko3d command stage: thread on {} core {}{} at priority 0x{:X}",
+                system ? "the system" : core >= 0 ? "the fallback (renut_stage_core3_fallback)" : "no", core,
                 moved ? "" : " (NOT accepted)", priority);
   } else {
   const int core = REXCVAR_GET(banjo_renut_record_worker_core);
   const bool priority_ok = RexSwitchSetCurrentThreadPriorityOk(kWorkerPriority);
   const bool core_ok = core < 0 || RexSwitchPinCurrentThreadToCore(core);
+  NameHostThread("renut record");  // port 431
   REXLOG_INFO("[renut] record worker at priority 0x{:X}{}, {}", kWorkerPriority, priority_ok ? "" : " (NOT accepted)",
               core < 0 ? std::string("not pinned") : fmt::format("core {}{}", core, core_ok ? "" : " (NOT accepted)"));
   }
@@ -586,6 +617,12 @@ void Play(plume::RenderCommandList *cmd, const uint8_t *p, const uint8_t *end) {
       plume::Deko3DBindStorage(cmd, b.slot, b.address, b.size);
       break;
     }
+    case kD3BindComputeImage: {  // ssasr-nx (2026-12-01): the binding, the set (as its address) and the slot
+      const BindBufHead &b = At<BindBufHead>(p);
+      plume::Deko3DBindComputeImage(cmd, b.slot,
+                                    reinterpret_cast<const plume::RenderDescriptorSet *>(uintptr_t(b.address)), b.size);
+      break;
+    }
     case kD3SetSharedWords: {
       const SharedWordsHead &w = At<SharedWordsHead>(p);
       if (w.has) {
@@ -613,6 +650,7 @@ void Play(plume::RenderCommandList *cmd, const uint8_t *p, const uint8_t *end) {
     }
     case kD3FlushL2: plume::Deko3DFlushL2(cmd); break;
     case kD3DiscardNextDraw: plume::Deko3DDiscardNextDraw(cmd); break;
+    case kD3InvalidateZcull: plume::Deko3DInvalidateZcull(cmd); break;  // port 426
     case kD3SampleMask: plume::Deko3DSetSampleMask(cmd, At<CountHead>(p).count); break;
     case kD3NextPrimitive: plume::Deko3DSetNextPrimitive(cmd, At<CountHead>(p).count); break;
     case kD3BufferWait: {
@@ -1166,6 +1204,9 @@ void PushUniform(uint64_t address, uint32_t uboSize, uint32_t offset, const void
 }
 void BindUniform(uint32_t slot, uint64_t address, uint32_t size) { g_recorder.D3BindBuf(kD3BindUniform, slot, address, size); }
 void BindStorage(uint32_t slot, uint64_t address, uint32_t size) { g_recorder.D3BindBuf(kD3BindStorage, slot, address, size); }
+void BindComputeImage(uint32_t binding, const plume::RenderDescriptorSet *set, uint32_t descriptorIndex) {
+  g_recorder.D3BindBuf(kD3BindComputeImage, binding, uint64_t(uintptr_t(set)), descriptorIndex);  // ssasr-nx (2026-12-01)
+}
 void SetSharedWords(const void *cpu, uint32_t size) { g_recorder.D3SetSharedWords(cpu, size); }
 void SharedLinesWritten(uint32_t lines) { g_recorder.D3Word(kD3SharedLines, lines); }
 void BindFragmentTextures(uint32_t first, const uint32_t *slots, uint32_t count) {
@@ -1175,6 +1216,7 @@ void BindMemExport(const plume::RenderBuffer *buffer) { g_recorder.D3Ptr(kD3Bind
 void BindFetchData(uint64_t address, uint32_t size) { g_recorder.D3FetchData(address, size); }
 void FlushL2() { g_recorder.D3Bare(kD3FlushL2); }
 void DiscardNextDraw() { g_recorder.D3Bare(kD3DiscardNextDraw); }
+void InvalidateZcull() { g_recorder.D3Bare(kD3InvalidateZcull); }  // port 426
 void SetSampleMask(uint32_t mask) { g_recorder.D3Word(kD3SampleMask, mask); }
 void SetNextPrimitive(uint32_t primitive) { g_recorder.D3Word(kD3NextPrimitive, primitive); }
 void BufferWait(uint32_t invalidate, bool countsAsBufferWait) { g_recorder.D3BufferWait(invalidate, countsAsBufferWait); }

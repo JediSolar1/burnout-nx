@@ -13,6 +13,9 @@ bool SmaaAfterPs(uint64_t ps_hash);
 // banjo-nx (2026-10-21): whether it is the frame's final composite (banjo_renut_smaa_after_ps), SMAA on or not (the
 // internal resolution's upscale follows it: render/ui_scale.cpp).
 bool CompositePs(uint64_t ps_hash);
+// ssasr-nx (2026-12-01): whether it is a composite SMAA alone follows (banjo_renut_smaa_also_after_ps: the menus'), not
+// counted as gameplay.
+bool SmaaOnlyCompositePs(uint64_t ps_hash);
 
 // Records SMAA on 'surface' (an 8-bit RGBA colour target, single-sampled) on the render thread's command list: a copy
 // of the image, edge detection, blending weights, neighbourhood blending written back into the surface (its alpha

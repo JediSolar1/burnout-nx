@@ -48,6 +48,8 @@ std::string LatencyTrimReport();  // atomics: any thread
 // Once a slot's lists have finished: writes the results of its memexport
 // draws to guest memory (draw.cpp).
 void CompleteMemExportsLocked(uint32_t slot);
+// ssasr-nx (2026-12-01, ssasr_present_compute_check; backend/present.cpp): the slot's frame has run: its check compared.
+void CompletePresentCheckLocked(VideoState &s, uint32_t slot);
 
 // Once a slot's lists have finished: the cached vertex and index copies freed
 // while it recorded can be reused (draw.cpp).

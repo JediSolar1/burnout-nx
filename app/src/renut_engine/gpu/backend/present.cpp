@@ -5,6 +5,7 @@
  */
 #include "renut_engine/gpu/ssasr_host50.h"  // ssasr-nx (2026-11-26, batch 4)
 #include <cstring>
+#include <cmath>  // ssasr-nx (2026-11-28): ssasr_brightness
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -16,6 +17,7 @@
 #include <filesystem>  // S4ep2-XBLA-nx: the frame captures' scan-out
 #include <mutex>
 #include <string>
+#include <vector>  // port 443
 
 #include <plume_render_interface.h>
 
@@ -54,11 +56,24 @@ REXCVAR_DEFINE_STRING(banjo_renut_diag_show_texture, "", "Banjo/Renut",
                       "resolve lines name them) instead of the frame, on screen and in captures");
 REXCVAR_DEFINE_DOUBLE(banjo_renut_diag_show_gamma, 1.0, "Banjo/Renut",
                       "Diagnostic: banjo_renut_diag_show_texture's exponent (depth near 1 shows with 64 or so)");
+// Port 443 (2026-11-30; Theft4-NX's U12): see DiagTextureImageLocked.
+REXCVAR_DEFINE_INT32(banjo_renut_diag_show_cycle_s, 20, "Banjo/Renut",
+                     "Diagnostic: with a list in banjo_renut_diag_show_texture (\"HEADER@GAMMA,HEADER@GAMMA,...\"), "
+                     "the seconds each entry, and the frame itself first, stays on screen: 1 to 3600")
+    .range(1, 3600)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 // banjo-nx (2026-10-20): see GameGamma below.
 REXCVAR_DEFINE_BOOL(banjo_renut_game_gamma, false, "Banjo/Renut",
                     "Apply the gamma ramp the game loads to the output, as the Xbox 360's display and banjo-nx's own "
                     "renderer do (N&B's darkens the midtones, about x^1.17). Off: Renut's output as before");
+// ssasr-nx (2026-11-28, the user: "could we also add an option in the games config in game menu to adjust the gamma or
+// something like that because it's so bright"; sasrt-nx's sasrt_display_gamma, as steps): the menu's Brightness row.
+REXCVAR_DEFINE_INT32(ssasr_brightness, 0, "SSASR",
+                     "Display: the picture's midtones at scan-out, -5 (darker) to +3 (brighter); 0 is the game's own "
+                     "look. An exponent of 1 - 0.1 x this on the game's gamma ramp (banjo_renut_game_gamma), so black "
+                     "and white stay and it costs nothing a pixel. Applied at once (the game menu's Brightness row)")
+    .range(-5, 3);
 
 REXCVAR_DEFINE_BOOL(renut_vsync, true, "Nuts&Bolts/Graphics",
                     "Show each frame at the display's refresh: no tearing, and the game runs at "
@@ -77,6 +92,12 @@ REXCVAR_DEFINE_BOOL(vivapinata_present_lut_check, false, "Banjo/Diagnostics",
                     "(vivapinata_present_lut) is drawn again through the plain scan-out and the two compared byte for "
                     "byte; the log says how many pixels differ")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+#if defined(PLUME_DEKO3D)
+// ssasr-nx (2026-12-01, the present work): banjo_renut_deko3d.cpp (Switch builds).
+bool SsasrPresentComputeOn();
+bool SsasrPresentComputeCheckOn();
+#endif
 
 namespace renut::gpu {
 
@@ -171,6 +192,9 @@ struct GameGamma {
   std::unique_ptr<plume::RenderTextureView> lut_view;
   uint32_t lut_slot = kInvalidDescriptor;
   uint32_t lut_version = 0;  // the ramp version the table holds (0: none)
+  // ssasr-nx (2026-12-01, ssasr_present_compute): the same table by 8-bit value, a word each (red | green << 8 | blue << 16),
+  // for present_lut_cs.hlsl; of the version lut_version names.
+  uint32_t lut_words[256] = {};
 };
 GameGamma g_gamma;
 bool g_scanout_force_plain = false;  // vivapinata-nx (2026-11-12): vivapinata_present_lut_check's second drawing
@@ -225,6 +249,8 @@ void UploadGammaLutLocked(VideoState &s, const std::array<uint16_t, 3 * 1024> &r
       p[3] = 255;
     }
   }
+  for (uint32_t n = 0; n < 256; ++n)  // ssasr-nx (2026-12-01, ssasr_present_compute)
+    g_gamma.lut_words[n] = uint32_t(r[n]) | uint32_t(g[n]) << 8 | uint32_t(b[n]) << 16;
   plume::RenderCommandList *cmd = s.command_list;
   cmd->barriers(plume::RenderBarrierStage::COPY,
                 plume::RenderTextureBarrier(g_gamma.lut_texture.get(), plume::RenderTextureLayout::COPY_DEST));
@@ -251,6 +277,25 @@ void PrepareGameGammaLocked(VideoState &s) {
   }
   if (!version || !Video::EnsureCommandListLocked())
     return;
+  // ssasr-nx (2026-11-28, ssasr_brightness): the step's exponent on the ramp's entries (worked out again only when the
+  // ramp or the step changes), and the step in the version, so a new step is uploaded as a new ramp is.
+  {
+    static std::array<uint16_t, 3 * 1024> adjusted;
+    static uint32_t adjusted_version = 0;
+    static int adjusted_step = 0;
+    const int step = std::clamp(int(REXCVAR_GET(ssasr_brightness)), -5, 3);
+    if (step != 0) {
+      if (adjusted_version != version || adjusted_step != step) {
+        const double exponent = 1.0 - 0.1 * step;
+        for (size_t i = 0; i < ramp.size(); ++i)
+          adjusted[i] = uint16_t(std::lround(1023.0 * std::pow(std::min(double(ramp[i]), 1023.0) / 1023.0, exponent)));
+        adjusted_version = version;
+        adjusted_step = step;
+      }
+      ramp = adjusted;
+    }
+    version += uint32_t(step + 5) << 24;  // the game's ramp versions stay far below 2^24
+  }
   // kameo-nx (2026-11-03): 8 bits, not 32-bit floats: a quarter of the bytes for each of a pixel's three fetches. Each entry
   // is what the 8-bit swapchain would make of its float: n / 1023 is never nearer an 8-bit rounding tie than 0.0014 of a
   // level (checked for all 1024 values), so round() and the render output agree.
@@ -321,29 +366,24 @@ void PrepareGameGammaLocked(VideoState &s) {
   }
 }
 
-void RecordScanOut(VideoState &s, const PresentImage &image, uint32_t out_w, uint32_t out_h) {
-  plume::RenderCommandList *cmd = s.command_list;
-#if defined(PLUME_DEKO3D)
-  if (IsDeko3D())
-    banjo::renut_gpu::deko3d::TraceFrameBoundary();  // sasrt-nx (2026-11-08, sasrt_deko3d_diag_trace)
-#endif
-  if (image.layout && *image.layout != plume::RenderTextureLayout::SHADER_READ) {
-    cmd->barriers(plume::RenderBarrierStage::GRAPHICS,
-                  plume::RenderTextureBarrier(image.texture, plume::RenderTextureLayout::SHADER_READ));
-    *image.layout = plume::RenderTextureLayout::SHADER_READ;
-  }
+// ssasr-nx (2026-12-01, the present work): RecordScanOut in two: what it draws (PlanScanOut: the fit, the push block, the
+// pipeline, whether through the gamma table) and the drawing (RecordPlannedScanOut), so PresentLocked can make the table's
+// scan-out with the compute engine instead (ComputeScanOutLocked) under the same conditions.
+struct ScanOutPlan {
+  FrameFit fit;
+  UtilityPush push{};
+  plume::RenderPipeline *pipeline = nullptr;
+  bool lut = false;  // through the gamma table (vivapinata_present_lut)
+};
 
+ScanOutPlan PlanScanOut(VideoState &s, const PresentImage &image, uint32_t out_w, uint32_t out_h) {
+  ScanOutPlan plan;
   const uint32_t src_w = image.source_width ? image.source_width : image.width;
   const uint32_t src_h = image.source_height ? image.source_height : image.height;
-  const FrameFit fit = FitFrame(out_w, out_h, src_w, src_h);
+  plan.fit = FitFrame(out_w, out_h, src_w, src_h);
+  const FrameFit &fit = plan.fit;
   const plume::RenderViewport &vp = fit.viewport;
-  cmd->setViewports(vp);
-  cmd->setScissors(plume::RenderRect(int32_t(vp.x), int32_t(vp.y), int32_t(vp.x + vp.width),
-                                     int32_t(vp.y + vp.height)));
-
-  cmd->setGraphicsPipelineLayout(s.utility_layout.get());
-
-  UtilityPush push{};
+  UtilityPush &push = plan.push;
   // The frame's share of the texture, less what the fit trims from its edges.
   const float frame_u = image.width ? float(src_w) / float(image.width) : 1.0f;
   const float frame_v = image.height ? float(src_h) / float(image.height) : 1.0f;
@@ -373,27 +413,184 @@ void RecordScanOut(VideoState &s, const PresentImage &image, uint32_t out_w, uin
   }
   // vivapinata-nx (2026-11-12, vivapinata_present_lut): the ramp texture's lookups (param1 its slot, not 0 or the identity's
   // 1) of an 8-bit frame loaded at one to one with no pow: the table made from the same ramp version instead.
-  plume::RenderPipeline *pipeline = s.present_pipeline.get();
+  plan.pipeline = s.present_pipeline.get();
   const uint32_t ramp_bits = std::bit_cast<uint32_t>(push.param1);
-  g_scanout_used_lut = false;
   if (s.present_lut_pipeline && PresentLutOn() && !g_scanout_force_plain && image.unorm8 && push.sampler_index == UINT32_MAX &&
       push.param0 == 1.0f && ramp_bits > 1u && ramp_bits == g_gamma.slot && g_gamma.lut_version != 0 &&
       g_gamma.lut_version == g_gamma.uploaded && g_gamma.lut_slot != kInvalidDescriptor) {
-    pipeline = s.present_lut_pipeline.get();
+    plan.pipeline = s.present_lut_pipeline.get();
     push.param1 = std::bit_cast<float>(g_gamma.lut_slot);
-    g_scanout_used_lut = true;
-    static uint64_t lut_scans = 0, logged = 0;
-    if (++lut_scans >= logged * 2 + 1) {  // the 1st, 3rd, 7th ... 2^k - 1th
-      logged = lut_scans;
-      RGPU_INFO("[renut] scan-out through the gamma table (vivapinata_present_lut): {} frames", lut_scans);
-    }
+    plan.lut = true;
   }
-  cmd->setPipeline(pipeline);
+  return plan;
+}
+
+// The frame's texture readable by the scan-out's stages (a compute read waits for the frame's rendering: deko3d's
+// primitives barrier, which a fragment barrier is not), and the frame's mark for sasrt_deko3d_diag_trace.
+void PrepareScanOutSource(VideoState &s, const PresentImage &image, bool compute) {
+  plume::RenderCommandList *cmd = s.command_list;
+#if defined(PLUME_DEKO3D)
+  if (IsDeko3D())
+    banjo::renut_gpu::deko3d::TraceFrameBoundary();  // sasrt-nx (2026-11-08, sasrt_deko3d_diag_trace)
+#endif
+  if (compute || (image.layout && *image.layout != plume::RenderTextureLayout::SHADER_READ)) {
+    cmd->barriers(compute ? plume::RenderBarrierStage::COMPUTE : plume::RenderBarrierStage::GRAPHICS,
+                  plume::RenderTextureBarrier(image.texture, plume::RenderTextureLayout::SHADER_READ));
+    if (image.layout)
+      *image.layout = plume::RenderTextureLayout::SHADER_READ;
+  }
+}
+
+void NoteLutScanOut() {
+  static uint64_t lut_scans = 0, logged = 0;
+  if (++lut_scans >= logged * 2 + 1) {  // the 1st, 3rd, 7th ... 2^k - 1th
+    logged = lut_scans;
+    RGPU_INFO("[renut] scan-out through the gamma table (vivapinata_present_lut): {} frames", lut_scans);
+  }
+}
+
+void RecordPlannedScanOut(VideoState &s, const PresentImage &image, const ScanOutPlan &plan) {
+  plume::RenderCommandList *cmd = s.command_list;
+  PrepareScanOutSource(s, image, false);
+  const plume::RenderViewport &vp = plan.fit.viewport;
+  cmd->setViewports(vp);
+  cmd->setScissors(plume::RenderRect(int32_t(vp.x), int32_t(vp.y), int32_t(vp.x + vp.width),
+                                     int32_t(vp.y + vp.height)));
+  cmd->setGraphicsPipelineLayout(s.utility_layout.get());
+  g_scanout_used_lut = plan.lut;
+  if (plan.lut)
+    NoteLutScanOut();
+  cmd->setPipeline(plan.pipeline);
   cmd->setGraphicsDescriptorSet(s.texture_set.get(), 0);
   cmd->setGraphicsDescriptorSet(s.sampler_set.get(), 1);
-  cmd->setGraphicsPushConstants(0, &push, 0, sizeof(push));
+  cmd->setGraphicsPushConstants(0, &plan.push, 0, sizeof(plan.push));
   cmd->drawInstanced(3, 1, 0, 0);
 }
+
+void RecordScanOut(VideoState &s, const PresentImage &image, uint32_t out_w, uint32_t out_h) {
+  RecordPlannedScanOut(s, image, PlanScanOut(s, image, out_w, out_h));
+}
+
+#if defined(PLUME_DEKO3D)
+// ssasr-nx (2026-12-01, the present work; the user: "Both" -- "a compute pass with the table in shared memory ... Same
+// pixels"; ssasr_present_compute, A/B 337): the gamma table's scan-out (a plan through the table, its frame loaded at one
+// to one filling the whole output) by the compute engine into the swapchain image: present_lut_cs.hlsl, the table's words
+// in shared memory, one texture fetch a pixel instead of present_lut_ps's three. The same bytes: the table's 8-bit
+// values stored as k / 255 into the 8-bit image give k back, as the pixel shader's output does. False (nothing
+// recorded): the pixel shader draws it as before.
+// ssasr_present_compute_check (off): every 10 s the frame also drawn by the pixel shader into a target of its own, both
+// read back and compared byte for byte when the slot's frame has run (CompletePresentCheckLocked).
+std::chrono::steady_clock::time_point g_present_check_next{};
+
+bool ComputeScanOutLocked(VideoState &s, const PresentImage &image, const ScanOutPlan &plan, uint32_t image_index,
+                          plume::RenderTexture *back, uint32_t out_w, uint32_t out_h) {
+  if (!s.present_cs_pipeline || !plan.lut || !SsasrPresentComputeOn() ||
+      banjo::renut_gpu::g_ab_off.load(std::memory_order_relaxed) == 337)
+    return false;
+  const uint32_t src_w = image.source_width ? image.source_width : image.width;
+  const uint32_t src_h = image.source_height ? image.source_height : image.height;
+  const plume::RenderViewport &vp = plan.fit.viewport;
+  if (src_w != out_w || src_h != out_h || vp.x != 0.0f || vp.y != 0.0f || vp.width != float(out_w) ||
+      vp.height != float(out_h) || plan.push.sampler_index != UINT32_MAX)
+    return false;
+  // The image's storage descriptor: a bindless slot of its own, written again after each swapchain build.
+  if (s.present_cs_image_slots.size() <= image_index) {
+    s.present_cs_image_slots.resize(image_index + 1, kInvalidDescriptor);
+    s.present_cs_image_written.resize(image_index + 1, false);
+  }
+  uint32_t &slot = s.present_cs_image_slots[image_index];
+  if (slot == kInvalidDescriptor) {
+    slot = Video::AllocateTextureSlotLocked();
+    if (slot == kInvalidDescriptor)
+      return false;
+  }
+  if (!s.present_cs_image_written[image_index]) {
+    plume::Deko3DSetStorageImage(s.texture_set.get(), slot, back);
+    s.present_cs_image_written[image_index] = true;
+  }
+  // The slot's table buffer, when the table changed since it was written (the slot's last frame has run: its buffer is
+  // free).
+  const uint32_t f = s.frame;
+  if (s.present_cs_table_version[f] != g_gamma.lut_version) {
+    void *words = s.present_cs_table[f]->map();
+    if (!words)
+      return false;
+    std::memcpy(words, g_gamma.lut_words, sizeof(g_gamma.lut_words));
+    s.present_cs_table[f]->unmap();
+    s.present_cs_table_version[f] = g_gamma.lut_version;
+  }
+  plume::RenderCommandList *cmd = s.command_list;
+  PrepareScanOutSource(s, image, true);
+  cmd->barriers(plume::RenderBarrierStage::COMPUTE,
+                plume::RenderTextureBarrier(back, plume::RenderTextureLayout::GENERAL));
+  cmd->setComputePipelineLayout(s.present_cs_layout.get());
+  cmd->setPipeline(s.present_cs_pipeline.get());
+  cmd->setComputeDescriptorSet(s.texture_set.get(), 0);
+  cmd->setComputeDescriptorSet(s.present_cs_table_set[f].get(), 1);
+  banjo::renut_gpu::record::BindComputeImage(cmd, 0, s.texture_set.get(), slot);  // through the stage's proxy
+  uint32_t push[8] = {image.descriptor, out_w, out_h, 0, 0, 0, 0, 0};  // PresentLutPush (present_lut_cs.hlsl)
+  cmd->setComputePushConstants(0, push, 0, sizeof(push));
+  cmd->dispatch((out_w + 63) / 64, (out_h + 63) / 64, 1);
+  g_scanout_used_lut = true;
+  NoteLutScanOut();
+  static uint64_t computed = 0, logged = 0;
+  if (++computed >= logged * 2 + 1) {
+    logged = computed;
+    RGPU_INFO("[ssasr] scan-out by the compute engine (ssasr_present_compute): {} frames", computed);
+  }
+
+  // ssasr_present_compute_check: the swapchain image read back, the pixel shader's drawing of the same plan into the
+  // check target read back, both compared when the slot's frame has run.
+  static const bool check = SsasrPresentComputeCheckOn();
+  if (check && s.present_check_slot < 0) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= g_present_check_next) {
+      g_present_check_next = now + std::chrono::seconds(10);
+      if (!s.present_check_target || s.present_check_width != out_w || s.present_check_height != out_h) {
+        s.present_check_framebuffer.reset();
+        s.present_check_target.reset();
+        s.present_check_readback[0].reset();
+        s.present_check_readback[1].reset();
+        plume::RenderTextureDesc desc =
+            plume::RenderTextureDesc::Texture2D(out_w, out_h, 1, plume::RenderFormat::R8G8B8A8_UNORM);
+        desc.flags |= plume::RenderTextureFlag::RENDER_TARGET;
+        s.present_check_target = s.device->createTexture(desc);
+        const plume::RenderTexture *attachment = s.present_check_target.get();
+        if (attachment)
+          s.present_check_framebuffer = s.device->createFramebuffer(plume::RenderFramebufferDesc(&attachment, 1));
+        s.present_check_row = (out_w + 63) & ~63u;
+        for (auto &r : s.present_check_readback)
+          r = s.device->createBuffer(plume::RenderBufferDesc::ReadbackBuffer(uint64_t(s.present_check_row) * out_h * 4));
+        s.present_check_width = out_w;
+        s.present_check_height = out_h;
+      }
+      if (s.present_check_framebuffer && s.present_check_readback[0] && s.present_check_readback[1]) {
+        constexpr plume::RenderFormat kFormat = plume::RenderFormat::R8G8B8A8_UNORM;
+        cmd->barriers(plume::RenderBarrierStage::COPY | plume::RenderBarrierStage::COMPUTE,
+                      plume::RenderTextureBarrier(back, plume::RenderTextureLayout::COPY_SOURCE));
+        cmd->copyTextureRegion(plume::RenderTextureCopyLocation::PlacedFootprint(s.present_check_readback[0].get(), kFormat,
+                                                                                 out_w, out_h, 1, s.present_check_row),
+                               plume::RenderTextureCopyLocation::Subresource(back));
+        cmd->barriers(plume::RenderBarrierStage::GRAPHICS,
+                      plume::RenderTextureBarrier(s.present_check_target.get(), plume::RenderTextureLayout::COLOR_WRITE));
+        cmd->setFramebuffer(s.present_check_framebuffer.get());
+        RecordPlannedScanOut(s, image, plan);
+        cmd->setFramebuffer(nullptr);
+        cmd->barriers(plume::RenderBarrierStage::COPY,
+                      plume::RenderTextureBarrier(s.present_check_target.get(), plume::RenderTextureLayout::COPY_SOURCE));
+        cmd->copyTextureRegion(plume::RenderTextureCopyLocation::PlacedFootprint(s.present_check_readback[1].get(), kFormat,
+                                                                                 out_w, out_h, 1, s.present_check_row),
+                               plume::RenderTextureCopyLocation::Subresource(s.present_check_target.get()));
+        // The copy engine's read of the swapchain image done before the overlays draw into it (a full barrier).
+        cmd->barriers(plume::RenderBarrierStage::COPY | plume::RenderBarrierStage::GRAPHICS,
+                      plume::RenderTextureBarrier(back, plume::RenderTextureLayout::COLOR_WRITE));
+        s.present_check_slot = int(s.frame);
+      }
+    }
+  }
+  return true;
+}
+#endif
 
 // banjo-nx: the test captures (banjo_renut_capture.h). CaptureFrame asks; the next Present, minimized or not, scans
 // the guest image out once more into an offscreen target of the frame's size and reads it back.
@@ -590,13 +787,60 @@ void ServeCaptureLocked(VideoState &s, const PresentImage *image) {
 }
 
 // banjo_renut_diag_show_texture: the texture to show instead of the frame, when it has a 2D host texture and slot.
+// Port 443 (2026-11-30; Theft4-NX's U12, the audit's P5): also a list "HEADER@GAMMA,HEADER@GAMMA,..." shown in turn,
+// each for banjo_renut_diag_show_cycle_s seconds from the first frame shown (the frame itself first, for one turn), so
+// one console run without input captures every buffer of a chain at the same view; "@GAMMA" may be left out
+// (banjo_renut_diag_show_gamma). The log names each change ([showtex]). One entry: that texture always, as before.
 bool DiagTextureImageLocked(PresentImage &out) {
-  static const u32 va = [] {
+  struct Item {
+    u32 va;
+    float gamma;
+  };
+  static const std::vector<Item> items = [] {
+    std::vector<Item> list;
     const std::string v = REXCVAR_GET(banjo_renut_diag_show_texture);
-    return v.empty() ? 0u : u32(std::strtoul(v.c_str(), nullptr, 16));
+    const float default_gamma = float(REXCVAR_GET(banjo_renut_diag_show_gamma));
+    size_t at = 0;
+    while (at < v.size() && list.size() < 64) {
+      size_t end = v.find(',', at);
+      if (end == std::string::npos)
+        end = v.size();
+      const std::string item = v.substr(at, end - at);
+      at = end + 1;
+      const size_t g = item.find('@');
+      const u32 va = u32(std::strtoul(item.substr(0, g).c_str(), nullptr, 16));
+      float gamma = g == std::string::npos ? default_gamma : float(std::atof(item.substr(g + 1).c_str()));
+      if (!(gamma > 0.0f) || gamma > 1000.0f)  // a gamma that cannot be read: the key's
+        gamma = default_gamma;
+      if (va)
+        list.push_back({va, gamma});
+    }
+    return list;
   }();
-  if (!va)
+  if (items.empty())
     return false;
+  u32 va = items[0].va;
+  float gamma = items[0].gamma;
+  if (items.size() > 1) {
+    static const auto start = std::chrono::steady_clock::now();
+    static const int64_t period = std::clamp<int64_t>(REXCVAR_GET(banjo_renut_diag_show_cycle_s), 1, 3600);
+    const int64_t turn =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start).count() / period;
+    const int64_t index = turn % int64_t(items.size() + 1) - 1;  // -1: the frame itself
+    static int64_t logged = -2;
+    if (index != logged) {
+      logged = index;
+      if (index < 0)
+        RGPU_INFO("[showtex] turn {}: the frame", turn);
+      else
+        RGPU_INFO("[showtex] turn {}: texture {:08X} at gamma {}", turn, items[size_t(index)].va,
+                  items[size_t(index)].gamma);
+    }
+    if (index < 0)
+      return false;
+    va = items[size_t(index)].va;
+    gamma = items[size_t(index)].gamma;
+  }
   HostTexture *t = FindHostTextureLocked(va);
   if (!t || !t->texture || t->slot == UINT32_MAX || t->slot == kInvalidDescriptor ||
       t->dimension != TextureDimension::Tex2D || t->stacked)
@@ -606,7 +850,7 @@ bool DiagTextureImageLocked(PresentImage &out) {
   out.descriptor = t->slot;
   out.width = t->alloc_width;
   out.height = t->alloc_height;
-  out.gamma = float(REXCVAR_GET(banjo_renut_diag_show_gamma));
+  out.gamma = gamma;  // port 443: the entry's
   return true;
 }
 
@@ -666,7 +910,7 @@ void PresentLocked(VideoState &s, const PresentImage *image) {
 
   if (!Video::EnsureCommandListLocked())
     return;
-  static const uint32_t kProfileLabel = gpu_profile::Label("present and overlays");
+  static const uint32_t kProfileLabel = gpu_profile::Label("present and overlays");  // ssasr-nx: the scan-out now
   gpu_profile::Mark(s, kProfileLabel);
   plume::RenderCommandList *cmd = s.command_list;
   plume::RenderTexture *back = s.swap_chain->getTexture(image_index);
@@ -674,24 +918,36 @@ void PresentLocked(VideoState &s, const PresentImage *image) {
   const uint32_t out_w = s.swap_chain->getWidth();
   const uint32_t out_h = s.swap_chain->getHeight();
 
-  cmd->barriers(plume::RenderBarrierStage::GRAPHICS,
-                plume::RenderTextureBarrier(back, plume::RenderTextureLayout::COLOR_WRITE));
-  cmd->setFramebuffer(back_fb);
   const bool scan_out = image && image->texture && image->descriptor != kInvalidDescriptor;
   // Letterbox bars (and the whole output when there is no guest image). banjo-nx (2026-10-19, GPU): not when the
   // frame covers the whole output, where the scan-out writes every pixel the clear would.
   bool covers = false;
+  ScanOutPlan plan;
+  bool computed = false;  // ssasr-nx (2026-12-01, ssasr_present_compute): the scan-out made by the compute engine
   if (scan_out) {
-    const FrameFit fit = FitFrame(out_w, out_h, image->source_width ? image->source_width : image->width,
-                                  image->source_height ? image->source_height : image->height);
+    plan = PlanScanOut(s, *image, out_w, out_h);
+    const FrameFit &fit = plan.fit;
     covers = fit.viewport.x <= 0.0f && fit.viewport.y <= 0.0f && fit.viewport.x + fit.viewport.width >= float(out_w) &&
              fit.viewport.y + fit.viewport.height >= float(out_h);
+#if defined(PLUME_DEKO3D)
+    if (covers && plan.lut && IsDeko3D())
+      computed = ComputeScanOutLocked(s, *image, plan, image_index, back, out_w, out_h);
+#endif
   }
+  // After a compute scan-out the overlays wait for it (deko3d's primitives barrier also completes compute jobs).
+  cmd->barriers(computed ? plume::RenderBarrierStage::GRAPHICS | plume::RenderBarrierStage::COMPUTE
+                         : plume::RenderBarrierStages(plume::RenderBarrierStage::GRAPHICS),
+                plume::RenderTextureBarrier(back, plume::RenderTextureLayout::COLOR_WRITE));
+  cmd->setFramebuffer(back_fb);
   if (!covers)
     cmd->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
 
-  if (scan_out)
-    RecordScanOut(s, *image, out_w, out_h);
+  if (scan_out && !computed)
+    RecordPlannedScanOut(s, *image, plan);
+  // ssasr-nx (2026-12-01, the present work): the overlays and what follows the frame's last list (dkQueuePresentImage's
+  // work, the wait for the next frame) in a profile line of their own, apart from the scan-out above.
+  static const uint32_t kProfileOverlayLabel = gpu_profile::Label("present: overlays and after");
+  gpu_profile::Mark(s, kProfileOverlayLabel);
 
   cmd->setViewports(plume::RenderViewport(0.0f, 0.0f, float(out_w), float(out_h)));
   cmd->setScissors(plume::RenderRect(0, 0, int32_t(out_w), int32_t(out_h)));
@@ -749,6 +1005,57 @@ std::string S4GammaRampText() {
   for (uint32_t i = 0; i < 1024; ++i)
     out += fmt::format("{} {} {} {}\n", i, ramp[i], ramp[1024 + i], ramp[2048 + i]);
   return out;
+}
+
+// ssasr-nx (2026-12-01, ssasr_present_compute_check; video_internal.h): the slot's frame has run: the compute scan-out's
+// bytes and the pixel shader's compared.
+void detail::CompletePresentCheckLocked(VideoState &s, uint32_t slot) {
+#if defined(PLUME_DEKO3D)
+  if (s.present_check_slot != int(slot))
+    return;
+  s.present_check_slot = -1;
+  const uint32_t w = s.present_check_width, h = s.present_check_height, row = s.present_check_row;
+  const auto *a = static_cast<const uint8_t *>(s.present_check_readback[0]->map());
+  const auto *b = a ? static_cast<const uint8_t *>(s.present_check_readback[1]->map()) : nullptr;
+  if (!a || !b) {
+    if (a)
+      s.present_check_readback[0]->unmap();
+    RGPU_WARN("[ssasr] compute scan-out check: a readback did not map");
+    return;
+  }
+  uint64_t differ = 0;
+  int largest = 0;
+  uint32_t first_x = 0, first_y = 0;
+  for (uint32_t y = 0; y < h; ++y) {
+    const uint8_t *ra = a + size_t(y) * row * 4, *rb = b + size_t(y) * row * 4;
+    if (std::memcmp(ra, rb, size_t(w) * 4) == 0)
+      continue;
+    for (uint32_t x = 0; x < w * 4; ++x) {
+      if (ra[x] != rb[x]) {
+        if (!differ++) {
+          first_x = x / 4;
+          first_y = y;
+        }
+        largest = std::max(largest, std::abs(int(ra[x]) - int(rb[x])));
+      }
+    }
+  }
+  s.present_check_readback[1]->unmap();
+  s.present_check_readback[0]->unmap();
+  static uint64_t checks = 0, bad = 0;
+  ++checks;
+  bad += differ != 0;
+  if (differ)
+    RGPU_WARN("[ssasr] compute scan-out check (ssasr_present_compute_check): {} bytes of {} differ from the pixel shader's "
+              "(largest {} levels, first at {},{}); {} of {} checks differed",
+              differ, uint64_t(w) * h * 4, largest, first_x, first_y, bad, checks);
+  else
+    RGPU_INFO("[ssasr] compute scan-out check (ssasr_present_compute_check): {}x{} the same, byte for byte ({} of {} checks "
+              "differed)", w, h, bad, checks);
+#else
+  (void)s;
+  (void)slot;
+#endif
 }
 
 namespace {

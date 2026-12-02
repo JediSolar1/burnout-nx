@@ -98,6 +98,9 @@ struct HostTexture {
   uint64_t last_hash = 0;
   uint64_t hash_interval = UINT64_MAX;
   uint64_t read_interval = UINT64_MAX;
+  uint64_t lock_seen = 0;  // port 407: the CPU lock serial its last check saw (LockedSinceCheck)
+  uint64_t lock_whole_hash = 0;   // port 447: the whole hash at its last check after a lock (renut_lock_check_kept)
+  bool lock_whole_known = false;  // port 447: lock_whole_hash taken
   uint64_t trace_frame = UINT64_MAX;  // banjo-nx: banjo_renut_diag_resolve_trace's frame
   bool uploaded = false;
   uint64_t content_hash = 0;
@@ -111,6 +114,11 @@ struct HostTexture {
   bool dynamic = false;        // changes all the time (movie frames)
   uint32_t changes = 0;        // checks in a row that saw the content change
   uint64_t verified_frame = 0; // last periodic full check
+  // Port 476 (renut_static_linear_textures): whole-hash checks in a row that saw no change, whether it is steady now
+  // (the sampled hash each frame, the whole one every 16th), and its sampled hash when it became steady.
+  uint32_t steady_checks = 0;
+  bool linear_steady = false;
+  uint64_t steady_sample_hash = 0;
   // What SampleHash / ContentHash read: the base level's and the mip chain's
   // first page and extent in bytes, fixed by desc, worked out at the first check.
   bool sample_known = false;
@@ -192,6 +200,10 @@ struct HostTexture {
   bool held_current = false;
   // kameo-nx (2026-11-03, banjo_deko3d_color_handover): the resolve left in that image is a colour resolve.
   bool handed_color = false;
+  // Port 466 (2026-12-01, renut_handover_seed_dest; render/draw.cpp): 'texture' has been written by a resolve (copied,
+  // drawn, or a left one drawn out). A colour resolve is left in a target's image only for such a destination, so one
+  // that is lost shows what the destination held, never memory nothing wrote.
+  bool handover_seeded = false;
 };
 
 struct TextureBinding {
@@ -228,7 +240,16 @@ inline uint64_t TextureFrameLocked() { return g_texture_frame; }
 
 // D3D::UnlockResource: the CPU has written the resource at 'resource_va'. Any
 // thread; does not need State().mutex.
-void NoteTextureUnlocked(u32 resource_va);
+// Port 459: lock_range false: not a texture or surface (no lock range to end; the 64-entry scan left out).
+void NoteTextureUnlocked(u32 resource_va, bool lock_range = true);
+
+// Port 407 (Fable 2 NX's of 2026-11-14; renut_lock_whole_hash): a texture or surface lock's guest range, by serial. A
+// tiled texture whose guest extent a lock overlapped since its last check is hashed whole (ContentHash) instead of by
+// SampleHash's ends and probes, which missed a video decoder's new frames (most of the bright frames' texels are the
+// same white): the older frame was drawn again. Any thread. The unlock notes the same range again, so a check that
+// ran between the lock and the end of the writes is followed by a whole hash of the finished data.
+void NoteTextureLockRange(u32 resource, u32 guest_address, u32 size);
+void NoteTextureUnlockRange(u32 resource);
 
 // Reads the guest data of uploads recorded with a deferred read (linear
 // textures) into their staging memory. Before the command list is submitted.
@@ -302,6 +323,10 @@ TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetc
 // (its own texture); and a destination that goes stops holding anything.
 uint32_t DepthHandOverSlotLocked(HostTexture &dest, const plume::RenderComponentMapping &mapping, BindEffects *fx);
 void DepthHandOverForgetLocked(HostTexture &dest);
+// ssasr-nx (2026-12-01, ssasr_cascade_layers; render/draw.cpp): the slot a bind of 'dest' samples when its slices are
+// in the cascades' array (else UINT32_MAX), and a texture or target going.
+uint32_t CascadeLayersSlotLocked(HostTexture &dest, const plume::RenderComponentMapping &mapping, BindEffects *fx);
+void CascadeLayersForgetTextureLocked(const HostTexture &dest);
 
 // The guest memory a texture's data spans: pages[0]/sizes[0] its base level,
 // pages[1]/sizes[1] its mip chain (a page is 4 KiB of physical memory; a zero
@@ -339,6 +364,8 @@ HostTexture *FindHostTextureLocked(u32 texture_va);
 uint32_t RawViewSlotLocked(HostTexture &t);
 
 void ReleaseHostTextureLocked(u32 texture_va);
+// Port 506 (dmc_upload_ring_reclaim): UploadRing::AddChunk's callback when a chunk could not be made (render/textures.cpp).
+void ReclaimUploadMemoryLocked();
 
 // The game freed the guest memory at physical address 'physical' ('size'
 // bytes): the host textures whose data was there go. N&B's level textures are
@@ -382,6 +409,8 @@ uint32_t ResolveSourceStagingSlotLocked(plume::RenderFormat format, uint32_t wid
 // 'lod_scale' (TextureBinding::lod_scale): a texture with host levels, which
 // are sampled to LOD log2(lod_scale) with linear blending between them.
 uint32_t SamplerSlotLocked(const TextureFetch &device_fetch, RenderScale lod_scale = {});
+// Port 482 (sd_renut_scale_ratio_keys, on): the sampler and viewport caches keyed on a scale code's ratio too.
+bool ScaleRatioKeysOn();
 
 // For the memory report: host textures, and of them the resolve destinations
 // (which the render resolution scales), with the video memory their levels

@@ -1367,6 +1367,232 @@ def merge_vector_stores(text):
     return text, counts[0], counts[1]
 
 
+# Port 438 (2026-11-30; Theft4-NX's merged unaligned vector loads, its U31 c2a5bf5 and U32 3a08f6a): the 360 compiler's
+# unaligned vector load, lvlx vA at e1, lvrx vB at e2, vor vC of the two. The generated statements make each half from
+# an aligned 16-byte load and a table shuffle, the right half behind a branch. When e2 == e1 + 16 at run time, vA | vB
+# is the 16 bytes at e1, vA is those bytes with the guest bytes past e1's aligned block cleared and vB is the
+# complement. In the copies' running form (f_*, members with register references too) all three then come from one
+# 16-byte load at e1, vA and vB rebuilt exactly by masks (cpu/hot/banjo_merged_loads.h, RightBytesMask), so a later read
+# of either sees what the original made (when they are dead the compiler drops them). The merged load reads only bytes
+# the two original loads read (their two aligned blocks). The original statements stay in the else branch (e2 != e1 +
+# 16, or a range that wraps or crosses the PC's physical view: ::banjo::hand::detail::Straight) and in o_* (the guard
+# compares against them). Only when the three statements sit in one straight run whose other statements are register
+# arithmetic of an allow list (ml_safe) that leaves e1's and e2's registers, temp, vA and vB alone: no memory access,
+# call, branch or label between them. Theft4 in GTA IV: 46 sites in 26 copies, its PC check 8.4 million loads with 0
+# differences, the guard 0 differences over 57 million calls.
+# Decided when the copies are written (merged_loads_wanted): app/CMakeLists.txt's set(THEFT4_HOT_MERGED_LOADS ...),
+# OFF until the base's own check run on Katamari is clean; THEFT4_LOCALIZE_MERGED_LOADS=1 / 0 in post-codegen's
+# environment overrides it. Off, the copies are written exactly as before: that is the switch (Theft4 has no run-time
+# one; a run-time test in every merged load would cost part of what it saves). THEFT4_HOT_MERGED_LOADS_OFF (compile
+# time) compiles the original statements of copies written with them, without writing the copies again.
+# Fixed against Theft4's pass: (a) the offset register set to 16 (const16_regs) drops the run-time test only for
+# triples below its statement; (b) every write of that register after it stops that (compound assignments, ++ and --,
+# its address, a whole-register copy into it, handing it to a call by reference); (c) the base's names (l_rN as well
+# as rN, the copies' locals); (d) the PC check is compiled in only with RENUT_HOT_MERGED_LOADS_VERIFY, so the normal
+# build has no call in any merged load. The gap statements are an allow list here (Theft4: a deny list).
+def merged_loads_wanted():
+    """Port 438: does the generator write merged loads? THEFT4_LOCALIZE_MERGED_LOADS=1 or 0 in the environment (the
+    SASRT_LOCALIZE_* way), else app/CMakeLists.txt's `set(THEFT4_HOT_MERGED_LOADS ON|OFF)`, read like
+    BANJO_HOT_SHARD_COUNT (shard_count above: app/generated is shared by every build folder, so no folder's cache can
+    choose). No line, or another value: off."""
+    env = os.environ.get('THEFT4_LOCALIZE_MERGED_LOADS', '').strip()
+    if env in ('0', '1'):
+        return env == '1'
+    if env:
+        print(f'localize_native: THEFT4_LOCALIZE_MERGED_LOADS={env!r} is neither 0 nor 1: app/CMakeLists.txt decides')
+    try:
+        text = open(os.path.join(APP, 'CMakeLists.txt'), encoding='utf-8', errors='replace').read()
+    except OSError:
+        return False
+    m = re.search(r'^[ \t]*set\(THEFT4_HOT_MERGED_LOADS[ \t]+(\w+)[ \t]*\)', text, re.M)
+    return bool(m) and m.group(1).upper() in ('ON', 'TRUE', 'YES', '1')
+
+
+MERGED_LOADS_ON = merged_loads_wanted()
+MERGED_LOADS = [0, 0, 0]  # triples merged, of them without the run-time offset test, headers with one
+MERGED_LOADS_INCLUDE = '#include "cpu/hot/banjo_merged_loads.h"  // port 438: tools/localize_native.py, merge_vector_loads\n'
+ML_L = re.compile(r'^(?P<i>\t+)temp\.u32 = (?P<e>' + MS_ADDR + r');\n'
+                  r'(?P=i)simde_mm_store_si128\(\(simde__m128i\*\)(?P<v>[\w.]+)\.u8, REX_SHUFFLE_TABLE\(simde_mm_load_si128\('
+                  r'\(simde__m128i\*\)REX_RAW_ADDR\(temp\.u32 & ~0xF\)\), &VectorMaskL\[\(temp\.u32 & 0xF\) \* 16\]\)\);\n')
+ML_R = re.compile(r'^(?P<i>\t+)temp\.u32 = (?P<e>' + MS_ADDR + r');\n'
+                  r'(?P=i)simde_mm_store_si128\(\(simde__m128i\*\)(?P<v>[\w.]+)\.u8, temp\.u32 & 0xF \? REX_SHUFFLE_TABLE\('
+                  r'simde_mm_load_si128\(\(simde__m128i\*\)REX_RAW_ADDR\(temp\.u32 & ~0xF\)\), &VectorMaskR\[\(temp\.u32 & 0xF\) '
+                  r'\* 16\]\) : simde_mm_setzero_si128\(\)\);\n')
+ML_O = re.compile(r'^(?P<i>\t+)simde_mm_store_si128\(\(simde__m128i\*\)(?P<c>[\w.]+)\.u8, simde_mm_or_si128\(simde_mm_load_si128\('
+                  r'\(simde__m128i\*\)(?P<x>[\w.]+)\.u8\), simde_mm_load_si128\(\(simde__m128i\*\)(?P<y>[\w.]+)\.u8\)\)\);\n')
+# The functions taken: the running form f_* as merge_vector_stores takes it, and the members that take registers by
+# reference (SSASR_MEMBER_REFS: a third of the base's lvlx sites; a reference is one of the caller's own locals).
+ML_FUNC = re.compile(r'^[^\n]*\bvoid f_\w+\(PPCContext& __restrict ctx, uint8_t\* base, \[\[maybe_unused\]\] S& s'
+                     r'(?:, PPCV?Register& l_\w+)*\) \{\n.*?^\}\n', re.M | re.S)
+ML_DEST = re.compile(r'^\t+(?:simde_mm_store_\w+\((?:\((?:simde__m128i|float|double|uint\w*|int\w*)\*\))?)?'
+                     r'((?:ctx\.)?[A-Za-z_]\w*)[.\[ ]')
+ML_REGS = re.compile(r'((?:ctx\.)?[A-Za-z_]\w*)\.(?:u|s)\d+')
+ML_CALL = re.compile(r'([A-Za-z_][\w:]*)\s*(?:<[^<>()]*>)?\s*\(')
+# The calls a gap statement may make: pure vector intrinsics (no store into memory: the one store allowed is the
+# statement's own destination, ML_DEST), conversions, a condition register's compare, the flush mode.
+ML_CALLS_OK = re.compile(r'simde_mm_(?!store|stream|maskmove)\w+|u?int(?:8|16|32|64)_t|int|float|double|compare|'
+                         r'enableFlushMode|disableFlushMode')
+ML_NOT_IN_GAP = re.compile(r'(?<![\w.])(?:base|temp|ea|s|vTemp)\b|(?<![\w.])(?:return|goto|if|else|for|while|do|switch|'
+                           r'case|default|break|continue)\b|[{}#"\']|\bREX_|\bBANJO_|__builtin|\bsub_[0-9A-Fa-f]')
+ML_GAP = 6  # other statements allowed between two of the three
+# Theft4-NX (U32): the lvrx's offset register a function sets once to 16 (the PowerPC compiler's `li rN,16` kept in a
+# register): GCC still tested every merged load (Theft4's U31 ELF: a cbnz and two taken branches a vertex in
+# sub_8294E390); with the register 16 wherever the triple is, the written test is only Straight. The base's copies
+# name their registers rN (the function's own locals) and l_rN (the context's registers as locals, or references).
+ML_CONST16 = re.compile(r'^\t((?:l_)?r\d+)\.s64 = 16;$', re.M)
+# Before the statement: nothing that can jump past it or into the code after it, and nothing that can make it
+# conditional (a label, a goto, a switch, a loop's break / continue, a preprocessor line, a control line whose statement
+# is the next line).
+ML_FLOW = re.compile(r'^\w+:\s*$|^\t+(?:case [^:\n]+|default):|\b(?:goto|switch|break|continue)\b|^#|["\']|'
+                     r'^\t+(?:if \(.*\)|else|for \(.*\)|while \(.*\)|do)\s*$', re.M)
+ML_TAKEN = re.compile(r'(?:&|\+\+|--)\s*$')  # just before the name: its address, or ++ / -- in front
+ML_WRITE = re.compile(r'\s*(?:<<|>>|[-+*/%&|^])?=(?!=)|\s*(?:\+\+|--)')
+ML_FIELDS = re.compile(r'(?:\.\w+)*(?:\[[^\]\n]*\])*')
+ML_METHOD = re.compile(r'\s*(?:<[^<>()\n]*>)?\s*\(')  # a call of what the fields named: a method
+
+
+def ml_written(text, name, start=0):
+    """Can `text` (from offset `start` on) change register `name`: an assignment of any kind to it or a field of it,
+    ++ or --, its address, a method of it, or the register handed on whole (a member's reference argument, a macro's
+    operand)? The one whole use taken as a read is the copy into the context (`ctx.rN = name;`, the write-backs and a
+    call's hand-over)."""
+    for m in re.finditer(r'(?<![\w.])' + re.escape(name) + r'(?!\w)', text[start:]):
+        a, b = start + m.start(), start + m.end()
+        if ML_TAKEN.search(text, max(0, a - 16), a):
+            return True
+        tail = ML_FIELDS.match(text, b).end()
+        if tail == b:
+            if not (re.search(r'(?<![\w.])ctx\.\w+ = $', text[max(0, a - 48):a]) and text.startswith(';', b)):
+                return True
+            continue
+        if ML_WRITE.match(text, tail) or ML_METHOD.match(text, tail):
+            return True
+    return False
+
+
+def const16_regs(body):
+    """{register: offset of its statement} for the registers `body` (an f_* function) sets to 16 at its top level,
+    above every label, goto and other jump, and never changes after that statement (ml_written): 16 wherever they are
+    read below it. A triple above the statement is not taken (merge_vector_loads checks the offset)."""
+    regs = {}
+    first = body.find('\n') + 1  # the function's own line (its opening brace) left out
+    for m in ML_CONST16.finditer(body):
+        r = m.group(1)
+        before = body[first:m.start()]
+        if ML_FLOW.search(before) or before.count('{') != before.count('}'):
+            continue
+        if r in regs or ml_written(body, r, m.end()):
+            regs.pop(r, None)
+            continue
+        regs[r] = m.start()
+    return regs
+
+
+def ml_safe(line, keep):
+    """Port 438: may `line` sit between two statements of a merged triple? One statement of register arithmetic (the
+    allow list: ML_CALLS_OK, no memory, no jump, no logger, no temp or ea) that changes none of `keep`."""
+    t = line.rstrip('\n')
+    if not t.startswith('\t') or not t.endswith(';') or t.count(';') != 1 or ML_NOT_IN_GAP.search(t):
+        return False
+    d = ML_DEST.match(t)  # (a vector destination's store is the statement's own: the calls after it are checked)
+    if not d or d.group(1) in keep:
+        return False
+    if any(not ML_CALLS_OK.fullmatch(c) for c in ML_CALL.findall(t, d.end())):
+        return False
+    return not any(ml_written(t, k, d.end()) for k in keep)
+
+
+def merge_vector_loads(text):
+    """Port 438: the header's text with the lvlx / lvrx / vor triples merged inside the f_* functions (and the include
+    of their helpers when one was); (text, triples, of them without the run-time offset test)."""
+    count = [0, 0]
+
+    def func(m):
+        body = m.group(0)
+        lines = body.splitlines(keepends=True)
+        starts = [0]
+        for line in lines:
+            starts.append(starts[-1] + len(line))
+        sixteen = const16_regs(body)
+        out, k = [], 0
+        while k < len(lines):
+            ml = ML_L.match(''.join(lines[k:k + 2]))
+            if not ml:
+                out.append(lines[k])
+                k += 1
+                continue
+            i, e1, va = ml.group('i', 'e', 'v')
+            regs1 = set(ML_REGS.findall(e1))
+            # the lvrx: after at most ML_GAP safe statements
+            j, gap1, mr = k + 2, [], None
+            while j < len(lines) and len(gap1) <= ML_GAP:
+                mr = ML_R.match(''.join(lines[j:j + 2]))
+                if mr or not ml_safe(lines[j], regs1 | {va}):
+                    break
+                gap1.append(lines[j])
+                j += 1
+            if not mr or mr.group('i') != i or mr.group('v') == va:
+                out.append(lines[k])
+                k += 1
+                continue
+            e2, vb = mr.group('e', 'v')
+            regs2 = set(ML_REGS.findall(e2))
+            # the vor of the two: after at most ML_GAP safe statements after the lvrx
+            q, gap2, mo = j + 2, [], None
+            while q < len(lines) and len(gap2) <= ML_GAP:
+                mo = ML_O.match(lines[q])
+                if mo or not ml_safe(lines[q], regs1 | regs2 | {va, vb}):
+                    break
+                gap2.append(lines[q])
+                q += 1
+            # e2's registers are not changed between the lvlx and the lvrx either, so e2 is read at the lvlx.
+            if (not mo or mo.group('i') != i or {mo.group('x'), mo.group('y')} != {va, vb}
+                    or any(not ml_safe(g, regs2) for g in gap1)):
+                out.append(lines[k])
+                k += 1
+                continue
+            n = count[0]
+            count[0] += 1
+            w, ok = f'mlw_{n}', f'mlk_{n}'
+            same = f'uint32_t({e2}) == uint32_t({e1}) + 16u && '
+            if any(e2 in (f'{r}.u32 + {e1}', f'{e1} + {r}.u32') and at < starts[k] for r, at in sixteen.items()):
+                same = ''  # e2 = e1 + a register that is 16 here (const16_regs; its statement is above the triple)
+                count[1] += 1
+            out.append(f'#if !defined(THEFT4_HOT_MERGED_LOADS_OFF)\n'
+                       f'{i}simde__m128i {w};\n{i}bool {ok};\n'
+                       f'{i}{ok} = {same}::banjo::hand::detail::Straight(uint32_t({e1}), 16u);\n'
+                       f'{i}if ({ok}) [[likely]] {{\n'
+                       f'{i}\t{w} = REX_BSWAP128(simde_mm_loadu_si128((simde__m128i*)REX_RAW_ADDR(uint32_t({e1}))));\n'
+                       f'{i}\t::banjo::hot::merged_loads::Check(base, uint32_t({e1}), {w});\n'
+                       f'{i}}}\n'
+                       f'#endif\n')
+            out.append(lines[k])  # temp.u32 = e1;
+            out.append(f'#if !defined(THEFT4_HOT_MERGED_LOADS_OFF)\n'
+                       f'{i}if ({ok}) [[likely]] simde_mm_store_si128((simde__m128i*){va}.u8, simde_mm_andnot_si128('
+                       f'::banjo::hot::merged_loads::RightBytesMask(temp.u32), {w}));\n{i}else\n#endif\n')
+            out.append(lines[k + 1])
+            out.extend(gap1)
+            out.append(lines[j])  # temp.u32 = e2;
+            out.append(f'#if !defined(THEFT4_HOT_MERGED_LOADS_OFF)\n'
+                       f'{i}if ({ok}) [[likely]] simde_mm_store_si128((simde__m128i*){vb}.u8, simde_mm_and_si128('
+                       f'::banjo::hot::merged_loads::RightBytesMask(temp.u32), {w}));\n{i}else\n#endif\n')
+            out.append(lines[j + 1])
+            out.extend(gap2)
+            out.append(f'#if !defined(THEFT4_HOT_MERGED_LOADS_OFF)\n'
+                       f'{i}if ({ok}) [[likely]] simde_mm_store_si128((simde__m128i*){mo.group("c")}.u8, {w});\n'
+                       f'{i}else\n#endif\n')
+            out.append(lines[q])
+            k = q + 1
+        return ''.join(out)
+
+    text = ML_FUNC.sub(func, text)
+    if count[0]:
+        at = text.find('#pragma once\n')
+        at = at + len('#pragma once\n') if at >= 0 else 0
+        text = text[:at] + MERGED_LOADS_INCLUDE + text[at:]
+    return text, count[0], count[1]
+
+
 def localize(index, hooks, reach, root, what, opts, out_dir, quiet=False, hand=None):
     funcs = index.funcs
     hand = hand or {}
@@ -1862,6 +2088,14 @@ inline void NativeCounted(PPCContext& ctx, uint8_t* base) {{
     MERGED[1] += merged_quads
     if merged_pairs or merged_quads:
         MERGED[2] += 1
+    # Port 438 (2026-11-30; Theft4-NX's U31 c2a5bf5 / U32 3a08f6a): the merged vector loads (merge_vector_loads
+    # above), only when asked (merged_loads_wanted: off, the header is the same text as before). After the stores,
+    # as in Theft4; blocks.json's line numbers are those before both.
+    if MERGED_LOADS_ON:
+        header, merged_loads, unchecked = merge_vector_loads(header)
+        MERGED_LOADS[0] += merged_loads
+        MERGED_LOADS[1] += unchecked
+        MERGED_LOADS[2] += 1 if merged_loads else 0
     path = os.path.join(out_dir, f'n_{rid}.h')
     os.makedirs(out_dir, exist_ok=True)
     try:
@@ -2068,6 +2302,9 @@ def main():
                 f.write(text)
         print(f'localize_native: merged vector stores: {MERGED[0]} stvlx/stvrx pairs and {MERGED[1]} stvewx quads in '
               f'{MERGED[2]} copies')
+        print('localize_native: merged vector loads (port 438, THEFT4_HOT_MERGED_LOADS): ' +
+              (f'{MERGED_LOADS[0]} lvlx/lvrx/vor triples in {MERGED_LOADS[2]} copies ({MERGED_LOADS[1]} with the '
+               f'offset register 16 throughout: no run-time offset test)' if MERGED_LOADS_ON else 'off'))
         print(f'localize_native: {len(entries)} copies in {shown(a.out)}'
               + (f'; bulk: {len(made)} copies in {SHARDS} shards' if a.bulk else ''))
         if skipped:

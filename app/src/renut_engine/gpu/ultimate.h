@@ -38,7 +38,14 @@ bool TargetGammaBiasOn();  // halo3_renut_target_gamma_bias (halo3-nx)
 bool TargetBiasRgbOn();  // blur_renut_target_bias_rgb (blur-nx, 2026-11-17): the bias on the colour too
 bool Fixed16FloatOn();  // sasrt_renut_fixed16_float (sasrt-nx)
 bool Fixed16ClampOn();  // sasrt_renut_fixed16_clamp (sasrt-nx)
-bool DepthRestoreOn();  // sasrt_renut_depth_restore (sasrt-nx)
+extern bool g_depth_restore_on;
+extern bool g_ultimate_latched;  // port 411: a plain flag, as banjo_renut_tuning.h Latch()'s ready (no LDARB a call)
+[[gnu::cold, gnu::noinline]] void LatchUltimate();
+[[gnu::always_inline]] inline bool DepthRestoreOn() {  // sasrt_renut_depth_restore (sasrt-nx)
+  if (!g_ultimate_latched) [[unlikely]]
+    LatchUltimate();
+  return g_depth_restore_on;
+}
 bool ReverseDepthRemapOn();  // sasrt_renut_reverse_depth_remap (sasrt-nx)
 int SplitFrameMb();  // banjo_renut_split_frame_mb (kameo-nx)
 bool TextureKeepOnSignsOn();  // sasrt_renut_texture_keep_on_signs (sasrt-nx)

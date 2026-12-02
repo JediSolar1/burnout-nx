@@ -14,12 +14,17 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>  // pgr3-nx (2026-12-02): the async reads
+#include <deque>
+#include <span>
+#include <memory>
 #include <thread>
 
 #include <rex/cvar.h>
 #include <rex/filesystem/device.h>
 #include <rex/filesystem/devices/host_path_device.h>
 #include <rex/filesystem/devices/host_path_file.h>
+#include <rex/kernel/xboxkrnl/io_hooks.h>
 #include <rex/kernel/xboxkrnl/private.h>
 #include <rex/logging.h>
 #include <rex/memory.h>
@@ -27,7 +32,9 @@
 #include <rex/types.h>
 #include <rex/system/info/file.h>
 #include <rex/system/kernel_state.h>
+#include <rex/system/thread_state.h>  // pgr3-nx (2026-12-02): pgr3_io_async_trace's guest stack
 #include <rex/system/util/string_utils.h>
+#include <rex/thread.h>
 #include <rex/system/wait_registry.h>
 #include <rex/system/xevent.h>
 #include <rex/system/xfile.h>
@@ -65,6 +72,18 @@ REXCVAR_DEFINE_BOOL(deadpool_ntopenfile_share_access, true, "Kernel",
                     "deadpool-nx: NtOpenFile reads its six arguments: the fifth is the share access, the sixth the open "
                     "options. false: the fifth taken as the open options and the sixth not read, as before (a "
                     "FILE_SHARE_READ of 1 then reads as FILE_DIRECTORY_FILE)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// pgr3-nx (2026-12-02): overlapped reads completed in the background (AsyncReadMain below).
+REXCVAR_DEFINE_INT32(pgr3_io_async_min_kb, 0, "Filesystem",
+                     "pgr3-nx: an overlapped NtReadFile (a file opened without FILE_SYNCHRONOUS_IO_*, no APC routine, "
+                     "an explicit offset) of at least this many KB returns STATUS_PENDING and is read by a background "
+                     "thread, which then writes the I/O status block and sets the event, as the Xbox 360's kernel "
+                     "does. 0: every read completes before NtReadFile returns (as before)")
+    .range(0, 1048576)  // port 500 (hardened): up to 1 GB
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(pgr3_io_async_trace, false, "Filesystem",
+                    "pgr3-nx (diagnostic): logs the first 64 overlapped reads of 64 KB or more (the file, the event, "
+                    "the status block, the thread and the guest callers)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 namespace rex::kernel::xboxkrnl {
@@ -197,6 +216,8 @@ inline void MaxAtomic(std::atomic<uint64_t>& target, uint64_t value) {
          !target.compare_exchange_weak(seen, value, std::memory_order_relaxed)) {
   }
 }
+
+std::string AsyncReadsSummary();  // pgr3-nx (2026-12-02): below, with the async reads
 
 // A single thread writes the summary: whichever wins the exchange of the next deadline.
 void MaybeSummaryIo(uint64_t now_us) {
@@ -345,6 +366,9 @@ void MaybeSummaryIo(uint64_t now_us) {
       ranges.bytes_live / (1024.0 * 1024.0), ranges.cap_mb, ranges.cap_drops, ranges.low_floor,
       ranges.floor_kb, ranges.over_ceiling, ranges.sequential,
       ranges.sequential_bytes / (1024.0 * 1024.0), ranges.no_memory ? " [OFF: out of memory]" : "");
+  if (const std::string async = AsyncReadsSummary(); !async.empty()) {
+    REXKRNL_INFO("[io] {}", async);
+  }
 }
 
 // Always measured: reading the monotonic clock on Horizon is a processor register read, not a system call.
@@ -381,6 +405,154 @@ inline void NoteRead(uint64_t us, uint32_t bytes, const std::string_view path,
     REXKRNL_WARN("[io] SLOW: read {} bytes of '{}' at {} took {:.1f} ms{}", bytes, path,
                  displacement, us / 1000.0, reread ? " (REREAD)" : "");
   }
+}
+
+/*
+ * pgr3-nx (2026-12-02, pgr3_io_async_min_kb): overlapped reads completed by a background thread.
+ *
+ * Every NtReadFile completes before it returns (the "true ||" in NtReadFile_entry). PGR3 streams its tracks from
+ * NAME.stream2 on the Main XThread through XAPI's ReadFile with an OVERLAPPED (sub_823C1AD8: the OVERLAPPED's event,
+ * no APC routine, its Internal set to STATUS_PENDING before the call), 0.5-5 MB a read, 30-90 ms each from the SD while
+ * driving (con23): the game's logic thread stood still for each of them, the race's long frames. The Xbox 360's kernel
+ * returns STATUS_PENDING for such a read and completes it later: the status block written, the event set, the file
+ * object signalled and its completion ports told. This does that for a read the switch accepts: a file opened without
+ * FILE_SYNCHRONOUS_IO_*, no APC routine (an APC queued from a host thread is not safe here, see
+ * XThread::EnqueueApc), an explicit offset, and at least pgr3_io_async_min_kb KB. One thread reads them in issue order
+ * (XFile::Read, the same call as the synchronous path; the file's lock as before). The event is reset when the read is
+ * issued (NT's rule: a waiter must not see an earlier completion's signal). The bytes are the file's own: what changes
+ * is when the game sees them, as on the console.
+ */
+struct AsyncRead {
+  object_ref<XFile> file;
+  object_ref<XEvent> event;
+  object_ref<XThread> thread;  // the issuing thread (its APC)
+  rex::memory::Memory* memory = nullptr;
+  uint32_t iosb = 0;  // the I/O status block's guest address (0: none)
+  uint32_t buffer = 0;
+  uint32_t length = 0;
+  uint64_t offset = 0;
+  uint32_t apc_routine = 0;  // 0: none
+  uint32_t apc_context = 0;
+  uint64_t issued_us = 0;
+};
+
+struct AsyncReads {
+  std::mutex mutex;
+  std::condition_variable wake;
+  std::deque<AsyncRead> queue;
+  // A host thread with a guest context of its own (XHostThread, as the XMA decoder's): XThread::EnqueueApc from it
+  // takes the target's APC lock with this thread's context (NtQueueApcThread's path), and wakes the target's
+  // alertable wait (QueueUserCallback).
+  object_ref<XHostThread> thread;
+  std::atomic<uint64_t> issued{0}, completed{0}, bytes{0}, us_waiting{0}, us_waiting_worst{0}, apcs{0};
+};
+AsyncReads& Async() {
+  static AsyncReads a;
+  return a;
+}
+
+void AsyncReadMain() {
+  AsyncReads& a = Async();
+  for (;;) {
+    AsyncRead r;
+    {
+      std::unique_lock lock(a.mutex);
+      a.wake.wait(lock, [&] { return !a.queue.empty(); });
+      r = std::move(a.queue.front());
+      a.queue.pop_front();
+    }
+    uint32_t bytes_read = 0;
+    const uint64_t t0 = NowUs();
+    const X_STATUS result = r.file->Read(r.buffer, r.length, r.offset, &bytes_read, r.apc_context);
+    const uint64_t t1 = NowUs();
+    NoteRead(t1 - t0, bytes_read, r.file->path(), r.offset);
+    MaybeSummaryIo(t1);
+    if (r.iosb) {
+      auto* iosb = r.memory->TranslateVirtual<X_IO_STATUS_BLOCK*>(r.iosb);
+      iosb->information = bytes_read;
+      std::atomic_thread_fence(std::memory_order_release);  // the bytes and the count before the status
+      iosb->status = result;
+    }
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (r.event) {
+      r.event->Set(0, false);
+    }
+    // The APC as the synchronous path queues it (only with a context and a success; arg1 the status block).
+    if (r.apc_routine && r.apc_context && result == X_STATUS_SUCCESS && r.thread) {
+      r.thread->EnqueueApc(r.apc_routine, r.apc_context, r.iosb, 0);
+      a.apcs.fetch_add(1, std::memory_order_relaxed);
+    }
+    a.completed.fetch_add(1, std::memory_order_relaxed);
+    a.bytes.fetch_add(bytes_read, std::memory_order_relaxed);
+    const uint64_t waited = t1 - r.issued_us;  // issue to completion
+    a.us_waiting.fetch_add(waited, std::memory_order_relaxed);
+    MaxAtomic(a.us_waiting_worst, waited);
+  }
+}
+
+bool AsyncReadWanted(const XFile& file, bool has_thread, bool has_offset, uint32_t length) {
+  static const uint32_t min_bytes = uint32_t(std::max(0, REXCVAR_GET(pgr3_io_async_min_kb))) * 1024u;
+  return min_bytes && !file.is_synchronous() && has_thread && has_offset && length >= min_bytes;
+}
+
+void QueueAsyncRead(AsyncRead&& r) {
+  AsyncReads& a = Async();
+  {
+    std::lock_guard lock(a.mutex);
+    if (!a.thread) {
+      a.thread = object_ref<XHostThread>(new XHostThread(REX_KERNEL_STATE(), 128 * 1024, 0, [] {
+        AsyncReadMain();
+        return 0;
+      }));
+      a.thread->set_name("rex io async");
+      a.thread->Create();
+      REXKRNL_INFO("[io] async reads (pgr3_io_async_min_kb {}): the reading thread started",
+                   REXCVAR_GET(pgr3_io_async_min_kb));
+    }
+    a.queue.push_back(std::move(r));
+  }
+  a.issued.fetch_add(1, std::memory_order_relaxed);
+  a.wake.notify_one();
+}
+
+// pgr3_io_async_trace: an overlapped read's caller, from the guest stack's back chain (each frame's first word is the
+// caller's r1; the caller's return address is stored 8 bytes below it by the usual prologue).
+void TraceOverlappedRead(const XFile& file, uint32_t event_handle, bool apc_requested, uint32_t apc_context,
+                         uint32_t iosb, uint32_t length, uint64_t offset) {
+  static std::atomic<uint32_t> logged{0};
+  if (logged.fetch_add(1, std::memory_order_relaxed) >= 64) return;
+  uint32_t chain[4] = {};
+  if (auto* ctx = rex::runtime::current_ppc_context()) {
+    auto* mem = REX_KERNEL_MEMORY();
+    uint32_t sp = ctx->r1.u32;
+    chain[0] = uint32_t(ctx->lr);  // the import's own return (into the caller of NtReadFile)
+    for (uint32_t& ret : std::span(chain).subspan(1)) {
+      if (!sp || !mem->LookupHeap(sp)) break;
+      const uint32_t prev = *mem->TranslateVirtual<const rex::be<uint32_t>*>(sp);
+      if (!prev || prev <= sp || !mem->LookupHeap(prev - 8)) break;
+      ret = *mem->TranslateVirtual<const rex::be<uint32_t>*>(prev - 8);
+      sp = prev;
+    }
+  }
+  auto* thread = XThread::GetCurrentThread();
+  REXKRNL_INFO("[io] overlapped read: {} bytes of '{}' at {}; event {:08X}, apc {}, apc context {:08X}, status block "
+               "{:08X}; thread id {}; lr {:08X}, callers {:08X} {:08X} {:08X}",
+               length, file.path(), offset, event_handle, apc_requested, apc_context, iosb,
+               thread ? thread->thread_id() : 0u, chain[0], chain[1], chain[2], chain[3]);
+}
+
+// The async reads' line for the [io] summary (pgr3_io_async_min_kb).
+std::string AsyncReadsSummary() {
+  AsyncReads& a = Async();
+  const uint64_t issued = a.issued.load(std::memory_order_relaxed);
+  if (!issued) return {};
+  const uint64_t done = a.completed.load(std::memory_order_relaxed);
+  return fmt::format("async reads (pgr3_io_async_min_kb): {} issued, {} completed ({} APCs queued), {:.1f} MB; issue "
+                     "to completion {:.1f} ms on average, worst {:.1f} ms",
+                     issued, done, a.apcs.load(std::memory_order_relaxed),
+                     a.bytes.load(std::memory_order_relaxed) / (1024.0 * 1024.0),
+                     done ? a.us_waiting.load(std::memory_order_relaxed) / 1000.0 / double(done) : 0.0,
+                     a.us_waiting_worst.load(std::memory_order_relaxed) / 1000.0);
 }
 
 }  // namespace
@@ -453,6 +625,10 @@ static bool IsValidPath(const std::string_view s, bool is_pattern) {
   return true;
 }
 
+// gears-nx (2026-11-28): rex/kernel/xboxkrnl/io_hooks.h.
+std::atomic<BeforeOpenHook> g_before_open{nullptr};
+void SetBeforeOpenHook(BeforeOpenHook hook) { g_before_open.store(hook); }
+
 u32 NtCreateFile_entry(mapped_u32 handle_out, u32 desired_access,
                        ppc_ptr_t<X_OBJECT_ATTRIBUTES> object_attrs,
                        ppc_ptr_t<X_IO_STATUS_BLOCK> io_status_block, mapped_u64 allocation_size_ptr,
@@ -485,6 +661,7 @@ u32 NtCreateFile_entry(mapped_u32 handle_out, u32 desired_access,
   if (!IsValidPath(target_path, false)) {
     return X_STATUS_OBJECT_NAME_INVALID;
   }
+  if (const BeforeOpenHook hook = g_before_open.load(std::memory_order_relaxed)) hook(target_path);
 
   if (object_attrs->root_directory != 0xFFFFFFFD &&  // ObDosDevices
       object_attrs->root_directory != 0) {
@@ -497,7 +674,7 @@ u32 NtCreateFile_entry(mapped_u32 handle_out, u32 desired_access,
 
   // Attempt open (or create).
   rex::filesystem::File* vfs_file;
-  rex::filesystem::FileAction file_action;
+  rex::filesystem::FileAction file_action{};  // port 396 (Fable 2 NX): set on every path the log reads it
   const uint64_t io_us_start = NowUs();
   X_STATUS result = REX_KERNEL_FS()->OpenFile(
       root_entry, target_path, rex::filesystem::FileDisposition((uint32_t)creation_disposition),
@@ -526,7 +703,10 @@ u32 NtCreateFile_entry(mapped_u32 handle_out, u32 desired_access,
 
   *handle_out = handle;
   if (XFAILED(result)) {
-    REXKRNL_IMPORT_FAIL("NtCreateFile", "path='{}' -> {:#x}", target_path, result);
+    // Port 396 (Fable 2 NX, 2026-11-24): what was asked, and whether the folder resolved (action 3: not there).
+    REXKRNL_IMPORT_FAIL("NtCreateFile", "path='{}' -> {:#x} (access {:#x}, disposition {}, options {:#x}, action {})",
+                        target_path, result, (uint32_t)desired_access, (uint32_t)creation_disposition,
+                        (uint32_t)create_options, (uint32_t)file_action);
   } else {
     REXKRNL_IMPORT_RESULT("NtCreateFile", "{:#x} handle={:#x}", result, handle);
   }
@@ -575,6 +755,41 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, mapped_void apc_routine_
   auto file = REX_KERNEL_OBJECTS()->LookupObject<XFile>(file_handle);
   if (!file) {
     result = X_STATUS_INVALID_HANDLE;
+  }
+
+  // pgr3-nx (2026-12-02): an overlapped read's caller (pgr3_io_async_trace), and the overlapped read completed in the
+  // background (pgr3_io_async_min_kb; AsyncReadMain).
+  if (XSUCCEEDED(result) && !file->is_synchronous()) {
+    static const bool trace = REXCVAR_GET(pgr3_io_async_trace);
+    if (trace && buffer_length >= 64 * 1024) {
+      TraceOverlappedRead(*file, event_handle, apc_requested, apc_context.guest_address(),
+                          io_status_block.guest_address(), buffer_length, byte_offset_ptr ? byte_offset : ~0ull);
+    }
+    XThread* const issuer = XThread::GetCurrentThread();
+    if (AsyncReadWanted(*file, issuer != nullptr, bool(byte_offset_ptr), buffer_length)) {
+      if (ev) {
+        ev->Reset();  // NT: the event is cleared when the read is issued
+      }
+      if (io_status_block) {
+        io_status_block->status = X_STATUS_PENDING;
+        io_status_block->information = 0;
+      }
+      AsyncRead r;
+      r.file = file;
+      r.event = ev;
+      r.thread = retain_object(issuer);
+      r.apc_routine = apc_requested ? (static_cast<uint32_t>(apc_routine_ptr) & ~1u) : 0u;
+      r.memory = REX_KERNEL_MEMORY();
+      r.iosb = io_status_block.guest_address();
+      r.buffer = buffer.guest_address();
+      r.length = buffer_length;
+      r.offset = byte_offset;
+      r.apc_context = apc_context.guest_address();
+      r.issued_us = NowUs();
+      QueueAsyncRead(std::move(r));
+      REXKRNL_IMPORT_RESULT("NtReadFile", "{:#x} (queued for the async reader)", X_STATUS_PENDING);
+      return X_STATUS_PENDING;
+    }
   }
 
   if (XSUCCEEDED(result)) {
@@ -858,7 +1073,8 @@ u32 NtWriteFile_entry(u32 file_handle, u32 event_handle, u32 apc_routine, mapped
 
 u32 NtCreateIoCompletion_entry(mapped_u32 out_handle, u32 desired_access,
                                mapped_void object_attribs, u32 num_concurrent_threads) {
-  auto completion = new XIOCompletion(REX_KERNEL_STATE());
+  // Port 396 (Fable 2 NX, the himdo fork): held by reference (the creation's reference was never released).
+  auto completion = object_ref<XIOCompletion>(new XIOCompletion(REX_KERNEL_STATE()));
   if (out_handle) {
     *out_handle = completion->handle();
   }
@@ -891,7 +1107,7 @@ u32 NtRemoveIoCompletion_entry(u32 handle, mapped_u32 key_context, mapped_u32 ap
 
   auto port = REX_KERNEL_OBJECTS()->LookupObject<XIOCompletion>(handle);
   if (!port) {
-    status = X_STATUS_INVALID_HANDLE;
+    return X_STATUS_INVALID_HANDLE;  // port 396 (Fable 2 NX): it went on to wait on the null port
   }
 
   uint64_t timeout_ticks = timeout ? static_cast<uint32_t>(*timeout)

@@ -162,6 +162,9 @@ namespace plume {
         Deko3DImageAlloc alloc;
         bool ownsMemory = true;
         bool valid = false;
+        // fable2-nx (2026-11-17, Deko3DSetImagePool): the layout's key; a retired image of the same key is reused (its
+        // memory and its DkImage, whose GPU mapping dkImageInitialize made) instead of a new one.
+        uint64_t poolKey[3] = {};
         bool compressed = false;  // sasrt-nx (2026-10-21): made with DkImageFlags_HwCompression
         // renut-ultimate (2026-11-08, Deko3DOptions::depthResolveLazy): a compressed depth target written through
         // depthPendingView and not decompressed since it left the bind point. Decompressed when it next moves to a read
@@ -183,6 +186,12 @@ namespace plume {
         // writes depth or stencil, a clear, a copy, upload, blit or resolve into it), cleared by dkCmdBufResolveDepthValues
         // on it; kept in the order the lists are recorded (the order the GPU runs them).
         mutable bool depthUnresolved = true;
+        // ssasr-nx (2026-11-28, Deko3DRowAlias; ssasr_handover_pingpong): a texture over this one's first rows, owned here
+        // (gone with this texture's memory), and in an alias the texture it is over: sampling an alias marks that one too
+        // (markSampled), so a write to it waits for the alias's reads.
+        mutable std::unique_ptr<Deko3DTexture> rowAlias;
+        mutable uint32_t rowAliasRows = 0;
+        const Deko3DTexture *aliasOf = nullptr;
 
         Deko3DTexture(Deko3DDevice *device, const RenderTextureDesc &desc);
         Deko3DTexture(Deko3DDevice *device) : device(device) {} // swapchain images
@@ -242,6 +251,17 @@ namespace plume {
         // buffer (UBO binding 3, entry k of the pixel stage, 32 + k of the vertex stage) instead of a texture query
         // (the banjo-dk line's txq=; tools/deko3d_glsl_opt.py, pass txq).
         uint32_t txqMask = 0;
+        // ssasr-nx (2026-12-01, the Sunshine Tour shader work): the pixel bindings whose texel step reads entry 64 + k of
+        // the texture size buffer (the banjo-dk line's tsx=; passes scaledsize and rcptab): the size at the draw's scale
+        // (Deko3DTexelStepSize) and the GPU's reciprocals of it (Deko3DRcpTableBits), as floats.
+        uint32_t tsxMask = 0;
+        // ssasr-nx (2026-12-01, the Sunshine Tour shader work): the banjo-dk line's pre= (tools/deko3d_glsl_opt.py pass
+        // preshader) as Deko3DPreOp words: for each slot (0-31, in order) a Deko3DPreSlot word (its type), then its
+        // operations; render/draw.cpp evaluates them once a draw (PushPreshaderLocked). Empty: none.
+        std::vector<uint32_t> preProgram;
+        // ssasr-nx (2026-12-01, the second set): the banjo-dk line's prx= (the parts with reciprocals and min / max:
+        // registers 265-271, constant 1408), in the same words.
+        std::vector<uint32_t> preProgram2;
         // vivapinata-nx (2026-11-03): a vertex shader that has the kill's constant 914 (tools/deko3d_glsl_opt.py vskill).
         bool writesVertexKill = false;
         // banjo-nx (2026-11-23, banjo_renut_tile_twin_merge): a pixel shader's banjo-dk "twin=R" (tools/deko3d_glsl_opt.py
@@ -401,6 +421,7 @@ namespace plume {
         // UBO / SSBO slots each stage reads (vertex, geometry, fragment).
         uint32_t uboMask[3] = {}, ssboMask[3] = {};
         uint32_t txqMask[3] = {};  // banjo-nx (2026-10-19): Deko3DShaderUsage::txqMask of each stage
+        uint32_t tsxMask[3] = {};  // ssasr-nx (2026-12-01): Deko3DShaderUsage::tsxMask of each stage
         // banjo-nx (2026-10-27, render thread night): the 64-byte lines of the shared constants that hold its
         // bindings' texture and sampler words (bindTextures reads only those).
         uint32_t texLines = 0;
@@ -521,8 +542,9 @@ namespace plume {
         // banjo-nx (2026-10-19, GPU): the descriptor set whose image table is bound (its sizes, Deko3DDescriptorSet::
         // imageSizes), and what the texture size buffer holds after this list's updates so far (valid bit per entry).
         const struct Deko3DDescriptorSet *boundImageSetObj = nullptr;
-        uint32_t texSizeShadow[64][4] = {};
+        uint32_t texSizeShadow[96][4] = {};  // ssasr-nx (2026-12-01): + entries 64-95 (tsxMask)
         uint64_t texSizeValid = 0;
+        uint32_t texSizeValidHi = 0;  // ssasr-nx (2026-12-01): entries 64-95
         DkBufExtents graphicsUbo[16]{}, graphicsSsbo[16]{};
         uint32_t graphicsUboValid = 0, graphicsSsboValid = 0;
         uint32_t uboBoundStages[16] = {}, ssboBoundStages[16] = {}; // DkStage bits a slot was bound for
@@ -887,6 +909,28 @@ namespace plume {
             DkMemBlock block;
         };
         std::vector<Retired> retired;
+        // fable2-nx (2026-11-17, Deko3DSetImagePool; Fable 2's town: ~10% of the render thread in dkImageInitialize's
+        // GPU mapping ioctl, a resolve destination or render target made again every frame): a retired image, kept with
+        // its memory, its layout and its initialised DkImage. Pending until the GPU has passed it, then ready for a new
+        // texture of the same key. Under retireMutex.
+        struct PooledImage {
+            uint64_t key[3];
+            uint64_t serial;
+            Deko3DImageAlloc alloc;
+            DkImage image;
+            bool compressed;
+        };
+        std::vector<PooledImage> poolPending, poolReady;
+        // Port 451 (2026-11-30): poolReady.size() for takePooledImage's test without the lock, and its misses counted
+        // there (folded into poolMisses under the lock).
+        std::atomic<size_t> poolReadyCount{0};
+        std::atomic<uint64_t> poolMissesUnlocked{0};
+        uint64_t poolReadyBytes = 0;
+        uint64_t poolHits = 0, poolMisses = 0;
+        bool takePooledImage(const uint64_t key[3], Deko3DImageAlloc &alloc, DkImage &image, bool &compressed);
+        void retirePooled(const uint64_t key[3], const Deko3DImageAlloc &alloc, const DkImage &image, bool compressed);
+        void trimPoolLocked(uint64_t max_bytes);                    // retireMutex held
+        bool dropImagePool();  // every ready pooled image freed (an allocation failed); whether there was one
         std::atomic<uint64_t> submitSerial{1};
         std::atomic<uint64_t> completedSerial{0};
         static constexpr uint32_t SerialFences = 16;
@@ -904,7 +948,8 @@ namespace plume {
         // updated in command order like the push constants.
         DkMemBlock texSizeBlock = nullptr;
         DkGpuAddr texSizeAddr = 0;
-        static constexpr uint32_t TexSizeSize = 64 * 16;
+        // ssasr-nx (2026-12-01): 96 entries: 64 + k for pixel binding k's texel step (tsxMask)
+        static constexpr uint32_t TexSizeSize = 96 * 16;
         // Zeros for missing vertex buffers (Vulkan's null buffer).
         DkMemBlock zeroBlock = nullptr;
         DkGpuAddr zeroAddr = 0;
@@ -995,6 +1040,71 @@ namespace plume {
 
     std::unique_ptr<RenderInterface> CreateDeko3DInterface();
 
+    // ssasr-nx (2026-11-28, ssasr_handover_pingpong): a texture over the first 'rows' rows of 'source' (a 2D colour image,
+    // one level, one layer, single-sampled), with the layout 'source' has for those rows: the same memory, the same bytes.
+    // Owned by 'source' (made once per row count, destroyed with it). Null when the layouts could differ (both heights at
+    // least 256 rows and the same count of 128-row blocks: deko3d's 16-GOB tiles for both, the same pitch).
+    RenderTexture *Deko3DRowAlias(const RenderTexture *source, uint32_t rows);
+
+    // ssasr-nx (2026-12-01, diagnostic for drawing the shadow cascades into an array's layers): deko3d's layouts of a 2D
+    // depth target of 'format' at w x h and of a 2D array of it with 'layers' layers, compressed and not: sizes and
+    // alignments, as text (a layer aliased by a 2D image needs the array's size to be layers times the 2D one).
+    std::string Deko3DLayerLayoutProbe(RenderFormat format, uint32_t w, uint32_t h, uint32_t layers);
+
+    // ssasr-nx (2026-12-01, ssasr_cascade_layers; A/B 304): a 2D texture over layer 'layer' of 'array' (a 2D array render
+    // or depth target of one level, single-sampled), with the layout a 2D target of the array's size and flags has: the
+    // same memory, the same bytes. Null unless the array's layout is exactly its layer count of those 2D layouts (the
+    // same alignment). The caller owns it; it does not own its memory: 'array' must outlive it.
+    std::unique_ptr<RenderTexture> Deko3DLayerAlias(const RenderTexture *array, uint32_t layer);
+
+    // ssasr-nx (2026-12-01, the Sunshine Tour shader work): the level-0 size a texture query of 'texture' through
+    // 'view' (null: its default view) returns, as the texture size buffer has it (width, height, depth or layers).
+    // False (zeros) for no valid texture.
+    bool Deko3DViewQuerySize(const RenderTexture *texture, const RenderTextureView *view, uint32_t out[3]);
+    // ssasr-nx (2026-12-01, the compute scan-out): a load / store descriptor of a texture's default view (an image made
+    // with DkImageFlags_UsageLoadStore) at a slot of a descriptor set's image table; and that slot as a compute shader's
+    // image binding (GLSL layout(binding = N) image2D, tools/deko3d_glsl.py), the set's table being the one bound.
+    void Deko3DSetStorageImage(RenderDescriptorSet *set, uint32_t descriptorIndex, const RenderTexture *texture);
+    void Deko3DBindComputeImage(RenderCommandList *commandList, uint32_t binding, const RenderDescriptorSet *set,
+                                uint32_t descriptorIndex);
+    // ssasr-nx (2026-12-01, the Sunshine Tour shader work): a pixel shader's preshader program (Deko3DShaderUsage::
+    // preProgram; null when it has none). Its words: Deko3DPreSlot (a slot's start: arg 0 a float result, 1 a 32-bit
+    // integer or bool) or an operation, the opcode in bits 0-7 and its argument in bits 8-31 (P: register << 2 | the
+    // component, S: the shared word's vec4 << 2 | the component); Deko3DPreK is followed by its 32 bits.
+    enum Deko3DPreOp : uint32_t {
+        Deko3DPreSlot = 1, Deko3DPreP, Deko3DPreS, Deko3DPreK,
+        Deko3DPreFadd, Deko3DPreFsub, Deko3DPreFmul, Deko3DPreFneg, Deko3DPreFabs,
+        Deko3DPreFlt, Deko3DPreFle, Deko3DPreFgt, Deko3DPreFge, Deko3DPreFeq, Deko3DPreFne,
+        Deko3DPreF2u, Deko3DPreF2i, Deko3DPreU2f, Deko3DPreI2f, Deko3DPreB2f, Deko3DPreFloor, Deko3DPreCeil,
+        Deko3DPreTrunc, Deko3DPreIadd, Deko3DPreIsub, Deko3DPreImul, Deko3DPreIand, Deko3DPreIor, Deko3DPreIxor,
+        Deko3DPreInot, Deko3DPreIshl, Deko3DPreUshr, Deko3DPreSshr, Deko3DPreIeq, Deko3DPreIne, Deko3DPreUlt,
+        Deko3DPreUle, Deko3DPreUgt, Deko3DPreUge, Deko3DPreSlt, Deko3DPreSle, Deko3DPreSgt, Deko3DPreSge,
+        Deko3DPreBand, Deko3DPreBor, Deko3DPreBnot, Deko3DPreSel,
+        Deko3DPreFrcp, Deko3DPreFmin, Deko3DPreFmax,  // ssasr-nx (2026-12-01): the second set (prx=)
+    };
+    const std::vector<uint32_t> *Deko3DShaderPreshader(const RenderShader *shader);
+    const std::vector<uint32_t> *Deko3DShaderPreshader2(const RenderShader *shader);
+    // ssasr-nx (2026-12-01, the shader work's second set): the GPU's MUFU.RCP of any single, made on the CPU from the
+    // GPU's own reciprocals of the 2^23 significands (rcp_mantissa_cs at start, Deko3DSetRcpMantissas: kept as their
+    // one-ulp differences from the correctly rounded ones), its exponent its own: zeros and denormals (flushed) give
+    // infinities, infinities zeros, NaN 0x7FFFFFFF, a result below the normals a zero. Deko3DRcpModelReady once the
+    // table is in and every test value the GPU made agrees (backend/video.cpp). Deko3DGpuMinMax: FMNMX as the shaders'
+    // min / max (.ftz) make it for a pair that is not two zeros of other signs nor two NaNs: a NaN gives the other.
+    bool Deko3DSetRcpMantissas(const uint32_t *bits);
+    void Deko3DSetRcpModelReady(bool ready);
+    bool Deko3DRcpModelReady();
+    uint32_t Deko3DGpuRcp(uint32_t x);
+    uint32_t Deko3DGpuMinMax(uint32_t a, uint32_t b, bool max);
+    // The texel step's size at the draw's scale code (Renut's uvec2(roundEven(vec2(size) / factor))), into 'out': true
+    // when the GPU's division gives that size for every reciprocal of the factor within 8 ulps of the correctly rounded
+    // one (code 0: the size itself). 'heights': SharedConstants' internal heights word (codes 4 and 6).
+    bool Deko3DTexelStepSize(uint32_t width, uint32_t height, uint32_t code, uint32_t heights, uint32_t out[2]);
+    // The console GPU's reciprocals (MUFU.RCP) of 1 .. count as bits, made once by a compute shader; Deko3DRcpTableBits
+    // of n outside them is a NaN's.
+    void Deko3DSetRcpTable(const uint32_t *bits, uint32_t count);
+    uint32_t Deko3DRcpTableCount();
+    uint32_t Deko3DRcpTableBits(uint32_t n);
+
     // vivapinata-nx (2026-11-12, diagnostic: renut_gpu_profile_counters): a hardware counter (a DkCounter) reported into
     // a query pool's entry 'index' (16 bytes an entry; the report of a counter is its 64-bit value, then the time), and
     // the pool's words as the GPU wrote them.
@@ -1004,6 +1114,11 @@ namespace plume {
     bool Deko3DSetBlendConstant(RenderCommandList *commandList, const float rgba[4]);
     // banjo-nx: the memexport buffer of the next draws (storage binding 14 of the graphics stages).
     bool Deko3DBindMemExport(RenderCommandList *commandList, const RenderBuffer *buffer);
+    // Port 426 (2026-11-30; Theft4-NX's fix of 2026-11-13, its U7 and run 68's 1846a14): drops the Zcull data of the bound
+    // depth target (with Deko3DOptions::zcull) after a draw whose pixel shader wrote the depth (the EDRAM depth
+    // restore): Zcull follows the rasterised depth, which such a draw replaces, and deko3d leaves it to the application
+    // (as for copies, invalidateZcullAfterCopy). Nothing with zcull off.
+    void Deko3DInvalidateZcull(RenderCommandList *commandList);
     // banjo-nx: the vertex fetch data of the next draws (storage binding 15 of the graphics stages): size bytes from
     // address, which the shaders index from 0 (shader_common.h, g_DkAddressWindow).
     bool Deko3DBindFetchData(RenderCommandList *commandList, uint64_t address, uint32_t size);
@@ -1177,6 +1292,8 @@ namespace plume {
     // region at once, for buffers too, instead of a hole in a shared image chunk that only images can use; and the
     // image heap's empty chunks given back on request (a governor).
     void Deko3DSetDedicatedTargets(bool on);
+    // fable2-nx (2026-11-17): retired images reused by new textures of the same layout, up to this many MB kept (0: off).
+    void Deko3DSetImagePoolMb(uint32_t mb);
     uint64_t Deko3DReleaseEmptyImageChunks();
     // sasrt-nx (2026-11-11, the stutter hunt: a dynamic-resolution step made ~33 dedicated blocks in one frame, ~2.5 ms
     // each, and destroyed the old ones two frames later): an emptied dedicated target's block stays, up to this many
@@ -1256,6 +1373,13 @@ namespace plume {
     // zcull: the queue keeps its Zcull context (hierarchical depth culling; SwitchWakerHD saw depth-biased decals dropped in
     // 4x8 tiles with it).
     struct Deko3DOptions {
+        // ssasr-nx (2026-12-01, the present work; the user: "please do this Present"): the swapchain's images made with
+        // hardware compression (as before) or without: the display engine reads them plain, so dkQueuePresentImage
+        // decompresses a compressed one at every present (a full-screen pass), and the scan-out writes every pixel of a
+        // game frame, which compresses no better. The same pixels either way.
+        bool swapchainCompression = true;
+        // ssasr-nx (2026-12-01): the swapchain's images also usable as storage images (a compute scan-out writes them).
+        bool swapchainLoadStore = false;
         bool depthCompression = false;
         bool zcull = false;
         // sasrt-nx (2026-11-11, port 82; its GPU list's row 2; UNTESTED), sasrt_gpu_precise_stencil_write: a pipeline's
@@ -1286,6 +1410,9 @@ namespace plume {
         // spare-chunk thread are placed by this (the app's: every core of the process, no preferred core: the kernel
         // puts them where there is room) instead of being pinned to compileCore.
         void (*placeCompileThread)() = nullptr;
+        // Port 431 (2026-11-30; Theft4-NX's U20): names the calling thread ("uam compile", "rnbg spare"), after its
+        // priority and core and before plume reads its priority back; null: unnamed. The app's (renut_name_host_threads).
+        void (*nameThread)(const char *name) = nullptr;
         int compilePriority = 0;
         // banjo-nx (2026-10-23): the share of its core (percent) background compiles may use: after each one the uam
         // thread rests in proportion (a compile a thread waits for ends the rest). An application's lowest priority

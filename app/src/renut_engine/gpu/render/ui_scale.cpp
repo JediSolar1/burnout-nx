@@ -138,7 +138,47 @@ plume::RenderPipeline *DepthPipeline(VideoState &s, plume::RenderFormat format) 
 
 }  // namespace
 
+// ssasr-nx (2026-12-01, ssasr_ui_depth_partial; A/B 319): the pass, in parts. 'begin': the frame's first (the UI target's
+// stencil cleared, the rest of the frame's lookups redirected to it). 'rects' / 'rect_count': the parts of the UI target
+// (host pixels) to fill from the scene's depth; rects null: all of it. Each pixel is the same nearest texel whichever
+// part writes it.
+HostSurface *UiDepthPassLocked(HostSurface *depth, bool begin, const plume::RenderRect *rects, uint32_t rect_count);
+
 HostSurface *UiDepthAfterCompositeLocked(HostSurface *depth) {
+  return UiDepthPassLocked(depth, true, nullptr, 0);
+}
+
+// ssasr-nx (2026-12-01, ssasr_cascade_layers): the same pass one to one: 'fb' (a depth target of 'depth_format', w x h)
+// takes the float texture in 'source_slot' (the same size) as its depth, texel for texel.
+bool UiDepthCopyLocked(plume::RenderFramebuffer *fb, plume::RenderFormat depth_format, uint32_t source_slot, uint32_t w,
+                       uint32_t h) {
+  VideoState &s = State();
+  if (!fb || source_slot == kInvalidDescriptor || !s.command_list)
+    return false;
+  plume::RenderPipeline *pipeline = DepthPipeline(s, depth_format);
+  if (!pipeline)
+    return false;
+  plume::RenderCommandList *cmd = s.command_list;
+  UtilityPush push{};
+  push.scale[0] = 1.0f / float(w);
+  push.scale[1] = 1.0f / float(h);
+  push.translate[0] = float(w);
+  push.translate[1] = float(h);
+  push.texture_index = source_slot;
+  push.sampler_index = kPointClampSamplerSlot;
+  cmd->setGraphicsPipelineLayout(s.utility_layout.get());
+  cmd->setGraphicsDescriptorSet(s.texture_set.get(), 0);
+  cmd->setGraphicsDescriptorSet(s.sampler_set.get(), 1);
+  cmd->setFramebuffer(fb);
+  cmd->setViewports(plume::RenderViewport(0.0f, 0.0f, float(w), float(h)));
+  cmd->setScissors(plume::RenderRect(0, 0, int32_t(w), int32_t(h)));
+  cmd->setPipeline(pipeline);
+  cmd->setGraphicsPushConstants(0, &push, 0, sizeof(push));
+  cmd->drawInstanced(3, 1, 0, 0);
+  return true;
+}
+
+HostSurface *UiDepthPassLocked(HostSurface *depth, bool begin, const plume::RenderRect *rects, uint32_t rect_count) {
   VideoState &s = State();
   UiScalePass &p = g_pass;
   if (p.depth_failed || !UiRedirectedLocked() || !depth || !depth->depth || !depth->texture ||
@@ -189,17 +229,25 @@ HostSurface *UiDepthAfterCompositeLocked(HostSurface *depth) {
   cmd->setGraphicsDescriptorSet(s.sampler_set.get(), 1);
   cmd->setFramebuffer(p.depth_framebuffer.get());
   // The stencil is not the scene's (a shader cannot write it): 0, as cleared.
-  if (plume::RenderFormatIsStencil(ui->format))
+  if (begin && plume::RenderFormatIsStencil(ui->format))
     cmd->clearDepthStencil(false, true, 0.0f, 0);
   cmd->setViewports(plume::RenderViewport(0.0f, 0.0f, float(width), float(height)));
-  cmd->setScissors(plume::RenderRect(0, 0, int32_t(width), int32_t(height)));
   cmd->setPipeline(pipeline);
   cmd->setGraphicsPushConstants(0, &push, 0, sizeof(push));
-  cmd->drawInstanced(3, 1, 0, 0);
+  if (!rects) {
+    cmd->setScissors(plume::RenderRect(0, 0, int32_t(width), int32_t(height)));
+    cmd->drawInstanced(3, 1, 0, 0);
+  }
+  for (uint32_t i = 0; rects && i < rect_count; ++i) {  // ssasr-nx (2026-12-01, ssasr_ui_depth_partial)
+    cmd->setScissors(rects[i]);
+    cmd->drawInstanced(3, 1, 0, 0);
+  }
   ++ui->writes;
   ui->write_seq = ++g_surface_write_seq;  // blur-nx (2026-11-18): written whole now (as the colour pass below)
-  RedirectDepthToUiLocked();
-  banjo::renut_gpu::CountUiDepth(true);
+  if (begin) {
+    RedirectDepthToUiLocked();
+    banjo::renut_gpu::CountUiDepth(true);
+  }
   return ui;
 }
 

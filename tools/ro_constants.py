@@ -119,6 +119,10 @@ def read_only_ranges(image, loaded_base=None):
     # even though the XEX loader relocates the image to 0x82000000.
     if loaded_base is not None:
         base = loaded_base
+    # pgr3-nx (2026-11-30): XDK 2.0.2099's linker left the PE header's ImageBase at 0x00400000 (Project Gotham Racing 3,
+    # title update 5 too); the XEX loads every executable at 0x82000000. Only the RVAs are the PE header's to give.
+    elif not 0x80000000 <= base < 0xA0000000:
+        base = 0x82000000
     table = pe + 24 + opt_size
     ranges = []
     for i in range(sections):

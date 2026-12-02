@@ -13,6 +13,7 @@
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstdint>
 #include <mutex>
@@ -174,6 +175,46 @@ struct XMA_CONTEXT_DATA {
   }
 };
 static_assert_size(XMA_CONTEXT_DATA, 64);
+
+// Port 463 (2026-12-01, from rr6-nx; XMASetLoopData, kernel/xboxkrnl/xboxkrnl_audio_xma.cpp): a context's loop fields in
+// guest memory (big-endian words) set to these values, each word with one atomic update, so what the decoder writes to
+// the same words at that moment (buffer valid flags, read offsets) is kept. Only the loop fields' bits change. From
+// Ridge Racer 6 Recomp's src/xma_loop_fix.cpp, by Sirhalo23 (BSD 3-Clause, THIRD_PARTY_NOTICES.md).
+inline void SetContextLoopFields(void* context_be, uint32_t loop_start, uint32_t loop_end, uint32_t loop_count,
+                                 uint32_t subframe_end, uint32_t subframe_skip) {
+  constexpr int kWords = sizeof(XMA_CONTEXT_DATA) / 4;
+  auto bits = [](auto fill) {
+    uint8_t zero[sizeof(XMA_CONTEXT_DATA)] = {};
+    XMA_CONTEXT_DATA data(zero);
+    fill(data);
+    return std::bit_cast<std::array<uint32_t, kWords>>(data);
+  };
+  static const auto mask = bits([](XMA_CONTEXT_DATA& d) {
+    d.loop_count = 0xFF;
+    d.loop_subframe_end = 0x3;
+    d.loop_subframe_skip = 0x7;
+    d.loop_start = 0x3FFFFFF;
+    d.loop_end = 0x3FFFFFF;
+  });
+  const auto wanted = bits([&](XMA_CONTEXT_DATA& d) {
+    d.loop_start = loop_start;  // the bitfields keep their low bits (26, 26, 8, 2, 3)
+    d.loop_end = loop_end;
+    d.loop_count = loop_count;
+    d.loop_subframe_end = subframe_end;
+    d.loop_subframe_skip = subframe_skip;
+  });
+  auto* words = static_cast<uint32_t*>(context_be);
+  for (int i = 0; i < kWords; ++i) {
+    if (!mask[i])
+      continue;
+    std::atomic_ref<uint32_t> word(words[i]);
+    uint32_t old_be = word.load(std::memory_order_relaxed);
+    uint32_t new_be;
+    do {
+      new_be = rex::byte_swap((rex::byte_swap(old_be) & ~mask[i]) | (wanted[i] & mask[i]));
+    } while (!word.compare_exchange_weak(old_be, new_be, std::memory_order_acq_rel));
+  }
+}
 
 #pragma pack(push, 1)
 // XMA2WAVEFORMATEX

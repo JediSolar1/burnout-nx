@@ -34,6 +34,10 @@
 // banjo-nx (2026-10-20, from sa2-nx): see g_done_waiters and Run.
 // rr6-nx (2026-11-03, from sasrt-nx, which found this on its console): the game running ahead of the render thread can
 // rewrite data before the render thread reads it. Ryujinx rarely shows it; a slow GPU shows it constantly.
+// ssasr-nx (2026-11-28): 0 for a day (the user: "we will make frames ahead 0 by default") for the big flat coloured
+// triangles, then 1 again (the user: "frames ahead 0 has costs lets try and fix it without"): the triangles were not
+// late reads but the particle batch's indices running past its vertex fetch range, which frames ahead only changed the
+// timing of (draw.cpp ssasr_oob_triangles; docs/ssasr-notes.md).
 REXCVAR_DEFINE_INT32(rr6_frames_ahead, 1, "Banjo/Enhancements",
                      "How many frames the game may run ahead of Renut's render thread. 0: the game waits at its Swap "
                      "until the render thread has done the frame. 1: one frame ahead. 2 (blur-nx #37, near-exact): two "

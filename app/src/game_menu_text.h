@@ -20,6 +20,9 @@ enum MenuText : int {
   A_UNLOCKED_OF, A_UNLOCKED, A_NONE, A_NOT_LOADED,
   // rr6-nx (2026-11-22): each mode's dynamic resolution switch (T_HANDHELD / T_DOCKED are the fixed resolutions now)
   T_DYN_HANDHELD, T_DYN_DOCKED, H_DYN_HANDHELD, H_DYN_DOCKED,
+  // ssasr-nx (2026-11-28, the user: "an option in the games config in game menu to adjust the gamma"):
+  // ssasr_brightness
+  T_BRIGHTNESS, H_BRIGHTNESS,
   kMenuTextCount
 };
 
@@ -80,6 +83,9 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "handheld resolution.",
         "On: the 3D image on the TV goes between %d and %d lines, lower while the GPU is busy. Off: the fixed docked "
         "resolution.",
+        // ssasr-nx (2026-11-28): T_BRIGHTNESS, H_BRIGHTNESS
+        "Brightness",
+        "Darkens (below 0) or brightens (above 0) the picture's midtones; black and white stay as they are. 0: the game's own look. Applied at once.",
     },
     {  // French
         "Paramètres", "Succès", "Commandes J%d",
@@ -128,6 +134,9 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "Désactivé : la résolution portable fixe.",
         "Activé : l'image 3D sur la TV varie entre %d et %d lignes, plus bas quand le GPU est chargé. Désactivé : la "
         "résolution TV fixe.",
+        // ssasr-nx (2026-11-28): T_BRIGHTNESS, H_BRIGHTNESS
+        "Luminosité",
+        "Assombrit (sous 0) ou éclaircit (au-dessus de 0) les tons moyens de l'image ; le noir et le blanc ne changent pas. 0 : l'aspect d'origine du jeu. Appliqué immédiatement.",
     },
     {  // German
         "Einstellungen", "Erfolge", "Steuerung S%d",
@@ -177,6 +186,9 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "Aus: die feste Handheld-Auflösung.",
         "An: das 3D-Bild am Fernseher zwischen %d und %d Zeilen, niedriger, solange die GPU ausgelastet ist. Aus: die "
         "feste TV-Auflösung.",
+        // ssasr-nx (2026-11-28): T_BRIGHTNESS, H_BRIGHTNESS
+        "Helligkeit",
+        "Dunkelt die Mitteltöne des Bildes ab (unter 0) oder hellt sie auf (über 0); Schwarz und Weiß bleiben unverändert. 0: das Originalbild des Spiels. Wird sofort übernommen.",
     },
     {  // Italian
         "Impostazioni", "Obiettivi", "Comandi G%d",
@@ -226,6 +238,9 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "risoluzione portatile fissa.",
         "Sì: l'immagine 3D sulla TV va da %d a %d linee, più bassa quando la GPU è impegnata. No: la risoluzione TV "
         "fissa.",
+        // ssasr-nx (2026-11-28): T_BRIGHTNESS, H_BRIGHTNESS
+        "Luminosità",
+        "Scurisce (sotto 0) o schiarisce (sopra 0) i toni medi dell'immagine; il nero e il bianco restano invariati. 0: l'aspetto originale del gioco. Applicato subito.",
     },
     {  // Spanish
         "Ajustes", "Logros", "Controles J%d",
@@ -274,6 +289,9 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "resolución portátil fija.",
         "Sí: la imagen 3D en la TV va de %d a %d líneas, más baja mientras la GPU está ocupada. No: la resolución TV "
         "fija.",
+        // ssasr-nx (2026-11-28): T_BRIGHTNESS, H_BRIGHTNESS
+        "Brillo",
+        "Oscurece (por debajo de 0) o aclara (por encima de 0) los tonos medios de la imagen; el negro y el blanco no cambian. 0: el aspecto original del juego. Se aplica al instante.",
     },
     {  // Polish
         "Ustawienia", "Osiągnięcia", "Sterowanie G%d",
@@ -321,6 +339,9 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "rozdzielczość przenośna.",
         "Wł.: obraz 3D na telewizorze od %d do %d linii, niższy, gdy GPU jest obciążone. Wył.: stała rozdzielczość "
         "TV.",
+        // ssasr-nx (2026-11-28): T_BRIGHTNESS, H_BRIGHTNESS
+        "Jasność",
+        "Przyciemnia (poniżej 0) lub rozjaśnia (powyżej 0) półtony obrazu; czerń i biel pozostają bez zmian. 0: oryginalny wygląd gry. Stosowane od razu.",
     },
     {  // Russian
         "Настройки", "Достижения", "Управление И%d",
@@ -368,6 +389,9 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "разрешение (портативный).",
         "Вкл.: 3D-изображение на телевизоре от %d до %d строк, ниже, пока GPU загружен. Выкл.: фиксированное "
         "разрешение (ТВ).",
+        // ssasr-nx (2026-11-28): T_BRIGHTNESS, H_BRIGHTNESS
+        "Яркость",
+        "Затемняет (ниже 0) или осветляет (выше 0) средние тона изображения; чёрный и белый не меняются. 0 — исходный вид игры. Применяется сразу.",
     },
     {  // Portuguese
         "Configurações", "Conquistas", "Controles J%d",
@@ -416,6 +440,9 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "Sim: a imagem 3D no modo portátil vai de %d a %d linhas, menor enquanto a GPU está ocupada. Não: a resolução "
         "portátil fixa.",
         "Sim: a imagem 3D na TV vai de %d a %d linhas, menor enquanto a GPU está ocupada. Não: a resolução TV fixa.",
+        // ssasr-nx (2026-11-28): T_BRIGHTNESS, H_BRIGHTNESS
+        "Brilho",
+        "Escurece (abaixo de 0) ou clareia (acima de 0) os tons médios da imagem; o preto e o branco não mudam. 0: o visual original do jogo. Aplicado na hora.",
     },
     {  // Japanese
         "設定", "実績", "P%d 操作",
@@ -456,6 +483,9 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "TVモード動的解像度",
         "オン：携帯モードの3D画像は%dから%dラインの間で変わり、GPUが忙しいときは低くなります。オフ：携帯モード固定解像度。",
         "オン：TVの3D画像は%dから%dラインの間で変わり、GPUが忙しいときは低くなります。オフ：TVモード固定解像度。",
+        // ssasr-nx (2026-11-28): T_BRIGHTNESS, H_BRIGHTNESS
+        "明るさ",
+        "画像の中間調を暗く（0未満）または明るく（0より上）します。黒と白は変わりません。0：ゲーム本来の見た目。すぐに反映されます。",
     },
     {  // Korean
         "설정", "도전 과제", "P%d 조작",
@@ -496,6 +526,9 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "TV 모드 동적 해상도",
         "켬: 휴대 모드의 3D 화면이 %d~%d 라인 사이에서 바뀌며, GPU가 바쁠 때 낮아집니다. 끔: 휴대 모드 고정 해상도.",
         "켬: TV의 3D 화면이 %d~%d 라인 사이에서 바뀌며, GPU가 바쁠 때 낮아집니다. 끔: TV 모드 고정 해상도.",
+        // ssasr-nx (2026-11-28): T_BRIGHTNESS, H_BRIGHTNESS
+        "밝기",
+        "화면의 중간 톤을 어둡게(0 미만) 또는 밝게(0 초과) 합니다. 검은색과 흰색은 그대로입니다. 0: 게임 원래의 화면. 바로 적용됩니다.",
     },
     {  // Chinese (Simplified)
         "设置", "成就", "P%d 操作",
@@ -533,6 +566,9 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "电视模式动态分辨率",
         "开：掌机模式下 3D 画面在 %d 到 %d 行之间变化，GPU 繁忙时降低。关：掌机模式固定分辨率。",
         "开：电视上 3D 画面在 %d 到 %d 行之间变化，GPU 繁忙时降低。关：电视模式固定分辨率。",
+        // ssasr-nx (2026-11-28): T_BRIGHTNESS, H_BRIGHTNESS
+        "亮度",
+        "调暗（低于 0）或调亮（高于 0）画面的中间色调；黑色和白色保持不变。0：游戏原本的画面。立即生效。",
     },
     {  // Chinese (Traditional)
         "設定", "成就", "P%d 操作",
@@ -570,6 +606,9 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "電視模式動態解析度",
         "開：掌上模式下 3D 畫面在 %d 到 %d 行之間變化，GPU 繁忙時降低。關：掌上模式固定解析度。",
         "開：電視上 3D 畫面在 %d 到 %d 行之間變化，GPU 繁忙時降低。關：電視模式固定解析度。",
+        // ssasr-nx (2026-11-28): T_BRIGHTNESS, H_BRIGHTNESS
+        "亮度",
+        "調暗（低於 0）或調亮（高於 0）畫面的中間色調；黑色和白色保持不變。0：遊戲原本的畫面。立即生效。",
     },
 };
 

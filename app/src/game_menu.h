@@ -127,6 +127,7 @@ class GameMenuDialog : public rex::ui::ImGuiDialog {
   float row_height_ = 0.0f;
   bool from_game_ = false;   // opened by a game menu's row (RequestGameMenu): B closes it as well
   double opened_at_ = 0.0;   // ImGui time of that opening (game_menu_test_close)
+  uint32_t draws_since_open_ = 0;  // port 436: the frames drawn since Open (the log's first and 120th)
 };
 
 // banjo-nx (2026-11-19, the user: "the menu ... to have all the current items in the toml exposed to the user from

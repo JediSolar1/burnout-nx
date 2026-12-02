@@ -4,6 +4,9 @@
  *          list management for the native renderer.
  */
 #include "renut_engine/gpu/backend/video.h"
+
+// ssasr-nx (2026-12-01): banjo_renut_deko3d.cpp
+bool SsasrPresentComputeOn();
 #include "renut_engine/gpu/host_batch.h"  // blur-nx (2026-11-18, the Renut host batch)
 
 #include <cstdio>
@@ -40,6 +43,7 @@
 #include "renut_engine/gpu/ultimate.h"  // ilomilo-nx (2026-11-25): IlomiloGsNoClipOn
 #include "renut_engine/gpu/banjo_renut_record.h"  // banjo-nx (package 28b): banjo_renut_record_worker
 #include "renut_engine/gpu/render/surfaces.h"  // banjo-nx (2026-10-28): NoteGpuFrameForDynamicResolution
+#include "renut_engine/gpu/render/textures.h"  // port 506: ReclaimUploadMemoryLocked
 #include <rex/frame_latency.h>  // banjo-nx (2026-10-20): the latency probe's "input -> GPU done"
 #include <rex/cvar.h>  // sa2-nx (2026-10-20): pacman_renut_double_buffer
 #if defined(PLUME_DEKO3D)
@@ -59,6 +63,9 @@
 #include "host_shaders/stream_convert_cs.spirv.h"
 #include "host_shaders/fetch_copy_cs.spirv.h"  // sasrt-nx (2026-11-08)
 #include "host_shaders/texel_readback_cs.spirv.h"  // sasrt-nx (2026-11-08)
+#include "host_shaders/rcp_table_cs.spirv.h"  // ssasr-nx (2026-12-01)
+#include "host_shaders/rcp_mantissa_cs.spirv.h"  // ssasr-nx (2026-12-01)
+#include "host_shaders/present_lut_cs.spirv.h"  // ssasr-nx (2026-12-01)
 #include "host_shaders/target_readback_cs.spirv.h"
 #include "host_shaders/texture_mip_ps.spirv.h"
 #include "host_shaders/resolve_copy_ps.spirv.h"
@@ -86,6 +93,9 @@
 #include "host_shaders/stream_convert_cs.deko3d.h"
 #include "host_shaders/fetch_copy_cs.deko3d.h"  // sasrt-nx (2026-11-08)
 #include "host_shaders/texel_readback_cs.deko3d.h"  // sasrt-nx (2026-11-08)
+#include "host_shaders/rcp_table_cs.deko3d.h"  // ssasr-nx (2026-12-01)
+#include "host_shaders/rcp_mantissa_cs.deko3d.h"  // ssasr-nx (2026-12-01)
+#include "host_shaders/present_lut_cs.deko3d.h"  // ssasr-nx (2026-12-01)
 #include "host_shaders/target_readback_cs.deko3d.h"
 #include "host_shaders/texture_mip_ps.deko3d.h"
 #include "host_shaders/resolve_copy_ps.deko3d.h"
@@ -114,6 +124,9 @@
 #include "host_shaders/stream_convert_cs.dxil.h"
 #include "host_shaders/fetch_copy_cs.dxil.h"  // sasrt-nx (2026-11-08)
 #include "host_shaders/texel_readback_cs.dxil.h"  // sasrt-nx (2026-11-08)
+#include "host_shaders/rcp_table_cs.dxil.h"  // ssasr-nx (2026-12-01)
+#include "host_shaders/rcp_mantissa_cs.dxil.h"  // ssasr-nx (2026-12-01)
+#include "host_shaders/present_lut_cs.dxil.h"  // ssasr-nx (2026-12-01)
 #include "host_shaders/target_readback_cs.dxil.h"
 #include "host_shaders/texture_mip_ps.dxil.h"
 #include "host_shaders/resolve_copy_ps.dxil.h"
@@ -136,6 +149,17 @@
 // there). A clean (dc cvac, plume Deko3DBuffer::unmap) can be repeated and run on two cores at once: the render thread
 // cleans that range itself instead of waiting for the thread to finish it (RingCleaner::Wait).
 // banjo-nx (2026-11-21, the next batch's item 5): banjo_renut_record.h StageCall.
+// Port 506 (dmc_devil-nx v1.0.1, 546fed5: its repeated createBuffer failures, GPU memory short).
+REXCVAR_DEFINE_BOOL(dmc_upload_ring_reclaim, true, "Banjo/Renut",
+                    "An upload chunk that could not be made: cold, parked and pooled textures released and deko3d's spare "
+                    "GPU memory given back, the chunk tried again, then smaller chunks (8 MB, 4 MB, the request). false: "
+                    "one try, the upload failing as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(dmc_upload_ring_fail_inject, 0, "Banjo/Debug",
+                     "A test of dmc_upload_ring_reclaim: every this many new upload chunks, the full-size tries are "
+                     "refused as a driver short of memory would (0: off; a test run only)")
+    .range(0, 100000)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(banjo_deko3d_stage_submit, true, "Banjo/Enhancements",
                     "deko3d command stage (banjo_deko3d_command_stage): the stage ends the frame's list, submits it "
                     "(once the ring cleaner has its ranges) and presents, in stream order: the render thread hands the "
@@ -188,6 +212,8 @@ VideoState &StateSlow() {
 }
 
 namespace {
+// ssasr-nx (2026-12-01): a slot's query size noted as its descriptor is written (defined below).
+void NoteTextureSlotDims(VideoState &s, uint32_t slot, plume::RenderTexture *texture, plume::RenderTextureView *view);
 
 constexpr plume::RenderFormat kSwapChainFormat = plume::RenderFormat::B8G8R8A8_UNORM;
 
@@ -295,6 +321,17 @@ bool BuildNullTexture(VideoState &s) {
                             s.null_texture_cube_view.get());
   s.texture_slot_used[kNullTexture3DSlot] = true;
   s.texture_slot_used[kNullTextureCubeSlot] = true;
+  // ssasr-nx (2026-12-01): the slots' query sizes (all the 2D null's, then the 3D and cube nulls')
+  s.texture_slot_dims.assign(kTextureDescriptorCount, std::array<uint32_t, 3>{});
+  {
+    std::array<uint32_t, 3> null_dims{};
+#if defined(PLUME_DEKO3D)
+    plume::Deko3DViewQuerySize(s.null_texture.get(), s.null_texture_view.get(), null_dims.data());
+#endif
+    s.texture_slot_dims.assign(kTextureDescriptorCount, null_dims);
+    NoteTextureSlotDims(s, kNullTexture3DSlot, s.null_texture_3d.get(), s.null_texture_3d_view.get());
+    NoteTextureSlotDims(s, kNullTextureCubeSlot, s.null_texture_cube.get(), s.null_texture_cube_view.get());
+  }
   // banjo-nx (2026-10-17): banjo_renut_diag_poison_slots, a test of the eviction rules.
   if (banjo::renut_gpu::PoisonSlotsOn()) {
     s.poison_texture = s.device->createTexture(plume::RenderTextureDesc::Texture2D(1, 1, 1, kFormat));
@@ -307,6 +344,168 @@ bool BuildNullTexture(VideoState &s) {
       s.poison_texture.reset();
   }
   return true;
+}
+
+// ssasr-nx (2026-12-01, the Sunshine Tour shader work): the GPU's own reciprocals of 1 .. kRcpTableCount
+// (rcp_table_cs: 1.0 / n is MUFU.RCP of n on deko3d), for the game shaders' texel steps (tools/deko3d_glsl_opt.py pass
+// rcptab, render/draw.cpp ssasr_gpu_texel_step_rcp). Recorded once at the start of a command list; read back when that
+// slot's frame has run (CompleteRcpTableLocked). Without the table the texel steps divide as before.
+constexpr uint32_t kRcpTableCount = 16384;
+constexpr uint32_t kRcpMantissas = 8388608u, kRcpTests = 4096u, kMinMaxTests = 16u;  // rcp_mantissa_cs.hlsl
+constexpr uint32_t kRcpMantissaWords = kRcpMantissas + kRcpTests + 2u * kMinMaxTests;
+void CompleteRcpMantissasLocked(VideoState &s);
+void RequestRcpTableLocked(VideoState &s) {
+  s.rcp_table_requested = true;
+#if defined(PLUME_DEKO3D)
+  if (!IsDeko3D() || !s.rcp_table_pipeline || !s.target_readback_layout)
+    return;
+  s.rcp_table_buffer = s.device->createBuffer(plume::RenderBufferDesc::ReadbackBuffer(kRcpTableCount * 4));
+  if (!s.rcp_table_buffer)
+    return;
+  s.rcp_table_set = detail::CreateTargetReadbackSet(s);
+  if (!s.rcp_table_set)
+    return;
+  s.rcp_table_set->setBuffer(0, s.rcp_table_buffer.get());
+  plume::RenderCommandList *cmd = s.command_list;
+  cmd->setComputePipelineLayout(s.target_readback_layout.get());
+  cmd->setPipeline(s.rcp_table_pipeline.get());
+  cmd->setComputeDescriptorSet(s.texture_set.get(), 0);
+  cmd->setComputeDescriptorSet(s.rcp_table_set.get(), 1);
+  uint32_t push[8] = {kRcpTableCount, 0, 0, 0, 0, 0, 0, 0};  // RcpTablePush (rcp_table_cs.hlsl)
+  static_assert(sizeof(push) == sizeof(TargetReadbackPush));
+  cmd->setComputePushConstants(0, push, 0, sizeof(push));
+  cmd->dispatch(kRcpTableCount / 64, 1, 1);
+  // ssasr-nx (2026-12-01, the second set): the significands' reciprocals and the model's test values (rcp_mantissa_cs).
+  if (s.rcp_mantissa_pipeline) {
+    s.rcp_mantissa_buffer =
+        s.device->createBuffer(plume::RenderBufferDesc::ReadbackBuffer(uint64_t(kRcpMantissaWords) * 4));
+    s.rcp_mantissa_set = s.rcp_mantissa_buffer ? detail::CreateTargetReadbackSet(s) : nullptr;
+    if (s.rcp_mantissa_set) {
+      s.rcp_mantissa_set->setBuffer(0, s.rcp_mantissa_buffer.get());
+      cmd->setPipeline(s.rcp_mantissa_pipeline.get());
+      cmd->setComputeDescriptorSet(s.rcp_mantissa_set.get(), 1);
+      uint32_t none[8] = {};
+      cmd->setComputePushConstants(0, none, 0, sizeof(none));
+      cmd->dispatch((kRcpMantissas + kRcpTests + kMinMaxTests + 255) / 256, 1, 1);
+    }
+  }
+  banjo::renut_gpu::record::FlushL2(cmd);
+  s.rcp_table_slot = int(s.frame);
+#endif
+}
+
+// The test value k of rcp_mantissa_cs.hlsl's RcpTestInput (the same 32 specials, then the same hash).
+constexpr uint32_t kRcpSpecial[32] = {
+    0x00000000u, 0x80000000u, 0x7F800000u, 0xFF800000u, 0x7FC00000u, 0x7FFFFFFFu, 0x00000001u, 0x807FFFFFu,
+    0x00800000u, 0x80800000u, 0x7F7FFFFFu, 0xFF7FFFFFu, 0x7E800000u, 0x7EC00000u, 0x7F000000u, 0x7F400000u,
+    0x3F800000u, 0xBF800000u, 0x40000000u, 0x3F000000u, 0x40400000u, 0x3FC00000u, 0x00FFFFFFu, 0x01000000u,
+    0x7E7FFFFFu, 0x7EFFFFFFu, 0x3F7FFFFFu, 0x3F800001u, 0x447A0000u, 0x3A83126Fu, 0x4B800000u, 0x34000000u};
+constexpr uint32_t kMinMaxA[16] = {
+    0x7FC00000u, 0x3F800000u, 0x00000000u, 0x80000000u, 0x7FC00000u, 0xFF7FFFFFu, 0x7F800000u, 0xFF800000u,
+    0x00000001u, 0x80000001u, 0x3F800000u, 0xBF800000u, 0x7FC00000u, 0x7F7FFFFFu, 0x80000000u, 0x3F000000u};
+constexpr uint32_t kMinMaxB[16] = {
+    0x3F800000u, 0x7FC00000u, 0x80000000u, 0x00000000u, 0xFF7FFFFFu, 0x7FC00000u, 0x7F7FFFFFu, 0xFF7FFFFFu,
+    0x00000000u, 0x00000000u, 0x40000000u, 0x3F800000u, 0x7FC00000u, 0x7F800000u, 0x3F800000u, 0xBF000000u};
+uint32_t RcpTestInput(uint32_t k) {
+  if (k < 32u)
+    return kRcpSpecial[k];
+  const uint32_t h = k * 2654435761u;
+  const uint32_t e = 1u + (h >> 24) % 254u;
+  const uint32_t m = (h * 2246822519u) >> 9;
+  return ((k & 1u) << 31) | (e << 23) | (m & 0x7FFFFFu);
+}
+
+void CompleteRcpMantissasLocked(VideoState &s) {
+#if defined(PLUME_DEKO3D)
+  if (!s.rcp_mantissa_buffer)
+    return;
+  const plume::RenderRange range(0, uint64_t(kRcpMantissaWords) * 4);
+  const auto *data = static_cast<const uint32_t *>(s.rcp_mantissa_buffer->map(0, &range));
+  if (!data) {
+    RGPU_WARN("[ssasr] reciprocal model: the readback buffer did not map (preshader reciprocals off)");
+    s.rcp_mantissa_buffer.reset();
+    return;
+  }
+  const bool table_ok = plume::Deko3DSetRcpMantissas(data);
+  uint32_t rcp_bad = 0, minmax_bad = 0, first_bad = 0, first_bad_got = 0;
+  for (uint32_t k = 0; k < kRcpTests; ++k) {
+    const uint32_t in = RcpTestInput(k), got = data[kRcpMantissas + k], want = plume::Deko3DGpuRcp(in);
+    if (got != want && !rcp_bad++) {
+      first_bad = in;
+      first_bad_got = got;
+    }
+  }
+  uint32_t ties = 0;
+  for (uint32_t t = 0; t < kMinMaxTests; ++t) {
+    const uint32_t a = kMinMaxA[t], b = kMinMaxB[t];
+    const uint32_t mn = data[kRcpMantissas + kRcpTests + 2 * t], mx = data[kRcpMantissas + kRcpTests + 2 * t + 1];
+    // two zeros of other signs (after the flush) or two NaNs: not a case the preshader makes (one operand is a constant
+    // other than zero), reported only
+    const auto flushed_zero = [](uint32_t v) { return (v & 0x7F800000u) == 0; };
+    const auto nan = [](uint32_t v) { return (v & 0x7F800000u) == 0x7F800000u && (v & 0x7FFFFFu); };
+    if ((flushed_zero(a) && flushed_zero(b)) || (nan(a) && nan(b))) {
+      ++ties;
+      continue;
+    }
+    minmax_bad += (mn != plume::Deko3DGpuMinMax(a, b, false)) + (mx != plume::Deko3DGpuMinMax(a, b, true));
+  }
+  s.rcp_mantissa_buffer->unmap();
+  s.rcp_mantissa_buffer.reset();
+  const bool ready = table_ok && rcp_bad == 0 && minmax_bad == 0;
+  plume::Deko3DSetRcpModelReady(ready);
+  RGPU_INFO("[ssasr] reciprocal model: the GPU's reciprocals of 2^23 significands {}; {} test reciprocals of {} differ "
+            "from the model (first: {:08X} -> {:08X}), {} min / max of {} ({} pairs of zeros or NaNs not tested): {} "
+            "(ssasr_gpu_preshader_rcp)",
+            table_ok ? "taken" : "not taken (too many beyond an ulp)", rcp_bad, kRcpTests, first_bad, first_bad_got,
+            minmax_bad, 2 * (kMinMaxTests - ties), ties, ready ? "on" : "off");
+#else
+  (void)s;
+#endif
+}
+
+void CompleteRcpTableLocked(VideoState &s, uint32_t slot) {
+#if defined(PLUME_DEKO3D)
+  if (s.rcp_table_slot != int(slot) || !s.rcp_table_buffer)
+    return;
+  s.rcp_table_slot = -1;
+  CompleteRcpMantissasLocked(s);  // ssasr-nx (2026-12-01, the second set)
+  const plume::RenderRange range(0, uint64_t(kRcpTableCount) * 4);
+  const auto *data = static_cast<const uint32_t *>(s.rcp_table_buffer->map(0, &range));
+  if (!data) {
+    RGPU_WARN("[ssasr] reciprocal table: the readback buffer did not map (pass rcptab off)");
+    return;
+  }
+  std::vector<uint32_t> bits(data, data + kRcpTableCount);
+  s.rcp_table_buffer->unmap();
+  // How far the GPU's reciprocals are from the correctly rounded ones (in ulps), and the powers of two's.
+  uint32_t exact = 0, pow2_exact = 0, pow2 = 0, worst = 0, sane = 0;
+  for (uint32_t n = 1; n <= kRcpTableCount; ++n) {
+    const float want = float(1.0 / double(n));
+    uint32_t want_bits;
+    std::memcpy(&want_bits, &want, 4);
+    const uint32_t got = bits[n - 1];
+    const uint32_t ulps = got > want_bits ? got - want_bits : want_bits - got;
+    exact += ulps == 0;
+    worst = std::max(worst, ulps);
+    sane += ulps <= 4;
+    if ((n & (n - 1)) == 0) {
+      ++pow2;
+      pow2_exact += ulps == 0;
+    }
+  }
+  if (sane != kRcpTableCount) {
+    RGPU_WARN("[ssasr] reciprocal table: {} of {} within 4 ulps of 1/n (worst {}): not taken (pass rcptab off)", sane,
+              kRcpTableCount, worst);
+    return;
+  }
+  plume::Deko3DSetRcpTable(bits.data(), kRcpTableCount);
+  RGPU_INFO("[ssasr] reciprocal table: the GPU's 1/n for n = 1..{}: {} correctly rounded, the rest at most {} ulps "
+            "away; powers of two {} of {} exact (ssasr_gpu_texel_step_rcp)",
+            kRcpTableCount, exact, worst, pow2_exact, pow2);
+#else
+  (void)s;
+  (void)slot;
+#endif
 }
 
 // Zero-fills the null textures (every subresource is a single texel).
@@ -567,6 +766,56 @@ plume::RenderDescriptorSetBuilder TargetReadbackSetBuilder() {
   return buffers;
 }
 
+// ssasr-nx (2026-12-01, the present work, ssasr_present_compute): present_lut_cs's layout (the bindless table, the gamma
+// table's words, a push block; the swapchain image is image binding 0, a storage descriptor in the bindless table:
+// plume::Deko3DBindComputeImage), pipeline and table sets.
+#if defined(PLUME_DEKO3D)
+plume::RenderDescriptorSetBuilder PresentCsTableSetBuilder() {
+  plume::RenderDescriptorSetBuilder b;
+  b.begin();
+  b.addReadWriteByteAddressBuffer(0, 1);  // u0, space1
+  b.end();
+  return b;
+}
+#endif
+void BuildPresentComputePipeline(VideoState &s) {
+#if defined(PLUME_DEKO3D)
+  if (!IsDeko3D() || !SsasrPresentComputeOn())
+    return;
+  plume::RenderDescriptorSetBuilder textures;
+  textures.begin();
+  textures.addTexture(0, kTextureDescriptorCount);
+  textures.end(true, kTextureDescriptorCount);
+  plume::RenderPipelineLayoutBuilder layout;
+  layout.begin(false, false);
+  layout.addDescriptorSet(textures);                    // set 0 -> t0, space0
+  layout.addDescriptorSet(PresentCsTableSetBuilder());  // set 1 -> u0, space1
+  layout.addPushConstant(0, 3, 32, plume::RenderShaderStageFlag::COMPUTE);  // b0, space3
+  layout.end();
+  s.present_cs_layout = layout.create(s.device.get());
+  s.present_lut_cs = CreateHostShader(s.device.get(), RENUT_HOST_SHADER(present_lut_cs), "present_lut_cs");
+  if (s.present_cs_layout && s.present_lut_cs)
+    s.present_cs_pipeline = s.device->createComputePipeline(
+        plume::RenderComputePipelineDesc(s.present_cs_layout.get(), s.present_lut_cs.get(), 16, 16, 1));
+  for (uint32_t k = 0; k < kFramesInFlight && s.present_cs_pipeline; ++k) {
+    s.present_cs_table[k] = s.device->createBuffer(plume::RenderBufferDesc::UploadBuffer(256 * 4));
+    s.present_cs_table_set[k] = s.present_cs_table[k] ? PresentCsTableSetBuilder().create(s.device.get()) : nullptr;
+    if (!s.present_cs_table_set[k]) {
+      s.present_cs_pipeline.reset();
+      break;
+    }
+    s.present_cs_table_set[k]->setBuffer(0, s.present_cs_table[k].get());
+    s.present_cs_table_version[k] = 0;
+  }
+  if (s.present_cs_pipeline)
+    s.present_cs_pipeline->setName("ssasr compute scan-out");
+  else
+    RGPU_WARN("[ssasr] compute scan-out pipeline creation failed: the scan-out draws as before");
+#else
+  (void)s;
+#endif
+}
+
 // Optional: without it, render targets the game reads back on the CPU (photo
 // mode's photos, guest/photo_capture.cpp) are not read back.
 void BuildTargetReadbackPipeline(VideoState &s) {
@@ -604,6 +853,23 @@ void BuildTargetReadbackPipeline(VideoState &s) {
       s.texel_readback_pipeline->setName("sasrt texel readback");
     else
       RGPU_WARN("[sasrt] texel readback pipeline creation failed: the copy engine reads the 1x1 resolves back (as before)");
+    // ssasr-nx (2026-12-01): the GPU's reciprocals of 1 .. 16384, made once (render/draw.cpp RequestRcpTableLocked).
+    s.rcp_table_cs = CreateHostShader(s.device.get(), RENUT_HOST_SHADER(rcp_table_cs), "rcp_table_cs");
+    if (s.rcp_table_cs)
+      s.rcp_table_pipeline = s.device->createComputePipeline(plume::RenderComputePipelineDesc(
+          s.target_readback_layout.get(), s.rcp_table_cs.get(), 64, 1, 1));
+    if (s.rcp_table_pipeline)
+      s.rcp_table_pipeline->setName("ssasr reciprocal table");
+    else
+      RGPU_WARN("[ssasr] reciprocal table pipeline creation failed: the texel steps divide as before (pass rcptab off)");
+    // ssasr-nx (2026-12-01, the second set): the reciprocals of every significand, for plume::Deko3DGpuRcp.
+    s.rcp_mantissa_cs = CreateHostShader(s.device.get(), RENUT_HOST_SHADER(rcp_mantissa_cs), "rcp_mantissa_cs");
+    if (s.rcp_mantissa_cs)
+      s.rcp_mantissa_pipeline = s.device->createComputePipeline(plume::RenderComputePipelineDesc(
+          s.target_readback_layout.get(), s.rcp_mantissa_cs.get(), 256, 1, 1));
+    if (s.rcp_mantissa_pipeline)
+      s.rcp_mantissa_pipeline->setName("ssasr reciprocal model");
+    BuildPresentComputePipeline(s);  // ssasr-nx (2026-12-01)
   }
 }
 
@@ -643,6 +909,9 @@ bool BuildSwapChainTargets(VideoState &s) {
     s.swap_framebuffers.push_back(std::move(framebuffer));
     s.present_semaphores.push_back(s.device->createCommandSemaphore());
   }
+  // ssasr-nx (2026-12-01, ssasr_present_compute): the images' storage descriptors written again at their first compute
+  // scan-out (backend/present.cpp; a build follows a wait for the GPU, so no frame in flight reads the old ones).
+  s.present_cs_image_written.assign(s.present_cs_image_written.size(), false);
   return count != 0;
 }
 
@@ -696,6 +965,8 @@ void DrainSlot(VideoState &s, uint32_t slot) {
       s.texture_set->setTexture(index, poison ? s.poison_texture.get() : s.null_texture.get(),
                                 plume::RenderTextureLayout::SHADER_READ,
                                 poison ? s.poison_texture_view.get() : s.null_texture_view.get());
+      NoteTextureSlotDims(s, index, poison ? s.poison_texture.get() : s.null_texture.get(),
+                          poison ? s.poison_texture_view.get() : s.null_texture_view.get());  // ssasr-nx
       if (s.texture_slot_used[index] && s.texture_slots_in_use)
         --s.texture_slots_in_use;
       s.texture_slot_used[index] = false;
@@ -1114,6 +1385,8 @@ void WaitAllSubmitted(VideoState &s) {
     if (s.submitted[i]) {
       WaitSlotLocked(s, i);
       CompleteMemExportsLocked(i);
+      CompleteRcpTableLocked(s, i);  // ssasr-nx (2026-12-01)
+      CompletePresentCheckLocked(s, i);  // ssasr-nx (2026-12-01)
       if (i != s.frame)
         DrainSlot(s, i);
     }
@@ -1224,6 +1497,8 @@ void SubmitAndAdvance(VideoState &s, plume::RenderCommandSemaphore *wait,
   g_trim.sent[s.frame] = false;
 #endif
   CompleteMemExportsLocked(s.frame);
+  CompleteRcpTableLocked(s, s.frame);  // ssasr-nx (2026-12-01)
+  CompletePresentCheckLocked(s, s.frame);  // ssasr-nx (2026-12-01, ssasr_present_compute_check)
   s.timed_lists[s.frame] = 0;
   DrainSlot(s, s.frame);
 }
@@ -1292,6 +1567,9 @@ bool Video::CreateHostDevice() {
     if (!s.uploads[i].Init(s.device.get(), i == 0 ? "upload ring 0" : "upload ring 1", UsesVulkanBindings(),
                            banjo::renut_gpu::UploadCached()))
       return false;
+    if (REXCVAR_GET(dmc_upload_ring_reclaim))  // port 506: render/textures.cpp ReclaimUploadMemoryLocked
+      s.uploads[i].SetReclaimCallback([] { ReclaimUploadMemoryLocked(); });
+    s.uploads[i].SetFailInject(uint32_t(std::max(REXCVAR_GET(dmc_upload_ring_fail_inject), 0)));  // port 506's test
     if (s.device->getCapabilities().queryPools)
       s.timestamps[i] = s.device->createQueryPool(2 * VideoState::kTimedLists);
   }
@@ -1301,7 +1579,15 @@ bool Video::CreateHostDevice() {
   // of queueing behind one already waiting for it; a frame that misses a refresh then waits a whole one.
   static const bool double_buffer = REXCVAR_GET(pacman_renut_double_buffer);
   const uint32_t images = double_buffer ? 2u : kFramesInFlight + 1;
-  plume::RenderSwapChainDesc swap_desc(render_window, kSwapChainFormat, images, false, kFramesInFlight);
+  // ssasr-nx (2026-12-01, ssasr_present_compute): RGBA8 images on deko3d, which a compute shader can store to (deko3d's
+  // render targets take their format from the image: the present and overlay pipelines are the same either way).
+#if defined(PLUME_DEKO3D)
+  const plume::RenderFormat swap_format =
+      IsDeko3D() && SsasrPresentComputeOn() ? plume::RenderFormat::R8G8B8A8_UNORM : kSwapChainFormat;
+#else
+  const plume::RenderFormat swap_format = kSwapChainFormat;
+#endif
+  plume::RenderSwapChainDesc swap_desc(render_window, swap_format, images, false, kFramesInFlight);
   RGPU_INFO("Swapchain: {} images{}", images, double_buffer ? " (pacman_renut_double_buffer)" : "");
   s.swap_chain = s.queue->createSwapChain(swap_desc);
   // plume's Vulkan swapchain is created lazily by resize().
@@ -1398,6 +1684,8 @@ bool Video::EnsureCommandListLocked() {
 
   if (!s.null_texture_initialized)
     s.null_texture_initialized = InitializeNullTextures(s);
+  if (!s.rcp_table_requested)  // ssasr-nx (2026-12-01): once, at the start of a list
+    RequestRcpTableLocked(s);
   return true;
 }
 
@@ -1532,6 +1820,33 @@ UploadRing &Video::UploadsLocked() {
   return s.uploads[s.frame];
 }
 
+// ssasr-nx (2026-12-01, the Sunshine Tour shader work): a slot's query size noted as its descriptor is written.
+namespace {
+void NoteTextureSlotDims(VideoState &s, uint32_t slot, plume::RenderTexture *texture, plume::RenderTextureView *view) {
+  if (slot >= s.texture_slot_dims.size())
+    return;
+  std::array<uint32_t, 3> dims{};
+#if defined(PLUME_DEKO3D)
+  plume::Deko3DViewQuerySize(texture, view, dims.data());
+#else
+  (void)texture;
+  (void)view;
+#endif
+  if (s.texture_slot_dims[slot] != dims) {
+    s.texture_slot_dims[slot] = dims;
+    ++s.texture_slot_dims_epoch;
+  }
+}
+}  // namespace
+
+const uint32_t *Video::TextureSlotDimsLocked(uint32_t slot) {
+  static const uint32_t kNone[3] = {};
+  auto &s = State();
+  return slot < s.texture_slot_dims.size() ? s.texture_slot_dims[slot].data() : kNone;
+}
+
+uint64_t Video::TextureSlotDimsEpochLocked() { return State().texture_slot_dims_epoch; }
+
 uint32_t Video::AllocateTextureSlotLocked() {
   auto &s = State();
   for (uint32_t i = kFirstDynamicTextureSlot; i < kTextureDescriptorCount; ++i) {
@@ -1552,6 +1867,7 @@ void Video::SetTextureSlotLocked(uint32_t slot, plume::RenderTexture *texture,
   if (S4SlotTableOn()) [[unlikely]]
     g_s4_slot_textures[slot] = texture;  // S4ep2-XBLA-nx: the frame captures' table
   State().texture_set->setTexture(slot, texture, plume::RenderTextureLayout::SHADER_READ, view);
+  NoteTextureSlotDims(State(), slot, texture, view);  // ssasr-nx (2026-12-01)
 }
 
 uint32_t Video::TextureSlotsInUseLocked() {

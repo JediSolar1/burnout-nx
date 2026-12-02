@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <cmath>  // ssasr-nx (2026-12-01): Deko3DTexelStepSize
 #include <cinttypes>
 #include <cstdarg>
 #include <cstdio>
@@ -153,6 +154,7 @@ namespace plume {
     // Deko3DSetDedicatedTargets.
     static Deko3DDevice *g_imageDevice = nullptr;
     static std::atomic<bool> g_dedicatedTargets{true};
+    static std::atomic<uint32_t> g_imagePoolMb{64};  // fable2-nx (2026-11-17): Deko3DSetImagePoolMb
     // banjo-nx (2026-11-20, Deko3DHurryCompiles): threads waiting for a pipeline a background thread builds; while any
     // does, the blocking compiles skip the compile rest (banjo_deko3d_background_compile_share).
     static std::atomic<int> g_compileHurry{0};
@@ -802,7 +804,21 @@ namespace plume {
         const uint32_t alignment = dkImageLayoutGetAlignment(&layout);
         // sasrt-nx (2026-11-09, Deko3DSetDedicatedTargets; port 58): a render or depth target of 1 MB or more in its own chunk.
         const bool dedicated = render && size >= (uint64_t(1) << 20) && g_dedicatedTargets.load(std::memory_order_relaxed);
-        if (size > 0xFFFFFFFFull || !device->imageAlloc(uint32_t(size), alignment, alloc, dedicated)) {
+        // fable2-nx (2026-11-17, Deko3DSetImagePoolMb): the layout's key (what dkImageLayoutInitialize was given, after
+        // tileSizeFix) and the memory's kind; a ready pooled image of the same key is this texture, as made before.
+        poolKey[0] = uint64_t(m.type) | uint64_t(m.format) << 8 | uint64_t(m.msMode) << 16 | uint64_t(m.mipLevels) << 24 |
+                     uint64_t(m.flags) << 32 | uint64_t(dedicated) << 63;
+        poolKey[1] = uint64_t(m.dimensions[0]) | uint64_t(m.dimensions[1]) << 32;
+        poolKey[2] = uint64_t(m.dimensions[2]) | uint64_t(m.pitchStride) << 32;  // pitchStride: a union with tileSize
+        if (g_imagePoolMb.load(std::memory_order_relaxed) && size <= 0xFFFFFFFFull &&
+            device->takePooledImage(poolKey, alloc, image, compressed)) {
+            g_deko3dStats.imageBytes += alloc.size;
+            valid = true;
+            return;
+        }
+        if (size > 0xFFFFFFFFull || (!device->imageAlloc(uint32_t(size), alignment, alloc, dedicated) &&
+                                     !(device->dropImagePool() &&
+                                       device->imageAlloc(uint32_t(size), alignment, alloc, dedicated)))) {
             g_memoryEmergency.store(true, std::memory_order_relaxed);  // sasrt-nx (2026-11-09 night; port 58)
             logf("texture %ux%ux%u format %d: no memory for %" PRIu64 " bytes", desc.width, desc.height, desc.depth,
                  int(desc.format), size);
@@ -817,8 +833,172 @@ namespace plume {
         Deko3DBeforeDestroy();  // banjo-nx (2026-11-21, the core-3 command stage)
         if (valid && ownsMemory) {
             g_deko3dStats.imageBytes -= alloc.size;
-            device->retire(alloc, nullptr);
+            if (g_imagePoolMb.load(std::memory_order_relaxed) && alloc.chunk >= 0 && poolKey[0])
+                device->retirePooled(poolKey, alloc, image, compressed);
+            else
+                device->retire(alloc, nullptr);
         }
+    }
+
+    // ssasr-nx (2026-11-28, ssasr_handover_pingpong): see plume_deko3d.h. The layout maker as the constructor fills it for
+    // a 2D single-sampled colour image of one level, at the alias's height; the image over the source's memory block and
+    // offset. deko3d lays a block-linear image out in blocks of 16 GOBs (128 rows) for both heights here (tileSizeFix leaves
+    // either alone: neither image is short enough to shrink its tiles), so row r of the alias is row r of the source.
+    std::string Deko3DLayerLayoutProbe(RenderFormat format, uint32_t w, uint32_t h, uint32_t layers) {
+        Deko3DDevice *device = g_imageDevice;
+        if (!device || !device->dk)
+            return "no device";
+        std::string out;
+        for (int compressed = 0; compressed < 2; ++compressed) {
+            uint64_t size[2] = {0, 0};
+            uint32_t align[2] = {0, 0};
+            for (int array = 0; array < 2; ++array) {
+                DkImageLayoutMaker m;
+                dkImageLayoutMakerDefaults(&m, device->dk);
+                m.type = array ? DkImageType_2DArray : DkImageType_2D;
+                m.format = depthTargetFormat(format);
+                m.msMode = DkMsMode_1x;
+                m.dimensions[0] = w;
+                m.dimensions[1] = h;
+                m.dimensions[2] = array ? layers : 0;
+                m.mipLevels = 1;
+                m.flags = DkImageFlags_UsageRender | (compressed ? DkImageFlags_HwCompression : 0u);
+                tileSizeFix(m, h);
+                DkImageLayout layout;
+                dkImageLayoutInitialize(&layout, &m);
+                size[array] = dkImageLayoutGetSize(&layout);
+                align[array] = dkImageLayoutGetAlignment(&layout);
+            }
+            char line[320];
+            const uint64_t stride = layers ? size[1] / layers : 0;
+            std::snprintf(line, sizeof(line), "%s2D %llu bytes (align %u), array of %u %llu (align %u, a layer every %llu): %s",
+                          compressed ? "; compressed " : "uncompressed ", (unsigned long long)size[0], align[0], layers,
+                          (unsigned long long)size[1], align[1], (unsigned long long)stride,
+                          size[1] % layers == 0 && stride >= size[0] && align[1] == align[0] && stride % align[0] == 0
+                              ? "layers as 2D images"
+                              : "differs");
+            out += line;
+        }
+        return out;
+    }
+
+    std::unique_ptr<RenderTexture> Deko3DLayerAlias(const RenderTexture *array, uint32_t layer) {
+        const auto *src = static_cast<const Deko3DTexture *>(array);
+        if (!src || !src->valid || src->aliasOf || src->type != DkImageType_2DArray)
+            return nullptr;
+        const RenderTextureDesc &d = src->desc;
+        const uint32_t layers = std::max<uint32_t>(d.arraySize, 1);
+        if (layer >= layers || d.multisampling.sampleCount > RenderSampleCount::COUNT_1 || d.mipLevels > 1)
+            return nullptr;
+        // The constructor's flags for a 2D target of the same desc (render, compression as the array, load/store, 2D engine).
+        DkImageLayoutMaker m;
+        dkImageLayoutMakerDefaults(&m, src->device->dk);
+        m.type = DkImageType_2D;
+        m.format = src->format;
+        m.msMode = DkMsMode_1x;
+        m.dimensions[0] = std::max<uint32_t>(d.width, 1);
+        m.dimensions[1] = std::max<uint32_t>(d.height, 1);
+        m.dimensions[2] = 0;
+        m.mipLevels = 1;
+        uint32_t flags = 0;
+        if (d.flags & (RenderTextureFlag::RENDER_TARGET | RenderTextureFlag::DEPTH_TARGET)) {
+            flags |= DkImageFlags_UsageRender;
+            if (src->compressed)
+                flags |= DkImageFlags_HwCompression;
+        }
+        if (d.flags & (RenderTextureFlag::UNORDERED_ACCESS | RenderTextureFlag::STORAGE))
+            flags |= DkImageFlags_UsageLoadStore;
+        if (canUse2DEngine(src->format))
+            flags |= DkImageFlags_Usage2DEngine;
+        m.flags = flags;
+        tileSizeFix(m, m.dimensions[1]);
+        DkImageLayout layout2d{};
+        dkImageLayoutInitialize(&layout2d, &m);
+        // The array's layers at a stride of its size over its layer count (deko3d pads each layer to the image's alignment:
+        // 1024x1024 D32F_S8 has no padding, 870x870 has), each laid out as the 2D image; the alias starts at a multiple of
+        // the 2D image's alignment and fits in its layer.
+        const uint64_t size2d = dkImageLayoutGetSize(&layout2d);
+        const uint64_t arraySize = dkImageLayoutGetSize(&src->layout);
+        const uint32_t align2d = dkImageLayoutGetAlignment(&layout2d);
+        if (arraySize % layers != 0)
+            return nullptr;
+        const uint64_t stride = arraySize / layers;
+        if (stride < size2d || align2d != dkImageLayoutGetAlignment(&src->layout) || (stride % align2d) != 0)
+            return nullptr;
+        auto t = std::make_unique<Deko3DTexture>(src->device);
+        t->desc = d;
+        t->desc.arraySize = 1;
+        t->layout = layout2d;
+        t->format = src->format;
+        t->type = DkImageType_2D;
+        t->ownsMemory = false;
+        t->compressed = src->compressed;
+        t->aliasOf = src;
+        dkImageInitialize(&t->image, &t->layout, src->alloc.block, uint32_t(src->alloc.offset + stride * layer));
+        t->valid = true;
+        return t;
+    }
+
+    RenderTexture *Deko3DRowAlias(const RenderTexture *source, uint32_t rows) {
+        const auto *src = static_cast<const Deko3DTexture *>(source);
+        if (!src || !src->valid || src->aliasOf || src->type != DkImageType_2D)
+            return nullptr;
+        const RenderTextureDesc &d = src->desc;
+        if ((d.flags & RenderTextureFlag::DEPTH_TARGET) || d.multisampling.sampleCount > RenderSampleCount::COUNT_1 ||
+            d.mipLevels > 1 || d.arraySize > 1 || rows >= d.height)
+            return nullptr;
+        if (src->rowAlias && src->rowAliasRows == rows)
+            return src->rowAlias.get();
+        if (rows < 256 || (rows + 127) / 128 != (d.height + 127) / 128)
+            return nullptr;
+        auto maker = [&](uint32_t height, DkImageLayout &layout) {
+            DkImageLayoutMaker m;
+            dkImageLayoutMakerDefaults(&m, src->device->dk);
+            m.type = DkImageType_2D;
+            m.format = src->format;
+            m.msMode = DkMsMode_1x;
+            m.dimensions[0] = std::max<uint32_t>(d.width, 1);
+            m.dimensions[1] = height;
+            m.dimensions[2] = 0;
+            m.mipLevels = 1;
+            uint32_t flags = 0;
+            if (d.flags & RenderTextureFlag::RENDER_TARGET) {
+                flags |= DkImageFlags_UsageRender;
+                if (src->compressed)
+                    flags |= DkImageFlags_HwCompression;
+            }
+            if (d.flags & (RenderTextureFlag::UNORDERED_ACCESS | RenderTextureFlag::STORAGE))
+                flags |= DkImageFlags_UsageLoadStore;
+            if (canUse2DEngine(src->format))
+                flags |= DkImageFlags_Usage2DEngine;
+            m.flags = flags;
+            tileSizeFix(m, height);
+            dkImageLayoutInitialize(&layout, &m);
+            return m.flags & DkImageFlags_CustomTileSize;
+        };
+        DkImageLayout whole{}, part{};
+        // Neither height may have had its tiles shrunk (the same 16-GOB tiles), and the alias may not reach past the source.
+        if (maker(d.height, whole) || maker(rows, part))
+            return nullptr;
+        if (dkImageLayoutGetSize(&whole) != dkImageLayoutGetSize(&src->layout) ||
+            dkImageLayoutGetAlignment(&whole) != dkImageLayoutGetAlignment(&src->layout) ||
+            dkImageLayoutGetSize(&part) > dkImageLayoutGetSize(&whole) ||
+            dkImageLayoutGetAlignment(&part) != dkImageLayoutGetAlignment(&whole))
+            return nullptr;
+        auto t = std::make_unique<Deko3DTexture>(src->device);
+        t->desc = d;
+        t->desc.height = rows;
+        t->layout = part;
+        t->format = src->format;
+        t->type = DkImageType_2D;
+        t->ownsMemory = false;
+        t->compressed = src->compressed;
+        t->aliasOf = src;
+        dkImageInitialize(&t->image, &t->layout, src->alloc.block, src->alloc.offset);
+        t->valid = true;
+        src->rowAlias = std::move(t);
+        src->rowAliasRows = rows;
+        return src->rowAlias.get();
     }
 
     DkImageView Deko3DTexture::defaultView() const {
@@ -994,6 +1174,175 @@ namespace plume {
         device->descriptorEpoch.fetch_add(1, std::memory_order_release);
     }
 
+    // banjo-nx (2026-10-19, GPU, txq): the size a texture query of this view returns at level 0: the image's size at the
+    // view's first level; the depth of a 3D image there, else the view's layers (all from its first when it names no
+    // count). tools/deko3d_glsl_opt.py's txq verify (constant 908 = 2) checks it on the GPU. ssasr-nx (2026-12-01): a
+    // function of its own, for Deko3DViewQuerySize.
+    static void viewQuerySize(const Deko3DTexture *t, const DkImageView &view, uint32_t out[3]) {
+        const uint32_t m = view.mipLevelOffset;
+        out[0] = std::max(1u, t->desc.width >> m);
+        out[1] = std::max(1u, t->desc.height >> m);
+        const DkImageType type = view.type != DkImageType_None ? view.type : t->type;
+        if (type == DkImageType_3D)
+            out[2] = std::max(1u, t->desc.depth >> m);
+        else
+            out[2] = view.layerCount ? view.layerCount
+                                     : (t->desc.arraySize > view.layerOffset ? t->desc.arraySize - view.layerOffset : 1u);
+    }
+
+    bool Deko3DViewQuerySize(const RenderTexture *texture, const RenderTextureView *textureView, uint32_t out[3]) {
+        const Deko3DTexture *t = static_cast<const Deko3DTexture *>(texture);
+        if (t == nullptr || !t->valid) {
+            out[0] = out[1] = out[2] = 0;
+            return false;
+        }
+        const DkImageView view = textureView ? static_cast<const Deko3DTextureView *>(textureView)->view : t->defaultView();
+        viewQuerySize(t, view, out);
+        return true;
+    }
+
+    // ssasr-nx (2026-12-01, the Sunshine Tour shader work): the texel step's size at the draw's scale, as Renut's
+    // translator computes it in the shader (tools/deko3d_glsl_opt.py pass scaledsize): uvec2(roundEven(vec2(size) /
+    // factor)), the factor by the texture word's scale code (bits 26-28): 1.0, 2/3, 3/2, 2.0, height0 / 720, 4.0,
+    // height1 / 720, 4/3 (the heights: SharedConstants' internal heights word, 16 bits each). The GPU divides as the size
+    // times a reciprocal of the factor: the compiler's (correctly rounded, where the factor is a literal of the variant)
+    // or MUFU.RCP's (within an ulp or two of it). Every reciprocal within 8 ulps of the correctly rounded one is tried
+    // (each product rounded as the GPU's FMUL rounds it, then to the nearest integer, ties to even): the size is known
+    // only when all of them give the same integers. The factor's own product (a height times 1/720, which the compiler
+    // folds) is the GPU's FMUL, made here the same way.
+    static float rcpRounded(float x) { return float(1.0 / double(x)); }  // 1/x correctly rounded (double, then single)
+
+    bool Deko3DTexelStepSize(uint32_t width, uint32_t height, uint32_t code, uint32_t heights, uint32_t out[2]) {
+        out[0] = width;
+        out[1] = height;
+        if (width == 0 || height == 0 || width > (1u << 20) || height > (1u << 20))
+            return false;
+        if ((code & 7u) == 0)
+            return true;  // the factor 1.0: the size itself (the GPU's x / 1.0 is x, or rounds back to it)
+        volatile float c720 = rcpRounded(720.0f);  // the compiler's 1.0 / 720.0
+        float factor;
+        switch (code & 7u) {
+        case 1: factor = 0.666666686534881591796875f; break;
+        case 2: factor = 1.5f; break;
+        case 3: factor = 2.0f; break;
+        case 4: { volatile float h = float(heights & 0xFFFFu); factor = h * c720; break; }
+        case 5: factor = 4.0f; break;
+        case 6: { volatile float h = float(heights >> 16); factor = h * c720; break; }
+        default: factor = 1.33333337306976318359375f; break;
+        }
+        if (!(factor >= 1.17549435e-38f) || !std::isfinite(factor))
+            return false;
+        const float r0 = rcpRounded(factor);
+        const uint32_t dims[2] = {width, height};
+        for (uint32_t c = 0; c < 2; ++c) {
+            uint32_t first = 0;
+            float r = r0;
+            for (int k = 0; k < 8; ++k)
+                r = std::nextafter(r, 0.0f);
+            for (int k = -8; k <= 8; ++k) {
+                volatile float v = float(dims[c]) * r;  // the GPU's FMUL (round to nearest; no denormals here)
+                const float n = std::nearbyint(v);       // roundEven (the default rounding mode: ties to even)
+                if (!(n >= 1.0f) || n > 16777216.0f)
+                    return false;
+                const uint32_t u = uint32_t(n);
+                if (k == -8)
+                    first = u;
+                else if (u != first)
+                    return false;
+                r = std::nextafter(r, INFINITY);
+            }
+            out[c] = first;
+        }
+        return true;
+    }
+
+    // ssasr-nx (2026-12-01): the console GPU's own reciprocals of 1 .. count (MUFU.RCP's bits), for the texel step's
+    // K / size (tools/deko3d_glsl_opt.py pass rcptab): made once by a compute shader (backend/video.cpp).
+    static std::vector<uint32_t> g_deko3dRcpTable;
+    // ssasr-nx (2026-12-01): plume_deko3d.h. Two bits a significand: 0 the correctly rounded reciprocal, 1 one ulp
+    // above it, 2 one below, 3 none of those (the significand then in g_rcpOther).
+    static std::vector<uint8_t> g_rcpDelta;
+    static std::unordered_map<uint32_t, uint32_t> g_rcpOther;
+    static std::atomic<bool> g_rcpModelReady{false};
+    static inline uint32_t rcpCorrect(uint32_t m) {  // the reciprocal of 1.m, correctly rounded (in (0.5, 1])
+        uint32_t bits;
+        const float r = float(1.0 / double(1.0f + float(m) * (1.0f / 8388608.0f)));
+        memcpy(&bits, &r, 4);
+        return bits;
+    }
+    bool Deko3DSetRcpMantissas(const uint32_t *bits) {
+        g_rcpDelta.assign(8388608u / 4u, 0);
+        g_rcpOther.clear();
+        for (uint32_t m = 0; m < 8388608u; ++m) {
+            const uint32_t want = rcpCorrect(m), got = bits[m];
+            uint32_t code = got == want ? 0u : got == want + 1u ? 1u : got == want - 1u ? 2u : 3u;
+            if (code == 3u)
+                g_rcpOther[m] = got;
+            g_rcpDelta[m >> 2] |= uint8_t(code << ((m & 3u) * 2u));
+        }
+        return g_rcpOther.size() < 4096;
+    }
+    void Deko3DSetRcpModelReady(bool ready) { g_rcpModelReady.store(ready, std::memory_order_release); }
+    bool Deko3DRcpModelReady() { return g_rcpModelReady.load(std::memory_order_acquire); }
+    uint32_t Deko3DGpuRcp(uint32_t x) {
+        const uint32_t s = x & 0x80000000u, e = (x >> 23) & 0xFFu, m = x & 0x7FFFFFu;
+        if (e == 0)
+            return s | 0x7F800000u;  // a zero or a denormal (flushed): an infinity
+        if (e == 255)
+            return m ? 0x7FFFFFFFu : s;  // NaN; an infinity: a zero
+        if (g_rcpDelta.empty())
+            return 0x7FFFFFFFu;
+        const uint32_t code = (g_rcpDelta[m >> 2] >> ((m & 3u) * 2u)) & 3u;
+        uint32_t r = rcpCorrect(m);
+        if (code == 1u)
+            r += 1u;
+        else if (code == 2u)
+            r -= 1u;
+        else if (code == 3u) {
+            const auto it = g_rcpOther.find(m);
+            r = it != g_rcpOther.end() ? it->second : r;
+        }
+        const int re = int((r >> 23) & 0xFFu) - (int(e) - 127);
+        if (re <= 0)
+            return s;  // below the normals: flushed
+        if (re >= 255)
+            return s | 0x7F800000u;
+        return s | (uint32_t(re) << 23) | (r & 0x7FFFFFu);
+    }
+    uint32_t Deko3DGpuMinMax(uint32_t a, uint32_t b, bool max) {
+        if ((a & 0x7F800000u) == 0)
+            a &= 0x80000000u;  // .ftz
+        if ((b & 0x7F800000u) == 0)
+            b &= 0x80000000u;
+        const bool an = (a & 0x7F800000u) == 0x7F800000u && (a & 0x7FFFFFu);
+        const bool bn = (b & 0x7F800000u) == 0x7F800000u && (b & 0x7FFFFFu);
+        if (an && bn)
+            return 0x7FFFFFFFu;
+        if (an)
+            return b;
+        if (bn)
+            return a;
+        float fa, fb;
+        memcpy(&fa, &a, 4);
+        memcpy(&fb, &b, 4);
+        return (max ? fa > fb : fa < fb) ? a : b;
+    }
+
+    const std::vector<uint32_t> *Deko3DShaderPreshader(const RenderShader *shader) {
+        const Deko3DShader *s = static_cast<const Deko3DShader *>(shader);
+        return s && !s->usage.preProgram.empty() ? &s->usage.preProgram : nullptr;
+    }
+    const std::vector<uint32_t> *Deko3DShaderPreshader2(const RenderShader *shader) {
+        const Deko3DShader *s = static_cast<const Deko3DShader *>(shader);
+        return s && !s->usage.preProgram2.empty() ? &s->usage.preProgram2 : nullptr;
+    }
+
+    void Deko3DSetRcpTable(const uint32_t *bits, uint32_t count) { g_deko3dRcpTable.assign(bits, bits + count); }
+    uint32_t Deko3DRcpTableCount() { return uint32_t(g_deko3dRcpTable.size()); }
+    uint32_t Deko3DRcpTableBits(uint32_t n) {
+        return n >= 1 && n <= g_deko3dRcpTable.size() ? g_deko3dRcpTable[n - 1] : 0x7FC00000u;
+    }
+
     void Deko3DDescriptorSet::setTexture(uint32_t descriptorIndex, const RenderTexture *texture, RenderTextureLayout, const RenderTextureView *textureView) {
         if (!imageBlock || descriptorIndex < imageFirst || descriptorIndex - imageFirst >= imageCount)
             return;
@@ -1030,17 +1379,10 @@ namespace plume {
             // size at the view's first level; the depth of a 3D image there, else the view's layers (all from its first
             // when it names no count). tools/deko3d_glsl_opt.py's txq verify (constant 908 = 2) checks it on the GPU.
             const uint32_t id = descriptorIndex - imageFirst;
-            const uint32_t m = view.mipLevelOffset;
-            const uint32_t w = std::max(1u, t->desc.width >> m), h = std::max(1u, t->desc.height >> m);
-            const DkImageType type = view.type != DkImageType_None ? view.type : t->type;
-            uint32_t z;
-            if (type == DkImageType_3D)
-                z = std::max(1u, t->desc.depth >> m);
-            else
-                z = view.layerCount ? view.layerCount
-                                    : (t->desc.arraySize > view.layerOffset ? t->desc.arraySize - view.layerOffset : 1u);
+            uint32_t size[3];
+            viewQuerySize(t, view, size);  // ssasr-nx (2026-12-01): shared with Deko3DViewQuerySize
             // banjo-nx (2026-11-21, the core-3 command stage): the tables' update through the hook when it takes it.
-            const Deko3DImageTrack track{this, id, t, {w, h, z}, true};
+            const Deko3DImageTrack track{this, id, t, {size[0], size[1], size[2]}, true};
             if (!g_deko3dImageTrackHook || !g_deko3dImageTrackHook(track))
                 Deko3DApplyImageTrack(track);
         }
@@ -1050,6 +1392,24 @@ namespace plume {
                 Deko3DApplyImageTrack(track);
         }
         noteDescriptorWrite(device);
+    }
+
+    // ssasr-nx (2026-12-01, the compute scan-out): plume_deko3d.h. No size or texture tracked: a shader stores to it, it
+    // is never sampled or queried.
+    void Deko3DSetStorageImage(RenderDescriptorSet *descriptorSet, uint32_t descriptorIndex, const RenderTexture *texture) {
+        auto *set = static_cast<Deko3DDescriptorSet *>(descriptorSet);
+        if (!set || !set->imageBlock || descriptorIndex < set->imageFirst || descriptorIndex - set->imageFirst >= set->imageCount)
+            return;
+        const Deko3DTexture *t = static_cast<const Deko3DTexture *>(texture);
+        DkImageDescriptor local;
+        memset(&local, 0, sizeof(local));
+        if (t && t->valid) {
+            DkImageView view = t->defaultView();
+            dkImageDescriptorInitialize(&local, &view, true, false);
+        }
+        memcpy(static_cast<DkImageDescriptor *>(dkMemBlockGetCpuAddr(set->imageBlock)) + (descriptorIndex - set->imageFirst),
+               &local, sizeof(local));
+        noteDescriptorWrite(set->device);
     }
 
     // banjo-nx (2026-11-21, the core-3 command stage): plume_deko3d.h.
@@ -1121,6 +1481,7 @@ namespace plume {
     }
 
     void Deko3DSetDedicatedTargets(bool on) { g_dedicatedTargets.store(on, std::memory_order_relaxed); }
+    void Deko3DSetImagePoolMb(uint32_t mb) { g_imagePoolMb.store(mb, std::memory_order_relaxed); }
 
     // sasrt-nx (2026-11-11, Deko3DSetTargetBlockCacheMb)
     static std::atomic<uint64_t> g_targetCacheCap{0};
@@ -1253,7 +1614,9 @@ namespace plume {
         qm.flushThreshold = qm.commandMemorySize / 8;
         // Scratch (local) memory per warp: Renut's biggest vertex shaders need 32 KB (uam's DKSH headers; 81 of the 4,881
         // need some), variants maybe more: 64 KB a warp (about 8 MB for the GPU's warps).
-        qm.perWarpScratchMemorySize = 64u << 10;
+        // fable2-nx (2026-11-11): 128 KB; Fable 2's biggest mesh vertex shader (vs_C6F41EDC5FB1189C) needed 96,256
+        // bytes and was not loaded ("needs 96256 bytes of scratch a warp, the queue has 65536").
+        qm.perWarpScratchMemorySize = 128u << 10;
         perWarpScratch = qm.perWarpScratchMemorySize;
         queue = dkQueueCreate(&qm);
         if (!queue) {
@@ -1706,6 +2069,8 @@ namespace plume {
             }
             svcSetThreadPriority(CUR_THREAD_HANDLE, u32(asked));
         }
+        if (g_deko3dOptions.nameThread)  // port 431
+            g_deko3dOptions.nameThread("rnbg spare");
         svcGetThreadPriority(&priority, CUR_THREAD_HANDLE);
         logf("image heap: the spare-chunk thread started (core %d, priority 0x%X; Deko3DSetImageSpareChunk)",
              g_deko3dOptions.compileCore, uint32_t(priority));
@@ -1882,6 +2247,71 @@ namespace plume {
         retired.push_back({submitSerial.load(std::memory_order_acquire), image, block});
     }
 
+    // fable2-nx (2026-11-17, Deko3DSetImagePoolMb).
+    bool Deko3DDevice::takePooledImage(const uint64_t key[3], Deko3DImageAlloc &alloc, DkImage &image, bool &compressed) {
+        // Port 451: no lock, no scan while no pooled image is ready (poolReadyCount mirrors poolReady.size(), written under
+        // retireMutex); a miss counted as before.
+        if (poolReadyCount.load(std::memory_order_acquire) == 0) {
+            poolMissesUnlocked.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(retireMutex);
+        for (size_t i = poolReady.size(); i-- > 0;) {
+            PooledImage &p = poolReady[i];
+            if (p.key[0] == key[0] && p.key[1] == key[1] && p.key[2] == key[2]) {
+                alloc = p.alloc;
+                image = p.image;
+                compressed = p.compressed;
+                poolReadyBytes -= p.alloc.size;
+                poolReady.erase(poolReady.begin() + ptrdiff_t(i));
+                poolReadyCount.store(poolReady.size(), std::memory_order_release);  // port 451
+                ++poolHits;
+                return true;
+            }
+        }
+        ++poolMisses;
+        poolMisses += poolMissesUnlocked.exchange(0, std::memory_order_relaxed);  // port 451: the unlocked ones
+        if (((poolHits + poolMisses) & 1023) == 0)
+            logf("image pool (Deko3DSetImagePoolMb): %llu textures from the pool, %llu made; %zu ready (%llu KB), %zu "
+                 "waiting for the GPU", (unsigned long long)poolHits, (unsigned long long)poolMisses, poolReady.size(),
+                 (unsigned long long)(poolReadyBytes >> 10), poolPending.size());
+        return false;
+    }
+
+    void Deko3DDevice::retirePooled(const uint64_t key[3], const Deko3DImageAlloc &alloc, const DkImage &image,
+                                    bool compressed) {
+        std::lock_guard<std::mutex> lock(retireMutex);
+        PooledImage p;
+        std::memcpy(p.key, key, sizeof(p.key));
+        p.serial = submitSerial.load(std::memory_order_acquire);
+        p.alloc = alloc;
+        p.image = image;
+        p.compressed = compressed;
+        poolPending.push_back(p);
+    }
+
+    void Deko3DDevice::trimPoolLocked(uint64_t max_bytes) {
+        size_t drop = 0;  // the oldest first
+        while (drop < poolReady.size() && poolReadyBytes > max_bytes) {
+            poolReadyBytes -= poolReady[drop].alloc.size;
+            retired.push_back({0, poolReady[drop].alloc, nullptr});  // serial 0: freed by the next collectRetired
+            ++drop;
+        }
+        poolReady.erase(poolReady.begin(), poolReady.begin() + ptrdiff_t(drop));
+        poolReadyCount.store(poolReady.size(), std::memory_order_release);  // port 451
+    }
+
+    bool Deko3DDevice::dropImagePool() {
+        {
+            std::lock_guard<std::mutex> lock(retireMutex);
+            if (poolReady.empty())
+                return false;
+            trimPoolLocked(0);
+        }
+        collectRetired();
+        return true;
+    }
+
     void Deko3DDevice::noteSubmission() {
         // A fence per submission serial (16 in a ring): what was retired before a submission is freed once its fence
         // signalled.
@@ -1900,7 +2330,10 @@ namespace plume {
 
     void Deko3DDevice::collectRetired() {
         std::lock_guard<std::mutex> lock(retireMutex);
-        if (retired.empty())
+        // Port 451 (2026-11-30; found by the review of the day's ports): the pool's own lists too. Pooled images go to
+        // poolPending, not retired, so with nothing else retired they never became ready (never reused) and were never
+        // trimmed to the pool's size: every destroyed texture kept its memory, uncounted, while textures alone churned.
+        if (retired.empty() && poolPending.empty() && poolReady.empty())
             return;
         uint64_t done = completedSerial.load();
         for (uint32_t i = 0; i < SerialFences; i++) {
@@ -1908,6 +2341,25 @@ namespace plume {
                 done = std::max(done, serialFenceValue[i]);
         }
         completedSerial.store(done);
+        // fable2-nx (2026-11-17, Deko3DSetImagePoolMb): pooled images the GPU has passed become ready; the pool keeps
+        // at most its size (and nothing while the heap's room is short), the rest freed below as retired memory.
+        if (!poolPending.empty()) {
+            size_t still = 0;
+            for (size_t i = 0; i < poolPending.size(); i++) {
+                if (poolPending[i].serial <= done) {
+                    poolReadyBytes += poolPending[i].alloc.size;
+                    poolReady.push_back(poolPending[i]);
+                } else {
+                    poolPending[still++] = poolPending[i];
+                }
+            }
+            poolPending.resize(still);
+            poolReadyCount.store(poolReady.size(), std::memory_order_release);  // port 451
+        }
+        if (!poolReady.empty()) {
+            const uint64_t cap = heapRoomShort() ? 0 : uint64_t(g_imagePoolMb.load(std::memory_order_relaxed)) << 20;
+            trimPoolLocked(cap);
+        }
         size_t kept = 0;
         for (size_t i = 0; i < retired.size(); i++) {
             Retired &r = retired[i];
@@ -1965,6 +2417,67 @@ namespace plume {
         usage.ssboMask = uint32_t(strtoul(field("ssbo=").c_str(), nullptr, 16));
         usage.textures = field("tex=") == "1";
         usage.txqMask = uint32_t(strtoul(field("txq=").c_str(), nullptr, 16));  // banjo-nx (2026-10-19)
+        // ssasr-nx (2026-12-01): the bindings whose texel step reads entry 64 + k (passes scaledsize and rcptab)
+        usage.tsxMask = uint32_t(strtoul(field("tsx=").c_str(), nullptr, 16));
+        // ssasr-nx (2026-12-01): pre=TYPE,OP,OP...;TYPE,... (pass preshader), into Deko3DPreOp words. A token this
+        // does not know drops the whole program (the shader's constant 1406 then never set: render/draw.cpp).
+        for (int which = 0; which < 2; ++which)  // ssasr-nx (2026-12-01): pre= and prx= (the second set)
+        if (const std::string pre = field(which ? "prx=" : "pre="); !pre.empty()) {
+            static const std::pair<const char *, uint32_t> kOps[] = {
+                {"fadd", Deko3DPreFadd}, {"fsub", Deko3DPreFsub}, {"fmul", Deko3DPreFmul}, {"fneg", Deko3DPreFneg},
+                {"fabs", Deko3DPreFabs}, {"flt", Deko3DPreFlt}, {"fle", Deko3DPreFle}, {"fgt", Deko3DPreFgt},
+                {"fge", Deko3DPreFge}, {"feq", Deko3DPreFeq}, {"fne", Deko3DPreFne}, {"f2u", Deko3DPreF2u},
+                {"f2i", Deko3DPreF2i}, {"u2f", Deko3DPreU2f}, {"i2f", Deko3DPreI2f}, {"b2f", Deko3DPreB2f},
+                {"floor", Deko3DPreFloor}, {"ceil", Deko3DPreCeil}, {"trunc", Deko3DPreTrunc},
+                {"iadd", Deko3DPreIadd}, {"isub", Deko3DPreIsub}, {"imul", Deko3DPreImul}, {"iand", Deko3DPreIand},
+                {"ior", Deko3DPreIor}, {"ixor", Deko3DPreIxor}, {"inot", Deko3DPreInot}, {"ishl", Deko3DPreIshl},
+                {"ushr", Deko3DPreUshr}, {"sshr", Deko3DPreSshr}, {"ieq", Deko3DPreIeq}, {"ine", Deko3DPreIne},
+                {"ult", Deko3DPreUlt}, {"ule", Deko3DPreUle}, {"ugt", Deko3DPreUgt}, {"uge", Deko3DPreUge},
+                {"slt", Deko3DPreSlt}, {"sle", Deko3DPreSle}, {"sgt", Deko3DPreSgt}, {"sge", Deko3DPreSge},
+                {"band", Deko3DPreBand}, {"bor", Deko3DPreBor}, {"bnot", Deko3DPreBnot}, {"sel", Deko3DPreSel},
+                {"frcp", Deko3DPreFrcp}, {"fmin", Deko3DPreFmin}, {"fmax", Deko3DPreFmax},
+            };
+            std::vector<uint32_t> prog;
+            bool ok = true;
+            size_t at = 0;
+            while (ok && at <= pre.size()) {
+                const size_t slot_end = std::min(pre.find(';', at), pre.size());
+                const std::string slot = pre.substr(at, slot_end - at);
+                size_t t = 0;
+                bool first = true;
+                while (ok && t <= slot.size()) {
+                    const size_t te = std::min(slot.find(',', t), slot.size());
+                    const std::string tok = slot.substr(t, te - t);
+                    if (first) {
+                        ok = tok == "f" || tok == "u";
+                        prog.push_back(Deko3DPreSlot | (tok == "f" ? 0u : 1u) << 8);
+                        first = false;
+                    } else if (!tok.empty() && (tok[0] == 'P' || tok[0] == 'S')) {
+                        const size_t dot = tok.find('.');
+                        const uint32_t reg = uint32_t(strtoul(tok.c_str() + 1, nullptr, 10));
+                        const uint32_t comp = dot == std::string::npos ? 4u : uint32_t(strtoul(tok.c_str() + dot + 1, nullptr, 10));
+                        ok = comp < 4 && reg < (tok[0] == 'P' ? 256u : 97u);
+                        prog.push_back((tok[0] == 'P' ? Deko3DPreP : Deko3DPreS) | ((reg << 2) | comp) << 8);
+                    } else if (!tok.empty() && tok[0] == 'K') {
+                        prog.push_back(Deko3DPreK);
+                        prog.push_back(uint32_t(strtoul(tok.c_str() + 1, nullptr, 16)));
+                    } else {
+                        uint32_t op = 0;
+                        for (const auto &o : kOps)
+                            if (tok == o.first)
+                                op = o.second;
+                        ok = op != 0;
+                        prog.push_back(op);
+                    }
+                    t = te + 1;
+                }
+                at = slot_end + 1;
+            }
+            if (ok)
+                (which ? usage.preProgram2 : usage.preProgram) = std::move(prog);
+            else
+                logf("%s a token not known: the preshader dropped", which ? "prx=:" : "pre=:");
+        }
         if (const std::string twin = field("twin="); !twin.empty())  // banjo-nx (2026-11-23): one register (twinsel)
             usage.twinRegPlusOne = uint32_t(strtoul(twin.c_str(), nullptr, 10)) + 1;
         // texb=k:textureWord:samplerWord,... in binding order
@@ -2179,6 +2692,8 @@ namespace plume {
             }
             setResult = svcSetThreadPriority(CUR_THREAD_HANDLE, u32(asked));
         }
+        if (g_deko3dOptions.nameThread)  // port 431: before the base priority is read back (a named one is lent from)
+            g_deko3dOptions.nameThread("uam compile");
         svcGetThreadPriority(&priority, CUR_THREAD_HANDLE);
         {
             std::lock_guard<std::mutex> lock(compileMutex);
@@ -3196,12 +3711,16 @@ namespace plume {
             p->ssboMask[i] = stages[i]->usage.ssboMask;
             p->texBindings[i] = stages[i]->usage.texBindings;
             p->txqMask[i] = stages[i]->usage.txqMask;
+            p->tsxMask[i] = stages[i]->usage.tsxMask;  // ssasr-nx (2026-12-01)
             p->boundTextures = p->boundTextures || !p->texBindings[i].empty();
             for (const Deko3DShaderUsage::TexBinding &b : p->texBindings[i]) {  // banjo-nx (2026-10-27)
                 p->texLines |= b.textureWord / 64u < 32u ? 1u << (b.textureWord / 64u) : ~0u;
                 if (b.samplerWord != Deko3DShaderUsage::SamplerNone)
                     p->texLines |= b.samplerWord / 64u < 32u ? 1u << (b.samplerWord / 64u) : ~0u;
             }
+            // ssasr-nx (2026-12-01): the texel step entries (tsxMask) also read the internal heights word (byte 1356)
+            if (p->tsxMask[i])
+                p->texLines |= 1u << (1356u / 64u);
             p->textures = p->textures || stages[i]->usage.textures;
         }
         p->valid = ok;

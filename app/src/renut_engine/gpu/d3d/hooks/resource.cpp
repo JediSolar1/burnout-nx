@@ -753,6 +753,8 @@ u32 LockResource(u32 resource, u32 mip_lock, u32 base_address, u32 mip_address, 
       RGPU_INFO("[katamari] texture lock: resource {:08X} type {} address {:08X} size {} flags {:X}", resource,
                 common & 0xF, address, size, flags);
   }
+  if ((common & 0xF) == 3 || (common & 0xF) == 4)
+    NoteTextureLockRange(resource, address, size);  // port 407: a tiled texture it overlaps is hashed whole
   u32 fenced = resource;
   if ((common & 0xF) == 4 && (common & 0x40000000u) && u32(r[6]))
     fenced = r[6];  // a texture level: its texture
@@ -940,7 +942,11 @@ void D3D_UnlockResource_hook(u32 resource, u32 /*base_address*/, u32 mip_address
     if (mip_address && LoadU32(resource + 0x18) != 0xFFFF0000u)
       StoreU32(resource + 0x18, 0xFFFF0000u);
   }
-  NoteTextureUnlocked(resource);
+  // Port 459 (2026-11-30; a sweep of the tree for hot-path costs): port 407's lock-range scan only for a texture or a
+  // surface (the types LockResource notes ranges for); every unlock is noted for the textures' check as before.
+  const auto *r = GuestPtr<const be_u32>(resource);
+  const u32 type = r ? u32(r[0]) & 0xF : 0u;
+  NoteTextureUnlocked(resource, type == 3 || type == 4);
 }
 
 // void D3DVertexBuffer_Unlock(D3DVertexBuffer*) [0x8263D638]

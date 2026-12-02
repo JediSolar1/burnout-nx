@@ -151,6 +151,16 @@ uint32_t RexSwitchCurrentThreadId(void);
 void RexSwitchSetCurrentThreadPriority(int priority);
 /* Same, but reports whether the kernel really accepted it. Use it when that must be checked. */
 bool RexSwitchSetCurrentThreadPriorityOk(int priority);
+/* gears-nx (2026-11-20): the current thread's core mask (bits 0-3), 0 when the kernel does not say. */
+unsigned RexSwitchCurrentThreadCoreMask(void);
+/* gears-nx (2026-11-20): the current thread's kernel handle (0 if unknown) and priority (-1 if unknown), and another
+ * thread's priority set by its handle (whether the kernel accepted it). */
+unsigned RexSwitchCurrentThreadHandle(void);
+int RexSwitchCurrentThreadPriority(void);
+bool RexSwitchSetThreadPriorityOf(unsigned handle, int priority);
+/* gears-nx (2026-11-20): the current thread's cores, any of the process's (core 3 too, unlike
+ * RexSwitchSetCurrentThreadMask); its priority is left alone. Whether the kernel accepted it. */
+bool RexSwitchSetCurrentThreadCores(int preferred, unsigned mask);
 
 /*
  * Preferred core of the current thread, without touching its mask (not an exclusive affinity: the

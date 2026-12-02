@@ -409,6 +409,11 @@ constexpr u32 BlendControl2 = 0x295C;
 constexpr u32 BlendControl3 = 0x2960;
 constexpr u32 FenceCompletion = 0x2A90;    // -> the completed-fence word
 constexpr u32 FenceTag = 0x2A9C;           // the current fence
+// Port 435 (2026-11-30; Theft4-NX's R2: its port had to find these two in SetFence by hand). SetFence's immediate
+// fences: the completion is written only while FenceNoWrite is 0, its second word is FenceRingBits' low 2 bits | m_pRing.
+constexpr u32 FenceNoWrite = 0x5404;       // katamari-nx: 0x541C->0x5404
+constexpr u32 FenceRingBits = 0x3A30;      // katamari-nx: 0x3A48->0x3A30
+static_assert(FenceNoWrite % 4 == 0 && FenceRingBits % 4 == 0, "SetFence reads them as words");
 constexpr u32 CommandBufferTagMask = 0x2AA0;  // Common bits a recorded buffer tracks
 constexpr u32 TilePredication = 0x2AB4;    // SetPredication / SetCommandBufferPredication args
 constexpr u32 RunPredication = 0x2AB8;
@@ -560,5 +565,17 @@ void EndExport(Device device, u32 index, u32 resource, u32 flags);
 // physical address as GetData forms it from a pointer of the query.
 u32 QueryBlockPhysical(u32 pointer);
 bool AnswerOcclusionQuery(u32 query);
+// Port 395 (Gears-NX, renut_occlusion_real): a port's D3DQuery_Issue hook (d3d/hooks/state.cpp RENUT_D3DQUERY_ISSUE_HOOK).
+void NoteOcclusionIssue(u32 query, u32 flags);
+// pgr3-nx (2026-12-01): the newest of a query's pairs the GPU has written, in guest samples (d3d/hooks/state.cpp).
+enum OcclusionAnswer : int {
+  kOcclusionOff = -3,      // real queries off: answer as before
+  kOcclusionStale = -2,    // issued, nothing in for a second: answer as without real queries
+  kOcclusionNever = -1,    // never issued: S_OK with no counts, as the console's D3D
+  kOcclusionPending = 0,   // issued, not in yet: S_FALSE
+  kOcclusionIn = 1,        // 'samples' holds the GPU's count
+};
+int OcclusionLatest(u32 query, u32 &samples);
+bool RealOcclusionOn();
 
 }  // namespace renut::gpu::native

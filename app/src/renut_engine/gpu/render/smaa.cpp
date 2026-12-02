@@ -528,28 +528,39 @@ void WriteCompare(uint64_t frame) {
 }  // namespace
 
 bool SmaaAfterPs(uint64_t ps_hash) {
-  return banjo::renut_gpu::SmaaOn() && !g_smaa.failed && CompositePs(ps_hash);
+  return banjo::renut_gpu::SmaaOn() && !g_smaa.failed && (CompositePs(ps_hash) || SmaaOnlyCompositePs(ps_hash));
 }
 
+namespace {
+std::vector<uint64_t> HashList(const std::string &text) {
+  std::vector<uint64_t> v;
+  size_t at = 0;
+  while (at < text.size()) {
+    size_t end = text.find(',', at);
+    if (end == std::string::npos)
+      end = text.size();
+    const std::string item = text.substr(at, end - at);
+    if (item.find_first_not_of(" \t") != std::string::npos)
+      v.push_back(std::stoull(item, nullptr, 16));
+    at = end + 1;
+  }
+  return v;
+}
+}  // namespace
+
 bool CompositePs(uint64_t ps_hash) {
-  static const std::vector<uint64_t> list = [] {
-    std::vector<uint64_t> v;
-    const std::string text = banjo::renut_gpu::SmaaAfterPsList();
-    size_t at = 0;
-    while (at < text.size()) {
-      size_t end = text.find(',', at);
-      if (end == std::string::npos)
-        end = text.size();
-      const std::string item = text.substr(at, end - at);
-      if (!item.empty())
-        v.push_back(std::stoull(item, nullptr, 16));
-      at = end + 1;
-    }
-    return v;
-  }();
+  static const std::vector<uint64_t> list = HashList(banjo::renut_gpu::SmaaAfterPsList());
   for (const uint64_t h : list)
     if (h == ps_hash)
       return true;
+  return false;
+}
+
+bool SmaaOnlyCompositePs(uint64_t ps_hash) {
+  static const std::vector<uint64_t> list = HashList(banjo::renut_gpu::SmaaAlsoAfterPsList());
+  for (const uint64_t h : list)
+    if (h == ps_hash)
+      return !CompositePs(ps_hash);
   return false;
 }
 

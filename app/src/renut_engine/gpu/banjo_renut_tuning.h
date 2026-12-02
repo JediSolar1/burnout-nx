@@ -92,6 +92,27 @@ struct Latched {
   bool small_captures = false;
   bool delta_masks = false;
   bool delta_prefetch = false;  // bangaio-nx (2026-10-29, v6)
+  bool color_handover = false;
+  bool expand_alias = false;
+  bool resolve_keep_dest = false;
+  bool occlusion_queries = false;
+  bool stack_surface_headers = false;
+  bool sample_grid_resolve = false;
+  bool surface_size_guard = false;
+  bool wipe_overwritten = false;
+  bool resolve_exp_bias = false;
+  bool depth_slices = false;
+  bool ms_slice_resolve = false;
+  bool edram_inherit = false;
+  bool scanout_handover = false;
+  bool depth_handover_sampled = false;
+  bool depth_read_layout = false;
+  bool resolve_keeps_target = false;
+  bool present_no_pow = false;
+  bool present_texel_load = false;
+  bool gamma_upload_once = false;
+  bool depth_handover_readonly = false;
+  bool depth_resolve_skip_unread = false;
 };
 extern Latched g_latched;
 extern std::atomic<bool> g_latched_ready;
@@ -125,6 +146,10 @@ std::filesystem::path NextToExecutable(const std::string &path);
 // Switch (std::thread::detach throws there, and std::thread cannot choose its stack).
 void StartLongLivedThread(void (*fn)(), size_t stack_bytes);
 
+// Port 431 (Theft4-NX; renut_name_host_threads): names the calling host thread for the CPU profiler and the named
+// thread tables (switch_thread_priorities, _cores), after its own priority and core; nothing off the Switch or with the
+// key off.
+void NameHostThread(const char *name);
 // On the render thread, as it starts (backend/render_thread.cpp).
 void OnRenderThreadStart();
 // ssasr-nx (2026-11-27, the thread batch T1): on the submit worker, as it starts: the render thread's priority, pinned
@@ -302,7 +327,9 @@ extern std::atomic<uint64_t> g_words_viewed, g_words_copied;
 }
 // vivapinata-nx (2026-11-12, vivapinata_depth_resolve_skip_unread, A/B 156; port 115): left out (0), drawn late from an
 // unchanged source (1), drawn late from newer content or not at all (2).
-bool DepthResolveSkipUnreadOn();
+[[gnu::always_inline]] inline bool DepthResolveSkipUnreadOn() {
+  return Latch().depth_resolve_skip_unread && g_ab_off_plain != 156;
+}
 void CountDepthResolveSkip(int what);
 // banjo_deko3d_draw_resolves (2026-10-18): colour resolves drawn instead of copied on deko3d.
 [[gnu::always_inline]] inline bool DrawResolvesOn() { return Latch().draw_resolves; }
@@ -366,6 +393,7 @@ bool SmaaOn();
 int SmaaQuality();
 double SmaaThreshold();
 std::string SmaaAfterPsList();
+std::string SmaaAlsoAfterPsList();  // ssasr-nx (2026-12-01): banjo_renut_smaa_also_after_ps
 int32_t SmaaCompareSeconds();  // banjo_renut_diag_smaa_compare_s
 void CountSkinOnce(uint32_t kind);
 // 2026-10-20: a texture bind whose fetch constant has an exponent adjust (not applied by Renut).
@@ -448,28 +476,30 @@ void CountFetchAlignment(bool aligned);
 // taken image, 5 contents lost (none expected).
 [[gnu::always_inline]] inline bool DepthHandOverOn() { return Latch().depth_handover; }
 // banjo-nx (2026-10-28, GPU block): banjo_deko3d_depth_handover_readonly (A/B 64).
-bool DepthHandOverReadOnlyOn();
+[[gnu::always_inline]] inline bool DepthHandOverReadOnlyOn() {
+  return Latch().depth_handover_readonly && g_ab_off_plain != 64;
+}
 // kameo-nx (2026-11-03, the GPU round from the third console run; docs/kameo-notes.md). A/B targets 73-79.
-bool ColorHandOverOn();          // banjo_deko3d_color_handover (73)
+[[gnu::always_inline]] inline bool ColorHandOverOn() { return Latch().color_handover && g_ab_off_plain != 73; }
 // blur-nx (2026-11-10/11, port 76): its renderer fixes, A/B targets 211-221 (210 and 214 not ported).
-bool ExpandAliasOn();            // blur_renut_expand_alias (211, blur-nx)
-bool ResolveKeepDestOn();        // blur_renut_resolve_keep_dest (212, blur-nx)
-bool OcclusionQueriesOn();       // blur_renut_occlusion_queries (213, blur-nx)
-bool StackSurfaceHeadersOn();    // blur_renut_stack_surface_headers (215, blur-nx)
-bool SampleGridResolveOn();      // blur_renut_sample_grid_resolve (216, blur-nx)
-bool SurfaceSizeGuardOn();       // blur_renut_surface_size_guard (217, blur-nx)
-bool WipeOverwrittenOn();        // blur_renut_wipe_overwritten (218, blur-nx)
-bool ResolveExpBiasOn();         // blur_renut_resolve_exp_bias (219, blur-nx)
-bool DepthSlicesOn();            // ssasr_renut_depth_slices (ssasr-nx): depth resolves into a stacked texture's slices
-bool EdramInheritOn();           // blur_renut_edram_inherit (220, blur-nx)
-bool MsSliceResolveOn();         // blur_renut_ms_slice_resolve (221, blur-nx)
-bool ScanOutHandOverOn();        // banjo_deko3d_scanout_handover (74)
-bool DepthHandOverSampledOn();   // banjo_deko3d_depth_handover_sampled (75)
-bool DepthReadLayoutOn();        // banjo_deko3d_depth_read_layout (76)
-bool ResolveKeepsTargetOn();     // banjo_deko3d_resolve_keeps_target (77)
-bool PresentNoPowOn();           // banjo_renut_present_no_pow (78)
-bool PresentTexelLoadOn();       // banjo_renut_present_texel_load (79)
-bool GammaUploadOnceOn();        // banjo_renut_gamma_upload_once
+[[gnu::always_inline]] inline bool ExpandAliasOn() { return Latch().expand_alias && g_ab_off_plain != 211; }
+[[gnu::always_inline]] inline bool ResolveKeepDestOn() { return Latch().resolve_keep_dest && g_ab_off_plain != 212; }
+[[gnu::always_inline]] inline bool OcclusionQueriesOn() { return Latch().occlusion_queries && g_ab_off_plain != 213; }
+[[gnu::always_inline]] inline bool StackSurfaceHeadersOn() { return Latch().stack_surface_headers && g_ab_off_plain != 215; }
+[[gnu::always_inline]] inline bool SampleGridResolveOn() { return Latch().sample_grid_resolve && g_ab_off_plain != 216; }
+[[gnu::always_inline]] inline bool SurfaceSizeGuardOn() { return Latch().surface_size_guard && g_ab_off_plain != 217; }
+[[gnu::always_inline]] inline bool WipeOverwrittenOn() { return Latch().wipe_overwritten && g_ab_off_plain != 218; }
+[[gnu::always_inline]] inline bool ResolveExpBiasOn() { return Latch().resolve_exp_bias && g_ab_off_plain != 219; }
+[[gnu::always_inline]] inline bool DepthSlicesOn() { return Latch().depth_slices; }
+[[gnu::always_inline]] inline bool EdramInheritOn() { return Latch().edram_inherit && g_ab_off_plain != 220; }
+[[gnu::always_inline]] inline bool MsSliceResolveOn() { return Latch().ms_slice_resolve && g_ab_off_plain != 221; }
+[[gnu::always_inline]] inline bool ScanOutHandOverOn() { return Latch().scanout_handover && g_ab_off_plain != 74; }
+[[gnu::always_inline]] inline bool DepthHandOverSampledOn() { return Latch().depth_handover_sampled && g_ab_off_plain != 75; }
+[[gnu::always_inline]] inline bool DepthReadLayoutOn() { return Latch().depth_read_layout && g_ab_off_plain != 76; }
+[[gnu::always_inline]] inline bool ResolveKeepsTargetOn() { return Latch().resolve_keeps_target && g_ab_off_plain != 77; }
+[[gnu::always_inline]] inline bool PresentNoPowOn() { return Latch().present_no_pow && g_ab_off_plain != 78; }
+[[gnu::always_inline]] inline bool PresentTexelLoadOn() { return Latch().present_texel_load && g_ab_off_plain != 79; }
+[[gnu::always_inline]] inline bool GammaUploadOnceOn() { return Latch().gamma_upload_once; }
 // The colour hand-over's counts, as CountHandOver's: 0 not drawn, 1 binds of an image, 2 taken at a whole clear, 3 drawn after
 // all, 4 of them from a taken image, 5 lost, 7 drawn for a draw writing the target, 8 for a draw sampling it, 9 other.
 void CountColorHandOver(int what);

@@ -9,6 +9,7 @@
  * packets, which N&B's D3D writes into the ring, are left out.
  */
 #include "renut_engine/gpu/d3d/d3d_native.h"
+#include <rex/latched_switch.h>  // port 459
 #include "renut_engine/gpu/ssasr_host50.h"  // ssasr-nx (2026-11-26, batch 4)
 #include "renut_engine/gpu/host_batch.h"  // blur-nx (2026-11-18, the Renut host batch: the census's #35)
 
@@ -597,7 +598,40 @@ void SsBorderColor(Device d, u32 s, u32 v) {  // 0x82636B90
 // MagFilter (filter at dword 3 bits 19-20, aniso flag at dword 4 bit 10) and
 // MinFilter (21-22, flag at 11); the aniso filter (dword 3 bits 25-27) is set
 // while either is anisotropic.
+// ssasr-nx (2026-11-28, the heavy scenes' host top 10, ssasr_renut_host50 N61): 98 % of the sampler state calls change
+// nothing (the census), SsFilter 0.51 ms a frame of the game thread in the heavy windows. Its result is a function of
+// v, mag, the fetch words 3 and 4, the anisotropy byte and the Z filter byte, and it is idempotent (applying the same v
+// to its own output gives that output). So a call with the same v and mag as this sampler's last, finding the words
+// it left and the same two bytes, would write nothing: only its dirty tag (as the original always sets it). Per touch
+// slot (a device is drawn by one thread at a time), mag and min apart.
+struct SsFilterMemo {
+  u32 v = ~0u;
+  u32 dword3 = 0;
+  u32 dword4 = 0;
+  u8 aniso = 0;
+  u8 z = 0;
+  bool valid = false;
+};
+SsFilterMemo g_ssfilter_memo[kTouchSlots][2][26];
 void SsFilter(Device d, u32 s, u32 v, bool mag) {  // 0x821FE308 / 0x821FE3D0
+  const bool memo_on = ::ssasr::host50::On(::ssasr::host50::N(61)) && d.slot - 1 < kTouchSlots - 1 && s < 26;  // (a slot of its own)
+  SsFilterMemo *memo = memo_on ? &g_ssfilter_memo[d.slot][mag ? 1 : 0][s] : nullptr;
+  if (memo && memo->valid && memo->v == v && memo->dword4 == d.W(Fetch(s, 4)) && memo->dword3 == d.W(Fetch(s, 3)) &&
+      memo->aniso == d.B(kMaxAnisotropy + s) && memo->z == d.B(kZFilter + s)) {
+#if defined(__SWITCH__)
+    d.Dirty(kPendingFetch, FetchBit(s));
+    return;
+#else
+    static uint64_t checked = 0;  // PC: the full computation below runs anyway and must leave the words as they are
+    ++checked;
+#endif
+  }
+#if !defined(__SWITCH__)
+  const bool memo_hit = memo && memo->valid && memo->v == v && memo->dword4 == d.W(Fetch(s, 4)) &&
+                        memo->dword3 == d.W(Fetch(s, 3)) && memo->aniso == d.B(kMaxAnisotropy + s) &&
+                        memo->z == d.B(kZFilter + s);
+  const u32 hit_d3 = d.W(Fetch(s, 3)), hit_d4 = d.W(Fetch(s, 4));
+#endif
   const u32 anisotropic = v >> 2;
   const u32 dword4 = d.W(Fetch(s, 4));
   const u32 other = Extract(dword4, mag ? 11 : 10, 1);
@@ -633,6 +667,23 @@ void SsFilter(Device d, u32 s, u32 v, bool mag) {  // 0x821FE308 / 0x821FE3D0
   d.SetW(Fetch(s, 3), dword3);
   d.SetW(Fetch(s, 4), (new4 & ~3u) | ZFilterBits(dword3, d.B(kZFilter + s)));
   d.Dirty(kPendingFetch, FetchBit(s));
+#if !defined(__SWITCH__)
+  if (memo_hit && (d.W(Fetch(s, 3)) != hit_d3 || d.W(Fetch(s, 4)) != hit_d4)) {
+    static bool said = false;
+    if (!said) {
+      said = true;
+      REXLOG_ERROR("[d3d] SsFilter's memo (N61) would have skipped a change: sampler {} value {} mag {}", s, v, mag);
+    }
+  }
+#endif
+  if (memo) {
+    memo->v = v;
+    memo->dword3 = d.W(Fetch(s, 3));
+    memo->dword4 = d.W(Fetch(s, 4));
+    memo->aniso = d.B(kMaxAnisotropy + s);
+    memo->z = d.B(kZFilter + s);
+    memo->valid = true;
+  }
 }
 void SsMagFilter(Device d, u32 s, u32 v) {
   SsFilter(d, s, v, true);
@@ -1165,7 +1216,8 @@ void TagResourceFence(Device device, u32 resource, bool read_fence) {
   } else {
     // asura-nx (asura_renut_set_texture_null_clears_fetch): SetTexture(NULL) clears the fetch constant's type
     // (invalid), so the slot reads as unbound.
-    static const bool clears_fetch = REXCVAR_QUERY(bool, asura_renut_set_texture_null_clears_fetch);
+    static std::atomic<int8_t> clears_fetch_latch{0};  // port 459: latched without a guard
+    const bool clears_fetch = ::rex::LatchedFlag(clears_fetch_latch, [&] { return bool(REXCVAR_QUERY(bool, asura_renut_set_texture_null_clears_fetch)); });
     if (clears_fetch) [[unlikely]] {
       device.SetW(Fetch(sampler, 0), device.W(Fetch(sampler, 0)) & ~3u);
       device.Dirty(kPendingFetch, FetchBit(sampler));

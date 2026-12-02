@@ -2,9 +2,18 @@
 // display's (ui_scale.cpp).
 #pragma once
 
+#include <cstdint>
+
 namespace renut::gpu {
 
 struct HostSurface;
+}  // namespace renut::gpu
+namespace plume {
+struct RenderRect;
+struct RenderFramebuffer;
+enum class RenderFormat;
+}
+namespace renut::gpu {
 
 // Right after the frame's final composite into 'surface' (and SMAA): notes the composite (gameplay frames draw the 3D
 // image at the internal resolution) and, when the surface is at another scale than the display's, scales its image into
@@ -17,5 +26,10 @@ bool UiScaleAfterCompositeLocked(HostSurface *surface);
 // it (nearest texel; the stencil 0) and redirects the rest of the frame's lookups of it there. The UI depth target, or
 // nullptr (no redirect this frame, a multisampled depth target, ...). The caller binds its state again.
 HostSurface *UiDepthAfterCompositeLocked(HostSurface *depth);
+// ssasr-nx (2026-12-01, ssasr_ui_depth_partial): the same pass in parts (ui_scale.cpp).
+HostSurface *UiDepthPassLocked(HostSurface *depth, bool begin, const plume::RenderRect *rects, uint32_t rect_count);
+// ssasr-nx (2026-12-01, ssasr_cascade_layers): the pass one to one into 'fb' from the float texture in 'source_slot'.
+bool UiDepthCopyLocked(plume::RenderFramebuffer *fb, plume::RenderFormat depth_format, uint32_t source_slot, uint32_t w,
+                       uint32_t h);
 
 }  // namespace renut::gpu

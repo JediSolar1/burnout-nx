@@ -14,11 +14,26 @@
 #define HAVE_MMAP 0
 #undef HAVE_SYSCONF
 #define HAVE_SYSCONF 0
-
-/* burnout-nx (2026-11-29): the WMA 1/2 decoders, for the XMP title playlists' songs (sdk/src/audio/wma_music.cpp;
- * Burnout Revenge's EA Trax are WMA 2). The Windows header has WMA 2 on; Linux/aarch64's had both off, so the
- * Switch build had no WMA decoder. wmadec.c and what it selects (mdct, sinewin, wma_freqs) are built already. */
-#undef CONFIG_WMAV1_DECODER
-#define CONFIG_WMAV1_DECODER 1
+/* hexic2-nx (2026-11-04): WMA v2, the music of both Hexic games (audio/wma_player.cpp). The Linux header has it off, the Windows one on;
+ * its sources are already built, and WMA Pro already selects what it needs (mdct, sinewin, wma_freqs). */
 #undef CONFIG_WMAV2_DECODER
 #define CONFIG_WMAV2_DECODER 1
+/* pgr3-nx (2026-12-01): MP3, Project Gotham Racing 3's front-end music in title playlists (audio/wma_player.cpp's
+ * PlayMpegAudio). On in the Windows header; the MPEG audio sources are already built (sdk/thirdparty/CMakeLists.txt),
+ * and ffmpeg-overlay's codec and parser lists name these decoders and the parser under their flags. */
+#undef CONFIG_MPEGAUDIO
+#define CONFIG_MPEGAUDIO 1
+#undef CONFIG_MPEGAUDIODSP
+#define CONFIG_MPEGAUDIODSP 1
+#undef CONFIG_MPEGAUDIOHEADER
+#define CONFIG_MPEGAUDIOHEADER 1
+#undef CONFIG_MP3FLOAT_DECODER
+#define CONFIG_MP3FLOAT_DECODER 1
+#undef CONFIG_MP3_DECODER
+#define CONFIG_MP3_DECODER 1
+#undef CONFIG_MPEGAUDIO_PARSER
+#define CONFIG_MPEGAUDIO_PARSER 1
+/* burnout-nx (2026-11-29): WMA 1 as well, for the XMP title playlists' songs (Burnout Revenge's EA Trax are WMA 2;
+ * the base has WMA 2 on since hexic2-nx). */
+#undef CONFIG_WMAV1_DECODER
+#define CONFIG_WMAV1_DECODER 1

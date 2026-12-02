@@ -24,7 +24,9 @@ try:
 except ImportError:
     import xxhash_compat as xxhash
 
-SHADER_MAGIC = re.compile(rb"\x10\x2a[\x0e\x11]", re.S)
+# Port 410 (itc-nx's universal fix 03): XDK 2.0.3215's containers are 0x102A0Exx (Import Tuner Challenge), and
+# 0x102A10xx is taken too; 0x102A11xx as before.
+SHADER_MAGIC = re.compile(rb"\x10\x2a[\x0e\x10\x11]", re.S)
 
 
 def find_shader_headers(data, aligned=True):

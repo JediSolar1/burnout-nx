@@ -17,7 +17,7 @@ namespace ssasr::host50 {
 // The ideas: batch 4's 1-50; batch 5's host ideas H2-H90 as 100 + H, its codegen and game ideas C1-C100 as 200 + C,
 // the ideas found on the way N1-N50 as 300 + N (out/batch5_plan.md). Every number is on by default unless
 // ssasr_renut_host50_off lists it.
-constexpr int kItems = 351;
+constexpr int kItems = 400;  // ssasr-nx (2026-11-28): room for N51-N99 (the heavy scenes' host batch)
 constexpr int H(int n) { return 100 + n; }
 constexpr int C(int n) { return 200 + n; }
 constexpr int N(int n) { return 300 + n; }

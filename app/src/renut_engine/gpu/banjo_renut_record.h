@@ -78,6 +78,7 @@ namespace detail {
 void PushUniform(uint64_t address, uint32_t uboSize, uint32_t offset, const void *data, uint32_t size);
 void BindUniform(uint32_t slot, uint64_t address, uint32_t size);
 void BindStorage(uint32_t slot, uint64_t address, uint32_t size);
+void BindComputeImage(uint32_t binding, const plume::RenderDescriptorSet *set, uint32_t descriptorIndex);  // ssasr-nx
 void SetSharedWords(const void *cpu, uint32_t size);
 void SharedLinesWritten(uint32_t lines);
 void BindFragmentTextures(uint32_t first, const uint32_t *slots, uint32_t count);
@@ -85,6 +86,7 @@ void BindMemExport(const plume::RenderBuffer *buffer);
 void BindFetchData(uint64_t address, uint32_t size);
 void FlushL2();
 void DiscardNextDraw();
+void InvalidateZcull();  // port 426
 void SetSampleMask(uint32_t mask);
 void SetNextPrimitive(uint32_t primitive);
 void BufferWait(uint32_t invalidate, bool countsAsBufferWait);
@@ -121,6 +123,15 @@ inline bool BindStorage(plume::RenderCommandList *cmd, uint32_t slot, uint64_t a
     return true;
   }
   return plume::Deko3DBindStorage(cmd, slot, address, size);
+}
+// ssasr-nx (2026-12-01, the compute scan-out): plume::Deko3DBindComputeImage, recorded on the proxy (a cast of the proxy
+// to plume's list wrote into the recorder: the first console runs' crashes).
+inline void BindComputeImage(plume::RenderCommandList *cmd, uint32_t binding, const plume::RenderDescriptorSet *set,
+                             uint32_t descriptorIndex) {
+  if (cmd == g_proxy)
+    detail::BindComputeImage(binding, set, descriptorIndex);
+  else
+    plume::Deko3DBindComputeImage(cmd, binding, set, descriptorIndex);
 }
 inline bool SetSharedWords(plume::RenderCommandList *cmd, const void *cpu, uint32_t size) {
   if (cmd == g_proxy) {
@@ -167,6 +178,14 @@ inline void DiscardNextDraw(plume::RenderCommandList *cmd) {
     detail::DiscardNextDraw();
   else
     plume::Deko3DDiscardNextDraw(cmd);
+}
+// Port 426 (Theft4-NX): a plume call that takes the command list goes through here, so with the command stage on it is
+// recorded for the stage (calling plume on the proxy casts the recorder to a deko3d list: Theft4-NX's U31 crash).
+inline void InvalidateZcull(plume::RenderCommandList *cmd) {
+  if (cmd == g_proxy)
+    detail::InvalidateZcull();
+  else
+    plume::Deko3DInvalidateZcull(cmd);
 }
 inline void SetSampleMask(plume::RenderCommandList *cmd, uint32_t mask) {
   if (cmd == g_proxy)
