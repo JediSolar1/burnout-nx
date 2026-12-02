@@ -482,3 +482,41 @@ game pauses the song on its pausing screens (`sub_822ADD90` with +776 = 2, an XM
   the constant file holds its six vertices and the matrix that maps them into the texture. Read at start from the
   player's bundle, untiled with the SDK's `GetTiledOffset2D`, made a texture by the pages: LT beside PLAYBACK and in
   the prompts, A and B in the prompts. Nothing of the texture is in the repository or the NRO.
+
+## Guaranteed tail calls need an undo before the passes run twice (2026-12-02, base sync)
+
+- **Seen:** the first PC build after the base sync (ports 394 to 512) stopped in five `banjo_hot_shard_N.cpp` files:
+  `REX_MUSTTAIL return { REX_CARD_FLUSH(); f_sub_X(...); if (s.Stopped()) return; }` in `app/generated/hot/*.h`, which
+  is not C++.
+- **Cause:** `tools/tail_calls.py` (base port 469) is the last post-codegen step and rewrites a call in tail position
+  to `REX_MUSTTAIL return sub_X(ctx, base);`. The code generator leaves a module's files alone when its inputs did not
+  change ("Codegen summary: 0 written ... 1 module(s) up to date"), but `tools/post_codegen.py` still runs. On that
+  second run every earlier step saw the tail-call text, and `localize_native.py` replaced the call inside it as if it
+  were a plain statement. Every other late rewrite had a `--restore` that `post_codegen.py` runs first; this one had
+  none.
+- **Fix:** `tail_calls.py --restore` (the exact reverse: the call and `return;` on two lines), run first of all in
+  `post_codegen.py`. Checked: restore then rewrite gives byte-identical files (10 generated files, 109 tail calls);
+  the full pass then reported 1059 tail calls taken out and put back. `tools/tests/tail_calls_test.py` passes.
+- **When it bites:** any second full post-codegen run on a tree whose generator inputs did not change, for example
+  after adding a hook (a new `app/src` file) or after a stopped build. A fresh checkout's first build does not show it.
+
+## The base's presentation-interval call needs a definition in the port's keys file (2026-12-02)
+
+Base ports 484 to 504 made the renderer's CreateDevice and Reset hooks call `renutSetPresentationInterval`, which the
+base defines in its game keys file (`katamari_keys.cpp`) for a new `frame_cap = "Game"`. This port's keys file is its
+own (`app/src/burnout_keys.cpp`), so the merge brought the calls and not the definition: every file compiled and the
+link failed on that one symbol. The port now defines it to record and log the interval only. `frame_cap` keeps its
+0.4.2 meaning ("Off" or a number); taking "Game" as a setting changes pacing and is for a console comparison to
+decide. After a base sync, link before assuming the merge is whole: a missing definition shows only there.
+
+## The port's pages cannot be seen in the PC build (2026-12-02)
+
+On PC the program is built with a Dear ImGui of its own for reNut's overlay (`app/src/renut_engine/gpu/gpu.cmake`:
+the copy compiled into the executable takes precedence over the SDK's). The game menu and the port's pages
+(`game_menu.cpp`, `burnout_mod_pages.cpp`) are app sources, so their `ImGui::` calls reach that copy, while the
+SDK's drawer records the frame of the SDK's copy. Measured with the base's overlay counters, now also logged by the
+pages (`[pages] frame N of this opening ... overlay:`): 1,408 frames recorded, 0 with draws, 0 presented, while
+the MODS page was open and answering keys. With the game's own menus hidden under a page, the window is black.
+The Switch build has one copy and is not affected. So on PC a page's behaviour is tested by its log lines
+(`mod_pages_test_open`, `mod_pages_test_open_at`, `mod_pages_test_keys`), and its look only in the emulator or
+on the console.

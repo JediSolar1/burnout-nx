@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Burnout Revenge for Switch: web installer</title>
+  <meta name="description" content="Makes the Nintendo Switch package of the burnout-nx port from your own copy of Burnout Revenge, in your browser.">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css?v=__SITE_VERSION__">
+</head>
+<body>
+<main>
+  <header>
+    <p class="title">Burnout Revenge</p>
+    <h1><span class="tag">Nintendo Switch</span> installer</h1>
+    <p class="lead">Builds the <strong>Nintendo Switch</strong> package of <strong>Burnout Revenge</strong> from your own
+      <strong>Xbox 360</strong> copy. Everything runs in <strong>this browser</strong>: your game files are never uploaded.</p>
+    <p class="badges"><span class="badge" id="version">Loading the release list...</span> <span class="badge muted" id="commit" hidden></span></p>
+  </header>
+
+  <div class="banner bad" id="reload" hidden>A newer version of this page has been published. <button type="button" id="reload-button">Reload</button></div>
+  <div class="banner" id="compat" hidden></div>
+
+  <section id="step-game">
+    <h2><span class="n">1</span> Select your game files</h2>
+    <p>Choose <strong>one</strong> of these:</p>
+    <div class="choices">
+      <label class="button" for="iso">Choose a disc image (.iso)</label>
+      <label class="button" for="folder">Choose an extracted game folder</label>
+    </div>
+    <input id="iso" type="file">
+    <input id="folder" type="file" webkitdirectory>
+    <details class="help">
+      <summary>Which files do I need?</summary>
+      <ul>
+        <li><strong>A disc image:</strong> a plain Xbox 360 <code>.iso</code> of your Burnout Revenge disc. XGD2 and XGD3 images and
+          rebuilt game-partition images all work.</li>
+        <li><strong>An extracted folder:</strong> the folder that holds <code>default.xex</code> and the game's folders
+          (<code>data</code>, <code>fe</code>, <code>ovid</code>, <code>tracks</code> and so on). Choosing the folder above it also works.</li>
+        <li><strong>Supported version:</strong> Burnout Revenge for Xbox 360 (title <code>454107DC</code>), the edition the port
+          was made from (executable 0.0.0.4, the North American disc). Every address in the port belongs to that one
+          <code>default.xex</code>, so other editions are refused.</li>
+        <li><strong>Not supported:</strong> zip, 7z or RAR archives (extract them first), Games on Demand or other Xbox Live
+          packages, CCI/CSO images, the original Xbox's Burnout 3, and the PlayStation versions.</li>
+      </ul>
+    </details>
+    <div class="chosen" id="chosen">Nothing chosen yet.</div>
+    <div class="detected" id="detected" hidden></div>
+  </section>
+
+<section id="step-variant">
+  <h2><span class="n">2</span> Build edition</h2>
+  <label class="option">
+    <input type="radio" name="variant" value="general" checked>
+    <span>
+      <strong>General Release</strong>
+      <em class="tag">Recommended</em><br>
+      <span class="muted">
+        For playing. No log files, no frame-rate counter, no profiling.
+      </span>
+    </span>
+  </label>
+  <label class="option disabled">
+    <input type="radio" name="variant" value="tester" disabled>
+    <span><strong>Tester</strong> <em class="tag">Future planned</em><br>
+      <span class="muted">Planned for a future release. Not available yet.</span></span>
+  </label>
+  <p class="note" id="variant-note"></p>
+</section>
+
+  <section id="step-options">
+    <h2><span class="n">3</span> Choose optional settings</h2>
+    <fieldset>
+      <legend>Compression</legend>
+      <label class="option" id="lz4-row"><input type="radio" name="compression" value="lz4" checked>
+        <span><strong>Pack game data (LZ4)</strong> <em class="tag">Recommended</em><br>
+          <span class="muted">Packs the track, menu and texture data the way the port's own packer does, saving about 270 MB.
+            The port reads them as the originals. This takes about a minute longer and uses every CPU core.</span></span></label>
+      <label class="option"><input type="radio" name="compression" value="off">
+        <span><strong>No compression</strong><br>
+          <span class="muted">The game's files as they are on the disc, about 3.9 GB. Fastest, and works with every port build.</span></span></label>
+    </fieldset>
+    <fieldset>
+      <legend>Movies</legend>
+      <label class="option" id="movies-row"><input type="checkbox" id="movies">
+        <span><strong>Re-encode movies to H.265</strong> <em class="tag">Experimental</em><br>
+          <span class="muted" id="movies-text">Converts the 68 movies to H.265 at 65 % of their bitrate, which the Switch's video
+            hardware plays. Saves about 0.8 GB more, but takes much longer (often 20 to 60 minutes) and needs a browser with an H.265
+            encoder (Chrome or Edge with a recent graphics card). Each new movie is checked, and one that fails stays as it was.
+            Unlike the port's own tool, this page cannot measure picture quality. Untested on a console.</span></span></label>
+    </fieldset>
+    <fieldset>
+      <legend>Mods</legend>
+      <div id="mods-list"></div>
+      <p class="note" id="mods-note">Choose your game files to see the mods this release offers.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Shader cache</legend>
+      <label class="option disabled" id="shader-cache-row"><input type="checkbox" id="shader-cache" disabled>
+        <span><strong>Precompiled shader cache</strong> <em class="tag">Coming later</em><br>
+          <span class="muted">Would let the game start with no shader compile pauses in the first races. Not available
+            yet: the cache has to be made and tested with the release's exact program first. Nothing is added to the
+            package for it today, and the game makes its own cache on the console as you play.</span></span></label>
+    </fieldset>
+    <details class="advanced" id="advanced">
+      <summary>Advanced options</summary>
+      <div class="adv-block" id="release-row" hidden>
+        <label for="release-select"><strong>Port release</strong></label>
+        <select id="release-select"></select>
+      </div>
+      <div class="adv-block">
+        <strong>Program (NRO)</strong>
+        <label class="option" id="nro-hosted-row"><input type="radio" name="nro" value="hosted" checked>
+          <span>Download the precompiled NRO <span class="muted" id="nro-hosted-note"></span></span></label>
+        <label class="option"><input type="radio" name="nro" value="file">
+          <span>Use an NRO file I already have <span class="muted">(one you were given or compiled yourself. It must be the
+            release's exact file, which this page checks by its SHA-256.)</span></span></label>
+        <div id="nro-file-row" hidden>
+          <label class="button small" for="nro-file">Choose burnout-nx.nro</label>
+          <input id="nro-file" type="file" accept=".nro">
+          <div class="detected" id="nro-detected" hidden></div>
+        </div>
+        <div class="detected warn" id="nro-link" hidden></div>
+        <p class="note">Compiling an NRO yourself takes a full development setup and a few hours. See the port's
+          <code>BUILDING.md</code>. This page never compiles anything.</p>
+      </div>
+      <div class="adv-block">
+        <strong>Where the package goes</strong>
+        <label class="option"><input type="radio" name="output" value="zip" checked>
+          <span>Download a ZIP <em class="tag">Reliable</em> <span class="muted">You extract it to the root of your SD card.</span></span></label>
+        <label class="option" id="dir-row"><input type="radio" name="output" value="dir">
+          <span>Write straight to an SD card or folder <span class="muted" id="dir-note">(Chrome or Edge on a computer.
+            Choose the root of the SD card. About 3.9 GB is written.)</span></span></label>
+      </div>
+    </details>
+  </section>
+
+  <section id="step-create">
+    <h2><span class="n">4</span> Create the Switch package</h2>
+    <p class="flow">Installing for the first time:</p>
+    <button id="create" class="primary big" type="button" disabled>Create Switch Package</button>
+    <p class="flow">Already installed, and you only want this version's program, settings and chosen mods
+      (<code>burnout-nx.nro</code>, <code>renut.toml</code>, <code>mods/</code>; your <code>game_root</code>, your songs and
+      your mod settings stay as they are):</p>
+    <button id="update" type="button" disabled>Create update package</button>
+    <p class="note" id="create-note">Choose your game files first.</p>
+    <ol class="stages" id="stages" hidden>
+      <li data-stage="program">Checking the program (NRO)</li>
+      <li data-stage="write">Writing the package</li>
+      <li data-stage="verify">Checking the package</li>
+    </ol>
+    <div class="progress-row" id="progress-row" hidden>
+      <progress id="bar" max="1"></progress><span id="percent"></span>
+    </div>
+    <div class="status" id="status" role="status" aria-live="polite"></div>
+    <details class="logs" id="logs">
+      <summary>Logs</summary>
+      <div class="log-tools">
+        <button type="button" class="small" id="copy-log">Copy logs</button>
+        <button type="button" class="small" id="save-log">Save logs</button>
+      </div>
+      <div id="log" role="log"></div>
+    </details>
+  </section>
+
+  <section id="step-done">
+    <h2><span class="n">5</span> Copy it to your Switch</h2>
+    <div class="detected" id="result" hidden></div>
+    <div id="verify-zip" hidden>
+      <p><strong>Check the downloaded ZIP before you copy it.</strong> When the download has finished, choose the file
+        here. This page reads it back and confirms every file is complete.</p>
+      <label class="button" for="zip-file">Check the downloaded ZIP</label>
+      <input id="zip-file" type="file" accept=".zip">
+      <div class="progress-row" id="vprogress-row" hidden><progress id="vbar" max="1"></progress><span id="vpercent"></span></div>
+      <div class="detected" id="zip-result" hidden></div>
+    </div>
+    <ol>
+      <li><strong>ZIP:</strong> extract the ZIP to the <strong>root</strong> of your SD card, merging its <code>switch</code> folder
+        with the one already there. <strong>Folder:</strong> if you wrote to a folder other than the SD card, copy its
+        <code>switch</code> folder to the card's root.</li>
+      <li>Check that the card now has <code>switch/burnout-nx/burnout-nx.nro</code>, <code>switch/burnout-nx/renut.toml</code> and
+        <code>switch/burnout-nx/game_root/default.xex</code>.</li>
+      <li>On the Switch, open the homebrew menu in <strong>application mode</strong> (hold <strong>R</strong> while you start any
+        installed game) and start <strong>Burnout Revenge</strong>. The applet (album) mode does not give the game enough memory.</li>
+      <li>Settings are in <code>switch/burnout-nx/renut.toml</code>: <code>frame_cap</code> (<code>"Off"</code>, <code>"30"</code>,
+        <code>"60"</code>), the language and the picture height. The port's own menu opens when you hold A+B+X+Y+L+R together.</li>
+      <li id="mods-li" hidden><strong>Mods:</strong> the package has <code>switch/burnout-nx/mods/</code>. A mod is switched on or
+        off in the game under <strong>Pause, Options, MODS</strong>, and a change takes effect at the next start. Jukebox:
+        put your own FLAC or WAV songs in <code>switch/burnout-nx/mods/jukebox/custom_tracks/</code>.</li>
+      <li id="tester-li" hidden><strong>Tester:</strong> after playing, with the game closed, send the newest
+        <code>logs/renut_NNN.log</code>, <code>logs/rex/rex_profile.log</code>, <code>logs/rex/rex_stderr.log</code> and
+        <code>deko3d.log</code> from <code>switch/burnout-nx/</code>, with a few words on what you played and where it slowed
+        down. Delete <code>logs/rex/stacks_profile.flag</code> to turn stack sampling off.</li>
+      <li>Updating later: delete the old <code>switch/burnout-nx/game_root</code> folder before copying a new package. A file
+        left there from another compression setting would be read instead of the new one.</li>
+    </ol>
+  </section>
+
+  <section id="step-browser">
+    <h2>Browser support</h2>
+    <ul>
+      <li><strong>Best:</strong> Chrome or Edge on a Windows, macOS or Linux computer. They do everything on this page, including
+        writing straight to the SD card.</li>
+      <li><strong>Also works:</strong> Firefox. Use the ZIP download.</li>
+      <li><strong>Not suitable:</strong> phones and tablets, and private or incognito windows (some block the download helper).
+        Safari is not tested.</li>
+      <li>You need about 4 GB free where the ZIP is downloaded. Keep this tab open and in front until it finishes. A
+        background tab can be slowed down.</li>
+    </ul>
+  </section>
+
+  <footer>
+    <p class="source">
+      <a href="https://github.com/JediSolar1/burnout-nx" target="_blank" rel="noopener">Source code</a>
+      <a href="https://github.com/JediSolar1/burnout-nx/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/JediSolar1/burnout-nx-installer" target="_blank" rel="noopener">Installer source</a>
+    </p>
+    <p class="legal">burnout-nx is an unofficial fan project. It is not affiliated with, endorsed or sponsored by Electronic Arts,
+      Criterion Games, Microsoft or Nintendo. Burnout is a trademark of Electronic Arts. Nintendo Switch is a trademark of
+      Nintendo. Xbox 360 is a trademark of Microsoft. This site does not host game data: your game is read inside your
+      browser and written only to the package on your computer. You need your own legally obtained copy of the game.</p>
+    <p>Made with <a href="https://github.com/ChanseyIsTheBest/renut_nx_ultimate_installer">renut_nx_ultimate_installer</a>
+      (GPL-3.0, ChanseyIsTheBest and contributors), styled after
+      <a href="https://github.com/R-drg/defjam-sw-installer">defjam-sw-installer</a> (GPL-3.0, R-drg), adapted for burnout-nx. Source code, licence and notices:
+      <a href="./NOTICES.md">NOTICES.md</a>, <a href="./LICENSE">LICENSE</a>. <span id="site-version"></span></p>
+  </footer>
+</main>
+<script type="module" src="./app.js?v=__SITE_VERSION__"></script>
+</body>
+</html>

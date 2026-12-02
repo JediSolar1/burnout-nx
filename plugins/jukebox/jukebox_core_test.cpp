@@ -1,6 +1,7 @@
-// Host test of the Jukebox mod's song choice (sdk/include/rex/kernel/xam/apps/jukebox_core.h, release 0.4.0).
-//   clang++ -O2 -std=c++20 -I sdk/include sdk/tests/jukebox_core_test.cpp -o out/tests/jukebox_core_test.exe
-#include <rex/kernel/xam/apps/jukebox_core.h>
+// PC test of the Jukebox plugin's song choice (plugins/jukebox/jukebox_core.h; release 0.4.0, the plugin's from 0.5.0).
+//   clang++ -O2 -std=c++20 plugins/jukebox/jukebox_core_test.cpp -o out/plugins/test/jukebox_core_test.exe
+// (plugins/test/run_pc_tests.py builds and runs it.)
+#include "jukebox_core.h"
 
 #include <cstdio>
 #include <map>
@@ -8,7 +9,7 @@
 #include <string>
 #include <vector>
 
-using namespace rex::kernel::xam::apps::jukebox;
+using namespace jukebox;
 
 namespace {
 int g_failures = 0;

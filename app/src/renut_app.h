@@ -22,7 +22,7 @@
 #include "profiler/profiler.h"
 #include "profiler/profiler_overlay.h"
 #include "game_menu.h"  // blur-nx (2026-11-18): the game menu (A+B+X+Y+L+R, F8)
-#include "burnout_jukebox.h"  // burnout-nx (2026-11-30)
+#include "burnout_plugins.h"  // burnout-nx (0.5.0): the plugin mods (the Jukebox is one)
 #include "burnout_mod_pages.h"  // burnout-nx (2026-11-30): the JUKEBOX and MODS pages
 #include "burnout_menu_patch.h"
 #include "shader_prep_screen.h"  // S4ep2-XBLA-nx: the "Preparing shaders" screen (s4ep2_prepare_shaders_list)
@@ -169,7 +169,7 @@ public:
         RegisterShaderPrepScreen(drawer);
         // blur-nx (2026-11-18, the user's request): the game menu. Attached for good (its constructor adds it), it
         // asks for no ImGui frame while closed (WantsFrame), so the drawer builds none for it then.
-        mod_pages_ = std::make_unique<burnout::mod_pages::ModPagesDialog>(drawer, [this] { return immediate_drawer(); });  // burnout-nx (2026-11-30)
+        mod_pages_ = std::make_unique<burnout::mod_pages::ModPagesDialog>(drawer, [this] { return immediate_drawer(); }, [this] { return runtime(); });  // burnout-nx (2026-11-30)
         game_menu_ = std::make_unique<blur::GameMenuDialog>(drawer, config_path(), [this] { return runtime(); },
                                                             [this] { return immediate_drawer(); });
 #if !REX_PLATFORM_SWITCH
@@ -301,8 +301,9 @@ public:
 #endif
         // The PGO-instrumented build (BANJO_PGO=generate) saves its counts to pgo/ every 2 minutes (nothing otherwise).
         banjo::pgo::Start();
-        // burnout-nx (2026-11-30): the Jukebox mod, when its mod was loaded at this start (burnout_jukebox.h).
-        burnout::jukebox::Start();
+        // burnout-nx (0.5.0): the plugin mods that are on are loaded (burnout_plugins.h). Until 0.4.2 the Jukebox was
+        // started here, built in.
+        burnout::plugins::Start();
         // Port 395 (Gears-NX): the runtime census's "[census]" lines come with Renut's 10 s line, which the emulated GPU
         // (banjo_renderer = "emulated") never runs: with Renut off and banjo_diag_runtime_census on, a thread of its own
         // reports them every 10 s (CG-13's census of a game on the emulated GPU).
@@ -336,6 +337,7 @@ public:
         // ImGui::IsAnyMouseDown (~GameMenuDialog -> ~ImGuiDialog -> ImGuiDrawer::ClearInput). The game menu first, as
         // Peggle's fix; the overlays the same way. OnDestroy runs this on the UI thread, where the overlay pump records
         // them (app_integration.cpp); port 159's close path runs it on a worker while the UI thread waits for it.
+        burnout::plugins::Shutdown();  // burnout-nx (0.5.0): before the pages they draw into go
         mod_pages_.reset();
         game_menu_.reset();
         profiler_dialog_.reset();

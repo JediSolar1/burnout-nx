@@ -157,6 +157,9 @@ def main():
     # cpu_aggressive (2026-10-16): the late rewrites below change statements the analyses parse (r1l for ctx.r1,
     # REX_LR_WRITE_SAME, computed gotos, hoisted checks): on a tree that was processed before they are taken back out
     # first, so every analysis sees the text it was written for. On a fresh codegen these find nothing.
+    # burnout-nx (2026-12-02): the guaranteed tail calls were the last step of all: out first of all (no step below
+    # knows `REX_MUSTTAIL return sub_X(ctx, base);`; the copies made from it did not compile).
+    run(tool('tail_calls.py'), '--gen', gen, '--restore')
     # blur-nx (2026-11-11, CPU batch 1): the DC ZVA pairs come out before the cards (store_cards.py finds a dcbz by its
     # memset, and tools/localize_native.py knows the memset's store, not REX_DCBZ128).
     run(tool('vec_dcbz_zva.py'), '--gen', gen, '--restore')

@@ -1,0 +1,240 @@
+/*
+ * burnout-nx plugin interface, ABI 1 (2026-12-02, for beta-0.5.0).
+ *
+ * A plugin is native code built apart from the main program and loaded at start from a mod's folder
+ * (mods/<folder>/, manifest mod.ini with kind = plugin). This header is the whole contract between the two. It is C,
+ * so that neither side depends on the other's compiler, C++ library or object layouts.
+ *
+ * What a plugin is NOT: it is not sandboxed. It runs inside the game's process with the game's rights; a faulty
+ * plugin can crash the game and a hostile one can do anything the game can. Install only plugins you trust.
+ *
+ * Rules of the interface
+ *  - Loading: once, at start. Nothing is unloaded while the game runs; switching a plugin on or off needs a restart.
+ *  - The module exports ONE function, bnx_plugin_main (on the Switch it is the module's entry point). It returns the
+ *    plugin's descriptor and must do nothing else: no allocation, no host call (it has no host yet).
+ *  - The host then checks the descriptor (ABI, sizes, id against the manifest) and calls init(host). init returns 0
+ *    for success. Anything else, and the host drops everything the plugin registered and goes on without it.
+ *  - Strings are UTF-8, NUL terminated. A pointer passed across the interface is valid only during the call it is
+ *    passed in, unless a comment says otherwise: the receiver copies what it keeps.
+ *  - Memory: whoever allocates frees. The one exception is file_read, whose buffer the plugin gives back with
+ *    host->free. A plugin never frees a host pointer with its own allocator, nor the reverse.
+ *  - Threads: a plugin makes none of its own. It asks the host (task_run) and uses the host's mutexes. Callbacks may
+ *    arrive on any host thread; each group below says which. A plugin protects its own state.
+ *  - Callbacks must not block for long and must not call back into the same service from inside one of its
+ *    callbacks unless the comment allows it.
+ *  - Compatibility: abi must match exactly. Within one ABI the host structure only grows at its end; a plugin checks
+ *    host->size before it uses a function added later (BNX_HOST_HAS).
+ */
+#ifndef BNX_PLUGIN_H
+#define BNX_PLUGIN_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define BNX_PLUGIN_ABI 1u
+
+/* ---- Small fixed types ------------------------------------------------------------------------------------------ */
+
+enum { BNX_LOG_INFO = 0, BNX_LOG_WARN = 1, BNX_LOG_ERROR = 2 };
+
+typedef struct BnxMutex BnxMutex; /* the host's; opaque */
+
+/* A music file's tags, as the host's decoder reads them. Empty strings where the file has none. */
+typedef struct BnxTrackTags {
+  char title[256];
+  char artist[256];
+  char album[256];
+} BnxTrackTags;
+
+/* What to play when the game starts a song (music.choose). */
+typedef struct BnxSongChoice {
+  uint32_t as_asked;  /* 1: play the game's own song, exactly as without a plugin (the rest is ignored) */
+  uint32_t silence;   /* 1: nothing to play: the player idles until music_reevaluate() */
+  uint32_t mod_file;  /* 1: path is a file in the plugin's own folder (mod-relative); 0: path is a game path */
+  int32_t requested;  /* the game's song number it asked for (filled by the host before choose), -1 if none */
+  char path[1024];
+  char id[192];       /* the plugin's own stable name for the song; handed back in on_song_failed */
+  char title[256];
+  char artist[256];
+  char album[256];
+} BnxSongChoice;
+
+/* The music service's callbacks. All may be called on the game's threads or the audio loader's; none on the audio
+ * mixing thread. choose, current_eligible and has_eligible are called with the player's lock held: they must not call
+ * music_reevaluate (ask for it from another callback or a task instead). */
+typedef struct BnxMusicChooser {
+  uint32_t size; /* sizeof(BnxMusicChooser) */
+  /* One of the game's own songs, as the game lists it (its number, its file, its names). Called once per song. */
+  void (*on_original)(void* user, int32_t number, const char* game_path, const char* title, const char* artist,
+                      const char* album);
+  /* The game starts a song. Fill *out (it arrives zeroed, with as_asked = 1 and requested set). */
+  void (*choose)(void* user, const char* game_path, BnxSongChoice* out);
+  /* The song chosen last could not be opened or decoded. */
+  void (*on_song_failed)(void* user, const char* id, const char* why);
+  /* The player's state after any change. */
+  void (*on_player_state)(void* user, uint32_t playing, uint32_t paused, uint32_t parked);
+  /* May the song playing go on (after the plugin asked for a re-evaluation)? 0: it is replaced by the next choice. */
+  uint32_t (*current_eligible)(void* user);
+  /* Is there anything to play at all? 0: the player parks. */
+  uint32_t (*has_eligible)(void* user);
+  /* A song started (the choice as given, after the host resolved it). */
+  void (*on_song_started)(void* user, const BnxSongChoice* song);
+  /* The game's own on/off switch of one of its songs changed, or was read for the first time (EA TRAX; see
+   * original_enabled). May be NULL. */
+  void (*on_original_enabled)(void* user, int32_t number, uint32_t enabled);
+} BnxMusicChooser;
+
+/* ---- Pages (the plugin's screen in the game's menus) ----------------------------------------------------------- */
+
+enum {
+  BNX_ROW_DIM = 1u << 0,      /* drawn grey (cannot be used) */
+  BNX_ROW_MARK = 1u << 1,     /* a "playing now" mark before the text */
+  BNX_ROW_SELECTOR = 1u << 2, /* footer rows: drawn with < > (Left / Right change it) */
+};
+
+typedef struct BnxPageRow {
+  const char* text;  /* the row's name */
+  const char* tag;   /* a short grey word in the middle column, or NULL */
+  const char* value; /* the right column, or NULL */
+  uint32_t flags;
+} BnxPageRow;
+
+typedef struct BnxPageCard { /* the small "now playing" plate at the bottom left */
+  uint32_t show;
+  const char* heading; /* above the plate */
+  const char* badge;   /* two or three letters in the disc */
+  const char* line[3];
+  const char* corner;  /* a small word in the corner, or NULL */
+} BnxPageCard;
+
+typedef struct BnxPageView {
+  const char* heading_text; /* the three column headings (NULL: none) */
+  const char* heading_tag;
+  const char* heading_value;
+  uint32_t rows;            /* the scrolling list */
+  uint32_t footers;         /* fixed rows under the list (their indexes follow the list's: rows, rows + 1, ...) */
+  const char* empty_text;   /* shown when rows is 0 */
+  const char* note;         /* one line under the footers, or NULL */
+  BnxPageCard card;
+  const char* shortcut_button; /* a game button name ("LT") the page takes as BNX_PAGE_SHORTCUT, or NULL */
+  const char* shortcut_action; /* its prompt ("PLAYBACK") */
+} BnxPageView;
+
+enum { BNX_PAGE_ACTIVATE = 1, BNX_PAGE_LEFT = 2, BNX_PAGE_RIGHT = 3, BNX_PAGE_SHORTCUT = 4, BNX_PAGE_OPENED = 5,
+       BNX_PAGE_CLOSED = 6 };
+
+/* A page. The host draws it and owns the pad while it is open; the plugin only describes it. All three callbacks
+ * come on the host's drawing thread. The strings a callback hands out must stay valid until the next call of any
+ * callback of the same page (the host copies them at once). */
+typedef struct BnxPage {
+  uint32_t size;          /* sizeof(BnxPage) */
+  const char* id;         /* stable, lower case */
+  const char* menu_label; /* the row in the game's Pause > Options, upper case, 14 characters at most */
+  const char* title;      /* under PAUSED, e.g. "[JUKEBOX]" */
+  void* user;
+  void (*view)(void* user, BnxPageView* out);                 /* a few times a second while open */
+  void (*row)(void* user, uint32_t index, BnxPageRow* out);   /* list rows 0..rows-1, then the footers */
+  void (*event)(void* user, uint32_t event, uint32_t index);  /* index: the chosen row (list or footer) */
+} BnxPage;
+
+/* ---- The host ---------------------------------------------------------------------------------------------------- */
+
+typedef void (*BnxTaskFn)(void* user);
+typedef void (*BnxDirFn)(void* user, const char* relative_path, uint64_t size, uint32_t is_dir);
+
+typedef struct BnxHost {
+  uint32_t abi;  /* BNX_PLUGIN_ABI */
+  uint32_t size; /* sizeof(BnxHost) as the host was built */
+  const char* host_name;    /* "burnout-nx" */
+  const char* host_version; /* "0.5.0" */
+  const char* platform;     /* "switch" or "windows" */
+
+  /* Every function below takes the BnxHost it was read from as its first argument: that is how the host knows which
+   * plugin is calling (each plugin is handed its own BnxHost). */
+
+  /* -- Core (any thread) -- */
+  void (*log)(const struct BnxHost* host, int level, const char* text);
+  void* (*alloc)(const struct BnxHost* host, size_t size); /* 16-byte aligned; NULL when out of memory */
+  void (*free)(const struct BnxHost* host, void* p);
+  uint64_t (*time_ms)(const struct BnxHost* host);   /* a steady clock */
+  uint64_t (*random)(const struct BnxHost* host);    /* 64 random bits (for seeds) */
+
+  /* -- Threads -- */
+  BnxMutex* (*mutex_create)(const struct BnxHost* host);
+  void (*mutex_destroy)(const struct BnxHost* host, BnxMutex* m);
+  void (*mutex_lock)(const struct BnxHost* host, BnxMutex* m);
+  void (*mutex_unlock)(const struct BnxHost* host, BnxMutex* m);
+  /* Runs fn(user) once on a host worker thread. 0 when the task could not be queued. Tasks of one plugin run one
+   * at a time, in the order asked. */
+  uint32_t (*task_run)(const struct BnxHost* host, BnxTaskFn fn, void* user);
+
+  /* -- The plugin's own folder (mods/<folder>/). Paths are relative to it, with '/', no "..", no drive or root. -- */
+  /* The whole file. *data is the host's (give it back with free), *size its length. 0 on failure. */
+  uint32_t (*file_read)(const struct BnxHost* host, const char* relative_path, void** data, size_t* size);
+  /* Written beside and renamed over, so a power cut leaves the old file or the new one. Folders are made. */
+  uint32_t (*file_write)(const struct BnxHost* host, const char* relative_path, const void* data, size_t size);
+  /* Every entry under a folder (recursive: 1 = all depths), one call of fn each. 0 when the folder cannot be read. */
+  uint32_t (*dir_list)(const struct BnxHost* host, const char* relative_path, uint32_t recursive, BnxDirFn fn, void* user);
+  uint32_t (*dir_make)(const struct BnxHost* host, const char* relative_path);
+  /* The folder as the player sees it ("sdmc:/switch/burnout-nx/mods/jukebox"), for messages. Valid for the run. */
+  const char* (*folder_display)(const struct BnxHost* host);
+
+  /* -- Music (the console's music player, which plays the game's soundtrack) -- */
+  /* Can the host play this file of the plugin's folder (FLAC, WAV)? Fills its tags. 0 with a reason in error. */
+  uint32_t (*track_probe)(const struct BnxHost* host, const char* relative_path, BnxTrackTags* tags, char* error, size_t error_size);
+  /* One chooser for the run; chooser and user must stay valid for the run. 0 when another plugin holds it. */
+  uint32_t (*music_set_chooser)(const struct BnxHost* host, const BnxMusicChooser* chooser, void* user);
+  /* Something changed (a mode, a switch, the library): the host asks current_eligible / has_eligible and replaces
+   * or restarts the song as needed. Any thread except inside choose / current_eligible / has_eligible. */
+  void (*music_reevaluate)(const struct BnxHost* host);
+  /* The game's own on/off switch of its song `number` (EA TRAX). get: 1 on, 0 off, -1 not known yet. set: 1 when
+   * the game took it. The game saves it with the player's profile as it always has. */
+  int32_t (*original_enabled)(const struct BnxHost* host, int32_t number);
+  uint32_t (*set_original_enabled)(const struct BnxHost* host, int32_t number, uint32_t enabled);
+
+  /* -- The game's memory (for game-specific plugins; addresses are the game's own) -- */
+  uint32_t (*guest_read)(const struct BnxHost* host, uint32_t address, void* dst, uint32_t size);        /* 0: not a readable range */
+  uint32_t (*guest_write)(const struct BnxHost* host, uint32_t address, const void* src, uint32_t size); /* 0: not a writable range */
+  uint32_t (*guest_alloc)(const struct BnxHost* host, uint32_t size);                                    /* the address, 0 on failure; never freed */
+
+  /* -- Pages -- */
+  /* page and everything it points to must stay valid for the run. 0 when the page cannot be added. */
+  uint32_t (*page_register)(const struct BnxHost* host, const BnxPage* page);
+} BnxHost;
+
+#define BNX_HOST_HAS(host, member) \
+  ((host)->size >= offsetof(BnxHost, member) + sizeof((host)->member) && (host)->member != NULL)
+
+/* ---- The plugin -------------------------------------------------------------------------------------------------- */
+
+typedef struct BnxPluginInfo {
+  uint32_t abi;  /* BNX_PLUGIN_ABI the plugin was built for */
+  uint32_t size; /* sizeof(BnxPluginInfo) */
+  const char* id;      /* must equal the manifest's id */
+  const char* name;
+  const char* version; /* the plugin's own */
+  uint32_t host_size_min; /* the smallest BnxHost.size the plugin can work with */
+  uint32_t reserved;
+  int32_t (*init)(const BnxHost* host); /* 0: running */
+  void (*shutdown)(void);               /* at the game's exit; may be NULL; not called after a failed init */
+} BnxPluginInfo;
+
+/* The one export. `host_abi` is the host's BNX_PLUGIN_ABI: a plugin that cannot serve it returns NULL. */
+typedef const BnxPluginInfo* (*BnxPluginMainFn)(uint32_t host_abi);
+#define BNX_PLUGIN_MAIN_NAME "bnx_plugin_main"
+
+#if defined(_WIN32)
+#define BNX_PLUGIN_EXPORT __declspec(dllexport)
+#else
+#define BNX_PLUGIN_EXPORT __attribute__((visibility("default"), used))
+#endif
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* BNX_PLUGIN_H */

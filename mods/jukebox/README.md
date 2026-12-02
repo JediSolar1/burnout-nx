@@ -1,4 +1,4 @@
-# Jukebox mod (Burnout Revenge, Nintendo Switch port, 0.4.0)
+# Jukebox mod (Burnout Revenge, Nintendo Switch port, 0.5.0)
 
 Choose how the soundtrack plays, and add your own songs, from the game's own pause menu:
 **Pause → Options → JUKEBOX**.
@@ -15,10 +15,12 @@ Choose how the soundtrack plays, and add your own songs, from the game's own pau
 The game still decides *when* a song starts (a song's end, a skip, its pauses and fades); the Jukebox decides
 *which* song is played then. A song carries on from the menus into a race exactly as it does in the original game.
 
-The track list shows every song with an **ENABLED** switch (A changes it). The switches apply to SHUFFLE, CUSTOM
-TRACKS and ALL MUSIC. In NORMAL the game's own EA Trax settings apply (the game's EA Trax menu in Driver Details),
-and the Jukebox does not change them. The song playing is marked with `>`, and the NOW PLAYING card shows its
-artist, title and album. In a race, the game's own song banner shows the song that is playing, yours included.
+The track list shows every song with an **ENABLED** switch (A changes it). The switches apply in every mode.
+For the game's own songs the switch here and the one in the game's EA TRAX menu (Driver Details) are the same
+switch: change it in either place and the other shows it. The game keeps it in your profile's save, as it always
+has; the Jukebox keeps no copy of its own. The switches of your own songs are kept in `config/jukebox.ini`. The song
+playing is marked with `>`, and the NOW PLAYING card shows its artist, title and album. In a race, the game's own
+song banner shows the song that is playing, yours included.
 
 Original game songs are never copied or changed. The original "Menus only / Races only" settings some versions of
 Burnout have do not exist in this version (Xbox 360, 2005): only on/off and shuffle, which NORMAL keeps.
@@ -26,13 +28,18 @@ Burnout have do not exist in this version (Xbox 360, 2005): only on/off and shuf
 ## Install
 
 1. Copy the `jukebox` folder into `switch/burnout-nx/mods/` on the SD card, so you have
-   `switch/burnout-nx/mods/jukebox/mod.ini`.
+   `switch/burnout-nx/mods/jukebox/mod.ini` and, beside it, `jukebox.bnx` (the mod's code).
 2. Put your songs in `switch/burnout-nx/mods/jukebox/custom_tracks/` (sub-folders are fine).
 3. Start the game. The mod is on by default (`mods/mods.ini`: `jukebox = on`).
 
 Remove: switch it off in **Pause → Options → MODS** (takes effect at the next start), or delete the folder. Your
-settings (`config/jukebox.ini`) and songs are kept while it is off. With the mod off, the game's EA Trax play as in
-release 0.3.3, with all of its fixes.
+settings (`config/jukebox.ini`) and songs are kept while it is off. With the mod off, missing, or not loadable (a
+damaged `jukebox.bnx`, or one made for another version of the game), the game's EA Trax play as the game chooses
+them, and the MODS page says why the mod is not running.
+
+Updating from 0.4.x: replace `mod.ini` and add `jukebox.bnx`. Your `config` and `custom_tracks` stay as they are.
+The game and the mod can be updated separately from now on, as long as the game is not older than the mod's
+`host_min` (in `mod.ini`).
 
 ## Songs
 
@@ -93,14 +100,15 @@ sound of the game.
 | ZL (Switch) / LT (pad on the PC) | next PLAYBACK mode from any row: NORMAL, SHUFFLE, CUSTOM TRACKS, ALL MUSIC, NORMAL (one step per press) | - |
 | B | back to Options (the game stays paused) | back to Options |
 
-The Jukebox's code is part of the program; this folder holds its manifest, your settings and your songs. With the
-mod switched off (or this folder removed) none of it starts and the game's EA Trax play as the game chooses them.
+The Jukebox's code is `jukebox.bnx` in this folder, loaded by the game at start when the mod is on. With the mod
+switched off (or this folder removed) none of it is loaded and the game's EA Trax play as the game chooses them.
 
 ## Files
 
 ```
 mods/jukebox/
-  mod.ini              the mod's manifest (id jukebox, kind code: built into the program)
+  mod.ini              the mod's manifest (id jukebox, kind plugin)
+  jukebox.bnx          the mod's code for the Switch (jukebox.dll for the PC build)
   README.md            this page
   config/jukebox.ini   your settings (written by the game; mode and song switches)
   custom_tracks/       your songs (FLAC, WAV)
@@ -109,8 +117,11 @@ mods/jukebox/
 
 ## Rebuilding
 
-The Jukebox is compiled into the program (`burnout-nx.nro`): this folder holds its settings and songs, never code.
-Building the program needs the port's repository and its toolchain (see the repository's `BUILDING.md`); the changes
-are in `sdk/src/kernel/xam/apps/xmp_jukebox.cpp`, `sdk/src/audio/custom_music.cpp`, `app/src/burnout_jukebox.cpp`,
-`app/src/burnout_mod_pages.cpp` and `app/src/burnout_menu_patch.cpp`, with FFmpeg's FLAC decoder turned on in
-`sdk/thirdparty`.
+The Jukebox is a plugin: `plugins/jukebox/` in the port's repository, built apart from the program.
+
+```
+python plugins/build_plugin.py --target switch --out mods/jukebox/jukebox.bnx plugins/jukebox/jukebox_plugin.cpp
+```
+
+This needs devkitA64 only, not the game or the rest of the port's toolchain. `plugins/README.md` describes the
+plugin interface and what the game checks before it runs a module.

@@ -43,9 +43,19 @@ std::filesystem::path to_path(const std::u16string_view source) {
 namespace filesystem {
 
 std::filesystem::path GetExecutablePath() {
-  wchar_t* path;
-  auto error = _get_wpgmptr(&path);
-  return !error ? std::filesystem::path(path) : std::filesystem::path();
+  // burnout-nx (2026-12-02): asked of the system, not of the C library. _get_wpgmptr has no answer in a program
+  // whose entry point is the narrow main (the code generator), and says so by ending the program: the mods folder is
+  // looked for beside the executable at every runtime setup, so the generator stopped there.
+  std::wstring path(MAX_PATH, L'\0');
+  for (;;) {
+    const DWORD n = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
+    if (!n) return {};
+    if (n < path.size()) {
+      path.resize(n);
+      return std::filesystem::path(path);
+    }
+    path.resize(path.size() * 2);
+  }
 }
 
 std::filesystem::path GetExecutableFolder() {

@@ -43,6 +43,11 @@ struct ModInfo {
   std::string id;
   std::vector<std::string> needs;
   bool code = false;
+  // 0.5.0: "kind = plugin" (a mod that brings its own code: a module in its folder, loaded by the program at start,
+  // see plugins/README.md). Like a code mod its folder is never laid over the game's files, so `code` is true too.
+  // "menu_label = JUKEBOX": the row the program adds to the game's Pause > Options for the plugin's page.
+  bool plugin = false;
+  std::string menu_label;
   bool default_on = false;
   std::string problem;      // why it was not loaded at this start although it was on (a missing need), else empty
   std::string version, author, description;  // mod.ini's, each may be empty
@@ -85,6 +90,10 @@ using GeneratedFiles = std::filesystem::path (*)(HostPathDevice* game_device);
 void SetGeneratedFiles(GeneratedFiles make);
 // Runtime::SetupVfs, after ApplyMods.
 void ApplyGeneratedFiles(HostPathDevice* game_device);
+
+// 0.5.0: a mod that was on turned out not to run (a plugin whose module is missing, damaged or made for another
+// version): it is listed as not loaded, with the reason, by ListMods and ModRunning from now on.
+void ReportModNotRunning(const std::string& folder, const std::string& why);
 
 // The folder of a mod (by id), empty when it is not installed.
 std::filesystem::path ModFolder(const std::string& id);

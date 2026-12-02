@@ -88,6 +88,16 @@ Not much testing has been done, however max OC on Handheld mode runs 60 FPS alwa
 - **Mod loader. (WORK-IN-PROGRESS/NOT TESTED)** Files in `mods/<Mod Name>/files/` are read in place of the same paths in `game_root/`, without
   touching the game folder. Mods are switched on and off in the game menu's **Mods** tab or in `mods/mods.ini`, and
   load in that file's order. See [docs/mods.md](docs/mods.md).
+- **Plugins (0.5.0).** A mod can also be code built apart from the program and loaded from its folder at start
+  (`mods/<folder>/<name>.bnx`). The **Jukebox** (custom FLAC and WAV songs, NORMAL / SHUFFLE / CUSTOM TRACKS / ALL
+  MUSIC) is the first: it is an optional mod, not part of `burnout-nx.nro`. Its song switches and the game's EA TRAX
+  screen are the same switches. See [plugins/README.md](plugins/README.md). Loading a module on a real console is
+  recorded in [docs/burnout-progress.md](docs/burnout-progress.md) once it has been run there.
+- **ACHIEVEMENTS screen (0.5.0).** Pause or Driver Details > ACHIEVEMENTS: two tabs, REGULAR and ONLINE ONLY, changed
+  with L and R. See [docs/achievements-page.md](docs/achievements-page.md).
+- **Web installer.** [installer/](installer/README.md) is a page that builds the SD card folder in the browser from
+  your own disc image, with the Jukebox as an option. It is in this repository from 0.5.0; where it is published is
+  noted in [installer/docs/releases.md](installer/docs/releases.md).
 - **Single Event mod / Singleplayer menu (work in progress).** Play any one-player mode (Race, Road Rage, Traffic
   Attack, Crash, Burning Lap, Eliminator) on any track outside World Tour, from a **Singleplayer** tab in the game
   menu, with a SINGLEPLAYER button on the main menu as an optional mod. See

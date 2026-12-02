@@ -1,8 +1,9 @@
 #pragma once
 /**
- * burnout-nx (2026-11-30, the Jukebox mod, release 0.4.0): which song plays, without any file, audio or kernel work,
- * so a host test can drive it (sdk/tests/jukebox_core_test.cpp). XmpApp asks it at every song the title starts; the
- * Jukebox page changes its mode and its switches.
+ * burnout-nx (2026-11-30, the Jukebox mod, release 0.4.0; 2026-12-02, 0.5.0: part of the Jukebox plugin, no longer of
+ * the game's program): which song plays, without any file, audio or host work, so a PC test can drive it
+ * (plugins/jukebox/jukebox_core_test.cpp). The plugin asks it at every song the game starts; the Jukebox page changes
+ * its mode and its switches.
  *
  * The title still decides WHEN a song starts (its own rotation: a song's end, a skip, its pause and volume); the
  * Jukebox decides WHICH file is played then:
@@ -18,17 +19,12 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <random>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
-namespace rex {
-namespace kernel {
-namespace xam {
-namespace apps {
 namespace jukebox {
 
 enum class Mode : uint32_t { kNormal = 0, kShuffle = 1, kCustom = 2, kAll = 3 };
@@ -205,9 +201,11 @@ class Jukebox {
   }
   const Track* Original(int number) const { return Find(OriginalId(number)); }
   static std::string OriginalId(int number) {
-    char buf[16];
-    std::snprintf(buf, sizeof(buf), "ea:%02d", number);
-    return buf;
+    // "ea:07" (written out by hand: the plugin has no printf on the Switch)
+    std::string id = "ea:";
+    if (number < 0) return id + "-";
+    if (number < 10) id += '0';
+    return id + std::to_string(number);
   }
 
   Mode mode() const { return mode_; }
@@ -285,14 +283,21 @@ class Jukebox {
   //   mode = all
   //   ea:07 = off
   //   custom:artist/song = on
-  std::string WriteSettings() const {
+  // 0.5.0: `skip` leaves a song's line out (the game's own songs whose switch the game keeps itself, see the
+  // plugin: EA TRAX and the Jukebox show one switch, the game's).
+  template <typename Skip>
+  std::string WriteSettings(Skip skip) const {
     std::string out = "# Jukebox mod settings (written by the game). mode: normal, shuffle, custom or all.\n";
     out += "mode = " + std::string(ModeKey(mode_)) + "\n";
     std::vector<std::string> ids;
-    for (const auto& [id, on] : switches_) ids.push_back(id);
+    for (const auto& [id, on] : switches_)
+      if (!skip(id)) ids.push_back(id);
     std::sort(ids.begin(), ids.end());
     for (const auto& id : ids) out += id + " = " + (switches_.at(id) ? "on" : "off") + "\n";
     return out;
+  }
+  std::string WriteSettings() const {
+    return WriteSettings([](const std::string&) { return false; });
   }
   // Reads settings text; damaged lines are skipped. False when nothing usable was found.
   bool ReadSettings(const std::string& text) {
@@ -341,7 +346,3 @@ class Jukebox {
 };
 
 }  // namespace jukebox
-}  // namespace apps
-}  // namespace xam
-}  // namespace kernel
-}  // namespace rex

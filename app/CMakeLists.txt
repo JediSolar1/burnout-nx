@@ -214,8 +214,13 @@ set(RENUT_SOURCES
     src/build_stamp.cpp  # port 193: the build stamp, the first line of every log (cmake/build_stamp.cmake)
     src/burnout_keys.cpp
     src/burnout_menu_patch.cpp  # burnout-nx (2026-11-30): the rows in the game's Pause > Options
-    src/burnout_mod_pages.cpp  # burnout-nx (2026-11-30): the JUKEBOX and MODS pages
-    src/burnout_jukebox.cpp  # burnout-nx (2026-11-30): the Jukebox mod's game side
+    src/burnout_mod_pages.cpp  # burnout-nx (2026-11-30): the MODS page and the plugins' pages
+    # burnout-nx (0.5.0): plugins. The loader and the host are in plugins/host (no game or SDK code in them: the PC
+    # test harness builds the same files); burnout_plugins.cpp lends them the game's services.
+    src/burnout_plugins.cpp
+    src/burnout_trax.cpp  # the game's own EA TRAX song switches, for the plugins
+    ../plugins/host/bnx_module.cpp
+    ../plugins/host/bnx_plugin_host.cpp
     src/game_menu.cpp  # blur-nx (2026-11-18): the game menu (A+B+X+Y+L+R on the Switch, F8 on the PC)
     src/gamer_picture.cpp  # pokersmash-nx (2026-11-25): the gamer picture from a Switch user's icon (keys off here)
     src/shader_prep_screen.cpp  # S4ep2-XBLA-nx: the "Preparing shaders" screen (s4ep2_prepare_shaders_list)
@@ -302,6 +307,13 @@ add_custom_target(renut_build_stamp
     VERBATIM)
 add_dependencies(renut renut_build_stamp)
 target_include_directories(renut PRIVATE "${RENUT_BUILD_STAMP_DIR}")
+# burnout-nx (0.5.0): the plugin interface (plugins/include/bnx_plugin.h) and its host. BURNOUT_NX_VERSION is the
+# version a plugin's "host_min" is compared with: raise it with each release (docs/releases.md).
+set(BURNOUT_NX_VERSION "0.5.0")
+target_include_directories(renut PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/include"
+                                         "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/host")
+set_property(SOURCE src/burnout_plugins.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+             "BURNOUT_NX_VERSION=\"${BURNOUT_NX_VERSION}\"")
 set_source_files_properties(src/build_stamp.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
 # GPU_PLUGINS stages the emulated-GPU backend (rexgpu-xenos.dll) next to the exe.

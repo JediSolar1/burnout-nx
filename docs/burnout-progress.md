@@ -389,3 +389,56 @@ Resumed 01:09 after the pause. Runs `out/pc_runs/renut11` to `renut40`, builds `
   (`emu_stale`) starting over an old folder with stray files: 6 menus made, strays removed. That the Switch's own
   file system now gets through is still for the console to show.
 - **Builds:** b033 guard, b034 everyday. Releases debug-beta-0.4.2 and release-candidate-0.4.2.
+
+## 2026-12-02: base ports 394 to 512, plugins, the Jukebox as a module, EA TRAX switches, ACHIEVEMENTS, release 0.5.0 (branch `claude/beta-050`, worktree `bnx-050`)
+
+Nothing here was run on a console, pushed or published. "PC" is the Windows Vulkan build; emulator results are in
+their own entry below.
+
+- **Base sync.** Base `e2bded0c` (ports 394 to 512), one step from the owner's archive, commit `7e1a8d2f`
+  (`docs/ultimate-sync.md`). Afterwards the base was fetched with the owner's word: `e2bded0c` is the tip of its
+  `main`, and the archive equals it except nine built FFmpeg configuration files the base did not change.
+- **Faults of the sync found by building** (each in `docs/burnout-notes.md`): the code generator's look for the mods
+  folder beside itself (fixed in the SDK's executable-path lookup); the tail-call pass without an undo (a second run
+  of the passes broke five hot copies; `tools/tail_calls.py --restore`, run first by `post_codegen.py`);
+  `renutSetPresentationInterval` called by the renderer and defined only in the base's keys file (the link failed;
+  defined in `burnout_keys.cpp` to record and log the interval, `frame_cap` unchanged).
+- **PC build:** `app/out/pc/renut.exe` links after the full post-codegen passes (382 of 440 generated files
+  unchanged by the second run; 1,059 tail calls in 89 files).
+- **Plugin harness (PC, no game):** `python plugins/test/run_pc_tests.py`: 36 of 36, with a missing, damaged,
+  wrong-interface and failing plugin, a plugin writing outside its folder, dependencies, and 6,000 damaged Switch
+  modules against the loader's checks. `plugins/jukebox/jukebox_core_test.cpp` passes.
+- **Plugin cases in the game (PC, runs `p_*` in `out/pc_runs`, each read from its log):**
+
+  | Run | Set-up | Result |
+  | --- | --- | --- |
+  | `p_enabled` | Jukebox on | `[plugins] jukebox: running (jukebox 0.5.0)`, `host 0.5.0 (interface 1): 1 of 1`; page registered; keys change the mode (SHUFFLE, CUSTOM TRACKS), rescan the folder |
+  | `p_nofolder` | no `mods` folder | `0 of 0`; menus patched without JUKEBOX; MODS page opens |
+  | `p_disabled` | `jukebox = off` | `[mods] off: jukebox`; `0 of 0` |
+  | `p_missing` | module removed | `not loaded: its module 'jukebox.dll' is missing`; `0 of 1` |
+  | `p_corrupt` | module replaced by 4 KB of noise | `not loaded: ... not a module for this system (damaged, or built for another one)` |
+  | `p_abi` | `plugin_abi = 99` | `not loaded: it was made for plugin interface 99, this game has 1 (update the game)` |
+  | `p_hostmin` | `host_min = 9.0.0` | `not loaded: it needs burnout-nx 9.0.0 or newer (this is 0.5.0)` |
+  | `p_requires` | `requires = not_installed >= 1.0` | `[mods] not loaded: jukebox needs "not_installed", which is not on or not installed` |
+
+  In every refusal the game went on to its menus with no fatal line, and nothing of the Jukebox was registered.
+- **EA TRAX switches (PC, `p_trax`, a copy of the old test profile `pc_user_trax2`, scripted pad):** the game listed
+  its 41 songs 30 s in. The game's own toggle switched songs 3 and 7 off (`trax_test_game_toggle`): the plugin logged
+  `ea:03 off`, `ea:07 off` in the same millisecond. A on three song rows of the JUKEBOX page: `ea:02 off`, `ea:03
+  on`, `ea:04 off`, each followed by `[trax] the game's EA TRAX switch of song N set ...`. One line each way per
+  change: no loop.
+- **Restart (`p_trax_restart2`, the same profile folder):** `[trax] the game's switches at the first listing: off:
+  3, 7`. The profile had been saved by the game between the game-side toggles and the Jukebox-side ones (the file's
+  time), and the run was stopped by force after those: so what the game saved came back, and what it had not yet
+  saved did not. A Jukebox-side change surviving a restart after a save was **not** run separately (it is the same
+  bytes in the same save). A profile switch inside one session was **not** run.
+- **ACHIEVEMENTS page (PC, `p_ach`, a made-up unlock file in the run's own user folder):** `achievements: 36 (1000
+  G), 3 unlocked (30 G); REGULAR 23, ONLINE ONLY 13`; E and Q change the tab (`tab ONLINE ONLY`, `tab REGULAR`); 30
+  downs scroll past the end without a fault; B closes. `python tools/check_achievement_categories.py`: every
+  achievement in one category.
+- **Not seen on PC: any page's picture.** The PC build cannot show the port's pages (notes, "The port's pages cannot
+  be seen in the PC build"): window shots are black while a page is open. Screenshots are the emulator's.
+- **Installer (local):** unit tests 15 of 15; `check_release.py --dir` on a test release with the Jukebox mod; a whole
+  package of the real game in Node and in headless Chrome (811 files, 3.37 GB) checked by `check_zip.py`; the case
+  where the NRO's address cannot be read falls back to the player's file; the shader cache option is disabled and
+  writes nothing. No page was published.

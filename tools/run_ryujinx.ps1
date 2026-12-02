@@ -1,6 +1,9 @@
 # One isolated Burnout emulator correctness run. Never judge performance here.
 param([int]$Seconds = 240, [string]$Name = '', [string]$Toml = '',
-      [double]$MinCommitGB = 8, [string]$Build = 'switch-guard', [switch]$NoCopies)
+      [double]$MinCommitGB = 8, [string]$Build = 'switch-guard', [switch]$NoCopies, [switch]$Visible)
+# burnout-nx (2026-12-02, 0.5.0): -Visible shows the emulator's window instead of hiding it, for a screenshot of the
+# window itself: the port's pages (MODS, JUKEBOX, ACHIEVEMENTS) are drawn at the present and are not in the game's
+# own captures.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if (!$Name) { $Name = 'emu_' + (Get-Date -Format 'yyyyMMdd_HHmmss') }
@@ -71,7 +74,7 @@ try {
     Copy-Item -LiteralPath $built -Destination $nro -Force
     Copy-Item -LiteralPath $Toml -Destination $config -Force
     Copy-Item -LiteralPath $Toml -Destination (Join-Path $out 'run.toml')
-    $p = Start-Process -FilePath $ryu -ArgumentList @('-r', "`"$data`"", "`"$nro`"") -PassThru -WindowStyle Hidden `
+    $p = Start-Process -FilePath $ryu -ArgumentList @('-r', "`"$data`"", "`"$nro`"") -PassThru -WindowStyle $(if ($Visible) { 'Normal' } else { 'Hidden' }) `
         -RedirectStandardOutput (Join-Path $out 'ryujinx_stdout.txt') `
         -RedirectStandardError (Join-Path $out 'ryujinx_stderr.txt')
     Write-Output "Started own Ryujinx PID $($p.Id), free commit $freeCommit GiB."

@@ -11,10 +11,15 @@
 #     RELEASE_INFO.txt    the build folder, the commit, SHA-256 of the NRO, the notes given
 # out\ is ignored by git. A release holds the recompiled game code: never commit, upload or attach it.
 #   powershell -ExecutionPolicy Bypass -File tools\make_release.ps1 -Name debug-beta-0.0.1 -Kind debug `
-#       -Build app\out\switch-pgo-use [-Notes "text"]
+#       -Build app\out\switch-pgo-use [-Notes "text"] [-Mod jukebox=<folder>[,other=<folder>]]
+# -Mod (0.5.0): mods put in the package, each "id=folder": the folder as it goes on the card
+# (switch\burnout-nx\mods\<id>\), for a plugin mod with its built Switch module (mod.ini's module_switch) in it.
+# The release is refused when a plugin mod's module is missing. PC modules and build by-products (.dll .lib .map .elf
+# .pdb) are left out. Every mod file's SHA-256 goes into RELEASE_INFO.txt. A module is a build output: local only,
+# like the NRO, until the owner decides otherwise.
 param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][ValidateSet('debug', 'playable')][string]$Kind,
       [string]$Build = "app\out\switch-pgo-use", [string]$Notes = "", [string]$Author = "JediSolar",
-      [string]$Title = "Burnout Revenge")
+      [string]$Title = "Burnout Revenge", [string[]]$Mod = @())
 $ErrorActionPreference = "Stop"
 if ($Name -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]*$') { throw "Use a simple release name." }
 $root = Split-Path -Parent $PSScriptRoot
@@ -31,6 +36,19 @@ if (-not (Test-Path -LiteralPath $icon)) { $icon = Join-Path $dkp "libnx\default
 
 $out = Join-Path $root "out\releases\$Name"
 if (Test-Path -LiteralPath $out) { throw "$out exists: a release is made once (pick the next number)" }
+# The mods, checked before anything is written.
+$modList = @()
+foreach ($m in ($Mod | ForEach-Object { $_ -split ',' } | Where-Object { $_ })) {
+    $id, $folder = $m -split '=', 2
+    if ($id -notmatch '^[a-z0-9][a-z0-9_-]*$' -or -not $folder) { throw "-Mod wants id=folder (got '$m')" }
+    if (-not (Test-Path -LiteralPath (Join-Path $folder 'mod.ini'))) { throw "no mod.ini in $folder" }
+    $ini = Get-Content -LiteralPath (Join-Path $folder 'mod.ini')
+    $module = ($ini | Where-Object { $_ -match '^\s*module_switch\s*=\s*(\S+)' } | ForEach-Object { $Matches[1] } | Select-Object -First 1)
+    if (($ini -match '^\s*kind\s*=\s*plugin') -and (-not $module -or -not (Test-Path -LiteralPath (Join-Path $folder $module)))) {
+        throw "the plugin mod '$id' has no Switch module ($module) in $folder (build it: plugins\build_plugin.py)"
+    }
+    $modList += [pscustomobject]@{ Id = $id; Folder = (Resolve-Path -LiteralPath $folder).Path }
+}
 $sd = Join-Path $out "switch\burnout-nx"
 New-Item -ItemType Directory -Force $sd | Out-Null
 $nacp = Join-Path $out "release.nacp"
@@ -105,6 +123,21 @@ testing, use the debug-beta build instead.
 "@
 }
 [IO.File]::WriteAllText((Join-Path $sd "renut.toml"), ($toml -replace "`r`n", "`n"), $utf8)
+$modLines = @()
+foreach ($m in $modList) {
+    $dst = Join-Path $sd "mods\$($m.Id)"
+    foreach ($f in Get-ChildItem -LiteralPath $m.Folder -Recurse -File) {
+        if ($f.Extension -in '.dll', '.lib', '.map', '.elf', '.pdb', '.exp') { continue }
+        $rel = $f.FullName.Substring($m.Folder.Length).TrimStart('\')
+        $to = Join-Path $dst $rel
+        New-Item -ItemType Directory -Force (Split-Path -Parent $to) | Out-Null
+        Copy-Item -LiteralPath $f.FullName -Destination $to
+        $modLines += "mod:      $($m.Id)/$($rel -replace '\\', '/')  SHA-256 $((Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash), $($f.Length) bytes"
+    }
+}
+if ($modList.Count) {
+    $readme += "`n`nMods in this package: $(($modList | ForEach-Object { $_.Id }) -join ', ') (sdmc:/switch/burnout-nx/mods/). A mod is switched on or off in the`ngame (Pause > Options > MODS) and the change applies at the next start. Each mod's folder has its own README.`nCopying this package over an older one replaces the mod's own files; your songs stay, and a settings file you`nchanged is replaced by the package's (keep a copy of mods/<mod>/config if you changed it).`n"
+}
 [IO.File]::WriteAllText((Join-Path $out "README.txt"), $readme, $utf8)
 
 Push-Location $root
@@ -121,7 +154,7 @@ commit:   $commit$(if ($dirty) { " (app or sdk had uncommitted changes)" })
 NRO:      SHA-256 $hash, $((Get-Item -LiteralPath $nro).Length) bytes
 code:     SHA-256 $elfHash (renut.stripped.elf: the same in every release made from this build)
 notes:    $Notes
-Local only: holds the recompiled game code. Never commit, upload or attach it.
+$(if ($modLines.Count) { ($modLines -join "`n") + "`n" })Local only: holds the recompiled game code. Never commit, upload or attach it.
 "@
 [IO.File]::WriteAllText((Join-Path $out "RELEASE_INFO.txt"), $info, $utf8)
 

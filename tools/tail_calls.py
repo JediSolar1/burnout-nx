@@ -17,6 +17,13 @@ Last of the post-codegen steps (tools/post_codegen.py), on the final text, so no
 BANJO_GEN_TAIL_CALLS=0 in post_codegen's environment: none (the calls and returns as before).
 
   python tools/tail_calls.py --gen app/generated [--check]
+  python tools/tail_calls.py --gen app/generated --restore
+
+--restore (burnout-nx, 2026-12-02): the tail calls back to `sub_X(ctx, base);` and `return;`, the exact reverse. The
+code generator leaves a module's files alone when its inputs did not change ("1 module(s) up to date"), and
+post_codegen.py then runs on text this step already rewrote: localize_native.py read `REX_MUSTTAIL return sub_X(ctx,
+base);` as a plain call and wrote a copy that does not compile (`REX_MUSTTAIL return { ... }`). post_codegen.py runs
+the restore first, with the other late rewrites' restores.
 """
 import argparse
 import glob
@@ -56,11 +63,41 @@ def rewrite(text):
     return '\n'.join(out), n
 
 
+TAIL = re.compile(r'^(\t+)REX_MUSTTAIL return ((?:__imp__)?sub_[0-9A-F]+|__imp__[A-Za-z_][A-Za-z0-9_]*)\(ctx, base\);$')
+
+
+def restore(text):
+    out = []
+    n = 0
+    for line in text.split('\n'):
+        m = TAIL.match(line)
+        if m:
+            out.append(f'{m.group(1)}{m.group(2)}(ctx, base);')
+            out.append(f'{m.group(1)}return;')
+            n += 1
+        else:
+            out.append(line)
+    return '\n'.join(out), n
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--gen', required=True)
     ap.add_argument('--check', action='store_true', help='count only, write nothing')
+    ap.add_argument('--restore', action='store_true', help='the tail calls back to a call and a return')
     a = ap.parse_args()
+    if a.restore:
+        total = files = 0
+        for path in sorted(glob.glob(os.path.join(a.gen, 'renut_recomp.*.cpp'))):
+            raw = open(path, 'rb').read()
+            crlf = b'\r\n' in raw
+            new, n = restore(raw.decode('utf-8').replace('\r\n', '\n'))
+            if n:
+                total += n
+                files += 1
+                open(path, 'wb').write((new.replace('\n', '\r\n') if crlf else new).encode('utf-8'))
+        print(f'tail_calls --restore: {total} tail calls back to a call and a return ({files} files)')
+        return 0
     if os.environ.get('BANJO_GEN_TAIL_CALLS') == '0':
         print('tail_calls: off (BANJO_GEN_TAIL_CALLS=0)')
         return 0

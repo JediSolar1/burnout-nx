@@ -1,0 +1,105 @@
+# burnout-nx-installer: builds the port's General Release and Tester NROs for one port commit and proposes the new
+# release list as a pull request. Merging that pull request publishes it (the Pages workflow deploys main).
+#
+# Runs ONLY on the owner's self-hosted runner labelled "burnout-build": the build reads the game's own files, which
+# never leave that PC (docs/releases.md). Nothing here uses a secret; the workflow's own GITHUB_TOKEN pushes the branch
+# and opens the pull request, and the port checkout on the runner uses that PC's git credentials.
+#
+# NROs are published (copied into release/builds/<id>/) only when BOTH the run's "publish" input is true AND the
+# repository variable ALLOW_NRO_PUBLISH is "true". Otherwise the release list names the NROs by their SHA-256 and the
+# page asks the player for the file.
+name: NRO release
+
+on:
+  workflow_dispatch:
+    inputs:
+      port_ref:
+        description: 'Port branch, tag or commit to build (JediSolar1/burnout-nx)'
+        required: true
+        default: main
+      version:
+        description: 'Release number X.Y.Z (used once, the port numbering rule)'
+        required: true
+      publish:
+        description: 'Publish the NROs on the site (also needs the repository variable ALLOW_NRO_PUBLISH=true)'
+        type: boolean
+        default: false
+      notes:
+        description: 'One line about the release'
+        required: false
+        default: ''
+  repository_dispatch:
+    # sent by the port repository when a release is ready: client_payload { "ref": "...", "version": "X.Y.Z", "notes": "..." }
+    types: [burnout-port-release]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: nro-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: [self-hosted, windows, burnout-build]
+    timeout-minutes: 720
+    env:
+      PORT_REF: ${{ github.event.inputs.port_ref || github.event.client_payload.ref }}
+      VERSION: ${{ github.event.inputs.version || github.event.client_payload.version }}
+      NOTES: ${{ github.event.inputs.notes || github.event.client_payload.notes }}
+      PUBLISH: ${{ github.event.inputs.publish == 'true' && vars.ALLOW_NRO_PUBLISH == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build both NROs on this PC
+        shell: pwsh
+        run: tools/ci/build_nros.ps1 -Ref "$env:PORT_REF" -Version "$env:VERSION" -OutDir "$env:RUNNER_TEMP\nro"
+
+      - name: Add the release to release/manifest.json
+        shell: pwsh
+        run: |
+          $b = Get-Content "$env:RUNNER_TEMP\nro\build.json" -Raw | ConvertFrom-Json
+          $publish = @()
+          if ($env:PUBLISH -eq 'true') { $publish = @('--publish') }
+          python tools/make_release.py --version "$env:VERSION" --commit $b.commit --general-nro $b.general `
+            --tester-nro $b.tester --general-kind everyday --tester-kind everyday --game "$env:BURNOUT_GAME_DIR" `
+            --notes "$env:NOTES" @publish
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Test the page code and the release files
+        shell: pwsh
+        run: |
+          node test/unit_node.mjs
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python test/check_release.py --dir release
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Package check with the game (stays on this PC)
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\check.zip"
+          $nro = @()
+          if ($env:PUBLISH -ne 'true') { $nro = @('--nro', "$env:RUNNER_TEMP\nro\tester.nro") }
+          node test/full_node.mjs "$env:BURNOUT_GAME_DIR" $zip --release release --variant tester --compression lz4 @nro
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python test/check_zip.py $zip "$env:BURNOUT_GAME_DIR" --release release --variant tester
+          $ok = $LASTEXITCODE
+          Remove-Item -Force $zip, "$zip.entries.json" -ErrorAction SilentlyContinue
+          exit $ok
+
+      - name: Propose the release as a pull request
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $branch = "release/$env:VERSION"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898299+github-actions[bot]@users.noreply.github.com'
+          git checkout -b $branch
+          git add release/manifest.json
+          if ($env:PUBLISH -eq 'true') { git add -f "release/builds/$env:VERSION" }
+          git commit -m "Release $env:VERSION of the port ($env:PORT_REF)"
+          git push -u origin $branch
+          gh pr create --title "Port release $env:VERSION" --body "Built on the self-hosted runner from JediSolar1/burnout-nx $env:PORT_REF. NROs published: $env:PUBLISH. Merging deploys it."
+          Remove-Item -Recurse -Force "$env:RUNNER_TEMP\nro" -ErrorAction SilentlyContinue

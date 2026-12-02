@@ -106,3 +106,9 @@ mods/jukebox/custom_tracks/*
 !mods/jukebox/custom_tracks/PUT_YOUR_SONGS_HERE.txt
 mods/jukebox/config/*
 !mods/jukebox/config/jukebox.ini
+# burnout-nx 0.5.0: built plugin modules (plugins/build_plugin.py) are build outputs, like the NRO.
+*.bnx
+# burnout-nx 0.5.0: the web installer (installer/). Its release files (NROs, mod modules) and test outputs stay local.
+installer/release/builds/
+installer/test/out_*
+node_modules/

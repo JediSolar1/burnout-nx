@@ -5,6 +5,7 @@
 // Each comes back with its own file once it has been moved to Burnout Revenge's functions (docs/katamari-notes.md).
 
 #include <rex/cvar.h>
+#include <rex/logging.h>
 
 #include <atomic>
 #include <chrono>
@@ -47,6 +48,17 @@ REXCVAR_DEFINE_STRING(frame_cap, "Off", "Burnout/Performance",
 // blur-nx (2026-11-18, the game menu): the cap chosen in the menu, from the next frame (-1: frame_cap's, read at start).
 // The key itself stays as read (a string another thread would be writing); the menu writes the player's file.
 static std::atomic<int> g_frame_cap_live{-1};
+
+// Base ports 484-504 (pgr3-nx): the renderer's CreateDevice and Reset hooks hand over the game's presentation interval
+// for the base's frame_cap "Game". This port keeps its own cap unchanged (frame_cap stays "Off" or a number: the
+// player's choice and the measured console behaviour of 0.4.2), so the interval is only recorded and logged once.
+// Taking "Game" as a setting is a change of pace to decide on a console, not by a sync.
+static std::atomic<uint32_t> g_game_presentation_interval{0};
+void renutSetPresentationInterval(uint32_t interval) {
+  if (g_game_presentation_interval.exchange(interval, std::memory_order_relaxed) != interval)
+    REXLOG_INFO("[renut] the game's presentation interval {:08X} (recorded only: frame_cap is the player's)", interval);
+}
+
 void BlurSetFrameCapLive(int fps) { g_frame_cap_live.store(fps < 0 ? 0 : fps, std::memory_order_relaxed); }
 int BlurFrameCapNow() {
   const int live = g_frame_cap_live.load(std::memory_order_relaxed);

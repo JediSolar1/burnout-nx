@@ -16,7 +16,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <rex/kernel/xam/apps/xmp_jukebox.h>
+#include <rex/kernel/xam/apps/xmp_chooser.h>
 #include <rex/kernel/xam/apps/xmp_title_player.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/xam/app_manager.h>
@@ -109,12 +109,12 @@ class XmpApp : public system::xam::App {
   Playlist* FindPlaylist(uint32_t playlist_handle, uint32_t storage_ptr);  // under global_critical_region_
   void Apply(XmpTitlePlayer::Effects effects);                            // under global_critical_region_
   void MusicStart(const Playlist* playlist, int song_index);
-  // 0.4.0 (the Jukebox, xmp_jukebox.h): after a change of its mode, its switches or its library (any thread).
-  void JukeboxChanged();
-  void PublishJukeboxState();  // under global_critical_region_
+  // 0.4.0 (the Jukebox; 0.5.0: any chooser, xmp_chooser.h): after a change of what it would choose (any thread).
+  void ChooserChanged();
+  void PublishChooserState();  // under global_critical_region_
   bool parked_ = false;        // no eligible song: idle without a notice (global_critical_region_)
   bool pending_skip_ = false;  // the paused song stopped being eligible: skipped at XMPContinue (same)
-  JukeboxSong jukebox_choice_;  // the Jukebox's answer for the song being started (same)
+  XmpChoice chooser_choice_;   // the chooser's answer for the song being started (same)
   void MusicStop();
   void MusicSongEnded(bool failed);
   void MusicLoaderMain();

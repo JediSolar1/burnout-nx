@@ -8,6 +8,56 @@ base commit the port has taken, so the next sync knows where to start (the base'
 | (the port's start) | not recorded | up to 189 (this port's `changelog.md` ends there) | first published as `c9e620c6` | The game layer of the base was removed once (do not rerun the bootstrap). |
 | 2026-11-25 | `07d61ae8` | 190 to 283 | `cf4767c9` (branch `base-sync`) | 22 base commits. `hooks/shader.cpp` (port 190) and `hooks/state.cpp` (port 264) not ported. |
 | 2026-11-27 | `b724b9f6` | 284 to 393 | branch `claude/base-sync-393` | 11 base commits, 238 files. See below. |
+| 2026-12-02 | `e2bded0c` | 394 to 512 | `7e1a8d2f` (branch `claude/beta-050`) | One step from the base's archive, 222 base files. See "The 2026-12-02 sync". |
+
+## The 2026-12-02 sync (ports 394 to 512)
+
+**Source.** The owner's local archive of the base, `renut_nx_ultimate_base-main.zip` (SHA-256 `51E2AE44...656AE7`),
+whose zip comment names commit `e2bded0c4d806cd5c93efb95355c60c929cebb9e`. The sync itself was made from the archive.
+Afterwards, with the owner's word, the base's history was fetched from GitHub (2026-12-02): `e2bded0c` is the tip of
+its `main`, 16 commits after `b724b9f6`, and the archive's tree equals that commit's except for nine built FFmpeg
+configuration files under `sdk/thirdparty/FFmpeg` that the archive leaves out and that the base did not change
+between the two sync points. The base's changelog ends at port 512. The web installer archive beside it is
+commit `50ee2bc062fbe439b5f3ad891225362b06e3c338` (the same check).
+
+**Method.** The archive has no history, so the base's commits could not be taken one at a time. A local clone of
+the previous sync point (`b724b9f6`) got the archive's tree as one commit on top, and `tools/ult_port_sync.py` ran
+once with a `PORTS.json` of `[[512, "<that commit>"]]`: a three-way merge of each file against the base before and
+after. A dry run first. Result: 129 files merged clean, 53 new files copied, 13 files with conflicts (28 blocks),
+16 listed for hand work, 11 skipped (the base's docs and Katamari's files).
+
+**Conflicts, and what was kept.**
+
+| File | Resolution |
+| --- | --- |
+| `app/CMakeLists.txt` | The base's configure-time TOML check (port 394), on this port's `burnout_switch*.toml` names. |
+| `app/src/cpu/banjo_hot_guest.cpp`, `cpu/hot/banjo_hand_natives.h` | This port has no hand natives (Katamari's were removed); the base's new merged-load test key (port 438) added. |
+| `app/src/game_menu.h`, `app/src/renut_app.h` | Both sides: the Jukebox start and mod pages, and the base's census thread (port 395). |
+| `gpu/guest/guest_records.cpp` | This port's 16 MiB record heap, now `min(renut_record_heap_mb, 16)` (port 441 made the size a key). |
+| `sdk/src/system/xthread.cpp` | The base's form (port 484, `pgr3_xhostthread_fpscr_host`, on): the same FPSCR seed this port added on 2026-11-22. |
+| `sdk/thirdparty/FFmpeg/config_switch_aarch64.h` | The base's WMA 2 and MP3 decoders, plus this port's WMA 1. |
+| `tools/renut_shader_dump.py`, `tools/ro_constants.py` | The base's wider container magic and image-base rule; this port's 0x0E container branch and `loaded_base` kept. |
+| `sdk/.../audio_system.h`, `audio_system.cpp` | The base's host client (`HostFrameCallback(void*)`, `RunClientCallback`, port 472's client workers). This port's `HostClientFill` is gone; `XmpApp::MusicFill` now takes only its argument. |
+| `sdk/src/kernel/xam/apps/xmp_app.cpp`, `xmp_app.h` | **This port's files, whole.** The base now has its own title-playlist player (hexic2-nx's `WmaPlayer`, pgr3-nx's MP3) under the same key name, `xmp_title_playback`. Burnout keeps its own XMP player (EA TRAX, the Jukebox, custom songs). `audio/wma_player.cpp` is compiled and made by the audio system but nothing calls it. |
+
+**Per-XDK files** (`d3d_native.h`, `d3d_native_state.cpp`, `hooks/device.cpp`, `draw.cpp`, `resource.cpp`,
+`shader.cpp`, `state.cpp`): merged with `git merge-file` as in the last sync. Five blocks conflicted, all where this
+port had removed Katamari's diagnostics or does not bind `BeginIndexedVertices`; this port's side was kept, and
+`renut_declaration_guest_fields` (port 415) was added by hand. No hook binding at another game's address came in
+(checked: the added lines hold no `BANJO_RENUT_HOOK(sub_...)`).
+
+**FFmpeg generated files** (`config.h`, `codec_list.c` and the other lists under `sdk/thirdparty/FFmpeg`): the base
+stopped tracking them. This port still tracks its own (the Jukebox's FLAC entries are in them), so they stay.
+
+**Keys.** The sync adds 117 configuration keys; 80 default to on or to a size (the base's hardened defaults, each
+described as exact in its `ultimate-fixes.md` row), 37 are off. None was turned on or off for this port by
+assumption, and the base's `off-by-default.md` options stay off. The list is `out/sync512_new_keys.txt` when the
+helper is rerun; the ones that touch memory were read one by one: `renut_record_heap_mb` (capped at 16 here),
+`renut_vertices_scratch_mb` and `renut_ring_sink_mb` (4, the sizes as before), `renut_deko3d_image_pool_mb` (64, but
+trimmed to 0 while the heap is short), `switch_thread_stack_pool` (4).
+
+**Not taken.** The base's docs (as before: read the base's own `changelog.md`, `ultimate-fixes.md`,
+`off-by-default.md`, `shader-variant-predictor.md`), `katamari_keys.cpp`, and the base's XMP player in `xmp_app.cpp`.
 
 ## How the 2026-11-27 sync was done
 

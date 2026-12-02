@@ -3,6 +3,25 @@
 The port reads mods from a `mods` folder next to the program: `sdmc:/switch/burnout-nx/mods/` on the Switch, `mods\`
 beside `renut.exe` on the PC. The folder, a `README.txt` and an empty `mods.ini` are made at the first start.
 
+## 0.5.0: plugins. The Jukebox is no longer in the program
+
+From 0.5.0 a mod can bring its own code. The sections below this one describe 0.4.x, where the answer to "is this a
+plugin system?" was no; that answer has changed. The full description is [plugins/README.md](../plugins/README.md).
+
+| Question | Answer for 0.5.0 |
+| --- | --- |
+| Is the Jukebox's code compiled into the NRO? | **No.** Its sources moved to `plugins/jukebox/` and are built by themselves into `jukebox.bnx` (Switch) and `jukebox.dll` (PC). The program's own Jukebox files (`app/src/burnout_jukebox.*`, the SDK's `xmp_jukebox.*` and `jukebox_core.h`) were removed. `docs/burnout-progress.md` records the check of the build's outputs for it. |
+| What does `mods/jukebox` supply? | `mod.ini` (`kind = plugin`, its id, version, the interface number, the lowest program version, the module's file names), the module, `config/jukebox.ini`, `custom_tracks/`, its README and the conversion tool. |
+| What stays in the program? | The plugin host (`plugins/host`, `app/src/burnout_plugins.cpp`), the music player's FLAC / WAV decoder and its "which song next" hook (`XmpChooser`), the EA TRAX switch access (`app/src/burnout_trax.cpp`), and the pages' drawing (`burnout_mod_pages.cpp`). None of them does anything with no plugin loaded. |
+| Jukebox folder absent, switched off, module missing, damaged or made for another interface | The program starts and the game's own EA TRAX soundtrack plays. No JUKEBOX row for an absent or switched-off mod. A mod that is on but could not be loaded keeps its row, and its page and the MODS page say why. The log has one `[plugins]` line per case. |
+| Switching a plugin on or off | In Pause > Options > MODS as before. It takes effect at the next start: a module is never loaded or unloaded while the game runs. |
+| Can a plugin be updated without a new program? | Yes, while it asks for the same interface number (`plugin_abi = 1`) and its `host_min` is not above the program's version. The program can be updated without the plugin on the same terms. A mismatch is refused with a message, never loaded. |
+| Dependencies | `requires = id, other >= 1.2` in `mod.ini`. A plugin starts only when each mod it names is running at this start, with at least that version. |
+| The EA TRAX switches | The Jukebox's per-song switches for the game's own songs and the game's EA TRAX screen are one set: the game's own switch bytes. See "The EA TRAX switches" in `plugins/README.md`. |
+
+What has and has not been run is in `docs/burnout-progress.md` (2026-12-02). Loading a module on the Switch itself is
+not proven until it has run on a console: an emulator run is not a console run.
+
 ## 0.4.1: what is in the program, what is in the folder
 
 The owner asked (2026-11-30) what the mod folder actually supplies. The answers, for this release:

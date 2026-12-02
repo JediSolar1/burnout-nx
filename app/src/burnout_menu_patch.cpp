@@ -70,10 +70,24 @@ static void GuestHalfAdd(uint8_t* base, uint32_t va, int add) {
 
 namespace {
 
-constexpr uint32_t kJukeboxOption = 19010;
 constexpr uint32_t kModsOption = 19011;
+// 0.5.0: the plugins' rows (a plugin mod that is on and names a row: mod.ini's menu_label). Two at most. One row (the
+// Jukebox's) is what 0.4 had and what has been seen on a screen; a second makes five rows under MUSIC VOLUME, which
+// has not been seen yet. 19010 was the built-in Jukebox's row up to 0.4.2.
+constexpr uint32_t kPluginOption = 19020;
+constexpr size_t kPluginRowsMax = 2;
+struct PluginRowInfo {
+  std::string id, label;
+};
+std::vector<PluginRowInfo>& PluginRows() {
+  static std::vector<PluginRowInfo> rows;  // made once, at the start (MakeFiles), read by the option hook after
+  return rows;
+}
 constexpr uint32_t kExternalSettingsOption = 19012;
 constexpr uint32_t kAchievementsOption = 19013;
+// 0.5.0: Driver Details > Settings' ACHIEVEMENTS row has a number of its own, so the page knows where it was opened
+// from (its heading: PAUSED or DRIVER DETAILS).
+constexpr uint32_t kAchievementsFrontOption = 19015;
 constexpr float kRowX = 217.8f;  // the pause menu's buttons' x
 
 uint32_t U32(const std::vector<uint8_t>& b, size_t o) {
@@ -697,7 +711,9 @@ std::unique_ptr<ButtonAtlas> ReadButtons(rex::filesystem::HostPathDevice* device
   return atlas;
 }
 
-constexpr int kPatchVersion = 3;  // 0.4.1: constants in walk order; four rows; Driver Details > Settings
+constexpr int kPatchVersion = 5;  // 0.4.1: constants in walk order; four rows; Driver Details > Settings.
+                                  // 5 (0.5.0): Driver Details' ACHIEVEMENTS row has its own number
+                                  // 0.5.0 (4): the plugins' rows, by their labels
 
 std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
   const auto exe = rex::filesystem::GetExecutableFolder();
@@ -723,12 +739,22 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
   // Beside the folder, not in it: the folder is laid over the game's files whole.
   const auto stamp_path = exe / "cache" / "menu_patch.stamp";
   std::vector<Row> pause_rows, front_rows;
-  const bool jukebox = rex::filesystem::ModRunning("jukebox");
-  if (jukebox) pause_rows.push_back({"btn_jukebox", "JUKEBOX", kJukeboxOption});
+  std::string plugin_labels;
+  for (const rex::filesystem::ModInfo& mod : rex::filesystem::ListMods()) {
+    if (!mod.running || !mod.plugin || mod.menu_label.empty()) continue;
+    if (PluginRows().size() >= kPluginRowsMax) {
+      REXLOG_WARN("[menu] no room for a row for '{}': {} plugin rows at most", mod.id, kPluginRowsMax);
+      continue;
+    }
+    const size_t n = PluginRows().size();
+    PluginRows().push_back({mod.id, mod.menu_label});
+    pause_rows.push_back({"btn_plugin" + std::to_string(n), mod.menu_label, kPluginOption + uint32_t(n)});
+    plugin_labels += mod.menu_label + ", ";
+  }
   pause_rows.push_back({"btn_mods", "MODS", kModsOption});
   for (auto* rows : {&pause_rows, &front_rows}) {
     rows->push_back({"btn_external_settings", "EXTERNAL SETTINGS", kExternalSettingsOption});
-    rows->push_back({"btn_achievements", "ACHIEVEMENTS", kAchievementsOption});
+    rows->push_back({"btn_achievements", "ACHIEVEMENTS", rows == &front_rows ? kAchievementsFrontOption : kAchievementsOption});
   }
   struct Job {
     const char* bundle;
@@ -744,7 +770,7 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
   // laid over the game: the folder is emptied and made again. Made but unchanged: used as they are (no 40 MB write
   // to the SD card at every start).
   std::string stamp = "version " + std::to_string(kPatchVersion) + "\nrows";
-  for (const Row& r : pause_rows) stamp += " " + r.name;
+  for (const Row& r : pause_rows) stamp += " " + r.name + "=" + r.label;
   stamp += "\n";
   for (const Job& j : jobs) stamp += std::string(j.bundle) + " " + Identity(device, std::string("fe\\") + j.bundle) + "\n";
   std::error_code ec;
@@ -847,7 +873,7 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
   }
   REXLOG_INFO("[menu] menus patched (version {}): Pause > Options {}MODS, EXTERNAL SETTINGS, ACHIEVEMENTS; Driver "
               "Details > Settings EXTERNAL SETTINGS, ACHIEVEMENTS; {} bundle(s)",
-              kPatchVersion, jukebox ? "JUKEBOX, " : "", made);
+              kPatchVersion, plugin_labels, made);
   return root;
 }
 
@@ -856,6 +882,14 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
 void Install() { rex::filesystem::SetGeneratedFiles(&MakeFiles); }
 
 const ButtonAtlas* Buttons() { return g_buttons.load(); }
+
+bool OpenPluginRow(uint32_t option) {
+  if (option < kPluginOption || option - kPluginOption >= PluginRows().size()) return false;
+  const PluginRowInfo& row = PluginRows()[option - kPluginOption];
+  REXLOG_INFO("[menu] {} chosen", row.label);
+  burnout::mod_pages::OpenPlugin(row.id, row.label);
+  return true;
+}
 
 }  // namespace burnout::menu_patch
 
@@ -870,11 +904,8 @@ REX_EXTERN(__imp__sub_8245E0A0);  // its first step: the menus' draw depth +1 an
 REX_HOOK_RAW(sub_821EC580) {
   namespace mp = burnout::menu_patch;
   const uint32_t option = ctx.r4.u32;
+  if (mp::OpenPluginRow(option)) return;
   switch (option) {
-    case mp::kJukeboxOption:
-      REXLOG_INFO("[menu] JUKEBOX chosen");
-      burnout::mod_pages::Open(burnout::mod_pages::Page::kJukebox);
-      return;
     case mp::kModsOption:
       REXLOG_INFO("[menu] MODS chosen");
       burnout::mod_pages::Open(burnout::mod_pages::Page::kMods);
@@ -884,8 +915,11 @@ REX_HOOK_RAW(sub_821EC580) {
       blur::RequestGameMenu(blur::GameMenuPage::kSettings);
       return;
     case mp::kAchievementsOption:
-      REXLOG_INFO("[menu] ACHIEVEMENTS chosen");
-      blur::RequestGameMenu(blur::GameMenuPage::kAchievements);
+    case mp::kAchievementsFrontOption:
+      // 0.5.0: the port's own page in the game's manner (burnout_mod_pages.cpp), not the overlay's green list.
+      REXLOG_INFO("[menu] ACHIEVEMENTS chosen ({})", option == mp::kAchievementsFrontOption ? "Driver Details" : "Pause");
+      burnout::mod_pages::OpenAchievements(option == mp::kAchievementsFrontOption ? burnout::mod_pages::From::kDriverDetails
+                                                                                  : burnout::mod_pages::From::kPause);
       return;
     default:
       __imp__sub_821EC580(ctx, base);

@@ -26,6 +26,7 @@
 #include <rex/ui/keybinds.h>
 #include <rex/ui/overlay/achievement_icon_cache.h>
 
+#include "burnout_mod_pages.h"  // burnout-nx 0.5.0: the one ACHIEVEMENTS screen
 #include "game_menu_fonts.h"
 #include "game_menu_text.h"  // blur-nx (2026-11-18): the menu's text in the Xbox 360's twelve languages
 #if BANJO_RENUT_RENDERER
@@ -893,10 +894,8 @@ bool GameMenuDialog::AnyButtonDown() const {
 int GameMenuDialog::RowCount() const {
   if (tab_ == kSettings)
     return int(settings_.size());
-  if (tab_ == kAchievements) {
-    rex::system::AchievementManager* manager = Achievements();
-    return manager ? int(manager->ListAchievements().size()) : 0;
-  }
+  if (tab_ == kAchievements)
+    return 0;  // burnout-nx 0.5.0: the list is the ACHIEVEMENTS page's (DrawAchievements)
   return int(controls_[tab_ - kP1].size());
 }
 
@@ -932,7 +931,9 @@ void GameMenuDialog::OnDraw(ImGuiIO& io) {
   if (state_ == State::kClosing) {
     // Nothing drawn; the game gets its controllers back once every button is up (the + that closed the menu too).
     if (!AnyButtonDown()) {
-      rex::ui::SetGameInputBlocked(false);
+      // burnout-nx 0.5.0: not when the ACHIEVEMENTS page was opened from this menu: the pad is that page's now.
+      if (!burnout::mod_pages::IsOpen())
+        rex::ui::SetGameInputBlocked(false);
       state_ = State::kClosed;
       from_game_ = false;
     }
@@ -966,6 +967,19 @@ void GameMenuDialog::OnDraw(ImGuiIO& io) {
       tab_ = (tab_ + kTabCount - 1) % kTabCount;
     if (Pressed(ImGuiKey_GamepadR1, ImGuiKey_PageDown, ImGuiKey_None, false))
       tab_ = (tab_ + 1) % kTabCount;
+    if (tab_ == kAchievements) {
+      // burnout-nx 0.5.0: one ACHIEVEMENTS screen (burnout_mod_pages.cpp). Confirm on this tab closes this menu and
+      // opens it, so the overlay and the game's menus show the same thing.
+      const ImGuiKey open_key = io.ConfigNavSwapGamepadButtons ? ImGuiKey_GamepadFaceRight : ImGuiKey_GamepadFaceDown;
+      if (Pressed(open_key, ImGuiKey_Enter, ImGuiKey_None, false)) {
+        if (font)
+          ImGui::PopFont();
+        BeginClose();
+        burnout::mod_pages::OpenAchievements(burnout::mod_pages::From::kOverlay);
+        REXLOG_INFO("game menu: the ACHIEVEMENTS page opened from the Achievements tab");
+        return;
+      }
+    }
     const int rows = RowCount();
     int& row = row_[tab_];
     if (rows > 0) {
@@ -1210,105 +1224,21 @@ void GameMenuDialog::DrawSettingsRows(std::vector<Setting>& rows, bool controls,
 }
 
 void GameMenuDialog::DrawAchievements() {
-  ImDrawList* dl = ImGui::GetWindowDrawList();
-  const float width = ImGui::GetContentRegionAvail().x;
-  const float font = ImGui::GetFontSize();
-  const float pad = font * 0.7f;
+  // burnout-nx 0.5.0: the achievements have one screen, the port's page in the game's manner (burnout_mod_pages.cpp:
+  // REGULAR and ONLINE ONLY tabs). This tab shows the count and opens that page (OnDraw's input); the green list that
+  // was here until 0.4.2 is gone, so the two cannot differ.
   rex::system::AchievementManager* manager = Achievements();
   if (!manager) {
     ImGui::TextColored(kTextDim, "%s", Tr(A_NOT_LOADED));
     return;
   }
-  if (!icons_) {
-    rex::ui::ImmediateDrawer* immediate = immediate_drawer_ ? immediate_drawer_() : nullptr;
-    rex::Runtime* runtime = runtime_ ? runtime_() : nullptr;
-    if (immediate && runtime)
-      icons_ = std::make_unique<rex::ui::AchievementIconCache>(immediate, runtime);
-  }
   const auto list = manager->ListAchievements();
-  int unlocked = 0, earned = 0, total = 0;
-  for (const auto& a : list) {
-    total += int(a.gamerscore);
-    if (manager->IsUnlocked(a.id)) {
-      ++unlocked;
-      earned += int(a.gamerscore);
-    }
-  }
-  if (list.empty()) {
-    ImGui::TextColored(kTextDim, "%s", Tr(A_NONE));
-    return;
-  }
-  // The summary and its bar.
-  {
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    char line[96];
-    std::snprintf(line, sizeof(line), "%s", TrDD(A_UNLOCKED_OF, unlocked, int(list.size())).c_str());
-    dl->AddText(ImVec2(p.x + pad, p.y), U32(kText), line);
-    std::snprintf(line, sizeof(line), "%dG / %dG", earned, total);
-    const float gw = ImGui::CalcTextSize(line).x;
-    dl->AddText(ImVec2(p.x + width - pad - gw, p.y), U32(kAccent), line);
-    const float by = p.y + font * 1.35f, bh = font * 0.32f;
-    dl->AddRectFilled(ImVec2(p.x + pad, by), ImVec2(p.x + width - pad, by + bh), U32(kAccentDark), bh * 0.5f);
-    const float frac = float(unlocked) / float(list.size());
-    if (frac > 0.0f)
-      dl->AddRectFilled(ImVec2(p.x + pad, by), ImVec2(p.x + pad + (width - 2.0f * pad) * frac, by + bh), U32(kAccent),
-                        bh * 0.5f);
-    ImGui::Dummy(ImVec2(width, font * 2.1f));
-  }
-  const float row_h = font * 2.9f;
-  const float icon = row_h - font * 0.6f;
-  int& selected = row_[tab_];
-  ImGui::BeginChild("##ach", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None, ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollbar);
-  ImDrawList* cl = ImGui::GetWindowDrawList();
-  const float cw = ImGui::GetContentRegionAvail().x;
-  for (size_t i = 0; i < list.size(); ++i) {
-    const auto& a = list[i];
-    const bool got = manager->IsUnlocked(a.id);
-    const bool sel = int(i) == selected;
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    ImGui::PushID(int(i));
-    ImGui::InvisibleButton("##a", ImVec2(cw, row_h));
-    if (ImGui::IsItemClicked() && state_ == State::kOpen)
-      selected = int(i);
-    if (sel && scroll_to_row_) {
-      const int visible = std::max(1, int(ImGui::GetWindowHeight() / row_h + 0.01f));
-      const int first = std::clamp(int(i) - visible / 2, 0, std::max(0, int(list.size()) - visible));
-      ImGui::SetScrollY(float(first) * row_h);
-      scroll_to_row_ = false;
-    }
-    ImGui::PopID();
-    const ImVec2 ra(p.x, p.y + 2.0f), rb(p.x + cw, p.y + row_h - 2.0f);
-    if (sel) {
-      cl->AddRectFilled(ra, rb, U32(kAccentDark), 6.0f);
-      cl->AddRectFilled(ra, ImVec2(ra.x + 5.0f, rb.y), U32(kAccent), 2.0f);
-    } else if (got) {
-      cl->AddRectFilled(ra, rb, U32(kPanel), 6.0f);
-    }
-    // The game's own image (its default.xex's), dimmed while locked.
-    const ImVec2 ia(p.x + pad * 1.4f, p.y + (row_h - icon) * 0.5f), ib(ia.x + icon, ia.y + icon);
-    rex::ui::ImmediateTexture* tex = icons_ ? icons_->GetIcon(a) : nullptr;
-    if (tex)
-      cl->AddImage(reinterpret_cast<ImTextureID>(tex), ia, ib, ImVec2(0, 0), ImVec2(1, 1),
-                   got ? IM_COL32_WHITE : IM_COL32(90, 110, 95, 255));
-    else
-      cl->AddRect(ia, ib, U32(kAccentDim), 4.0f, 0, 2.0f);
-    cl->AddRect(ia, ib, U32(got ? kAccent : kAccentDim), 4.0f, 0, got ? 2.0f : 1.0f);
-    const float tx = ib.x + pad;
-    const float text_w = p.x + cw - pad - tx;
-    char score[16];
-    std::snprintf(score, sizeof(score), "%uG", a.gamerscore);
-    const float sw = ImGui::CalcTextSize(score).x;
-    cl->AddText(ImVec2(p.x + cw - pad - sw, p.y + font * 0.35f), U32(got ? kAccent : kTextDim), score);
-    cl->AddText(ImVec2(tx, p.y + font * 0.35f), U32(got ? kText : kTextDim), a.label.c_str());
-    const std::string& desc = got ? a.description : a.unachieved_description;
-    const char* tag = got ? Tr(A_UNLOCKED) : nullptr;
-    const float tw = tag ? TextSize(tag).x + pad : 0.0f;
-    cl->AddText(g_text_font, g_text_size, ImVec2(tx, p.y + font * 1.55f), U32(kTextDim, got ? 1.0f : 0.8f), desc.c_str(),
-                nullptr, text_w - tw);
-    if (tag)
-      cl->AddText(g_text_font, g_text_size, ImVec2(p.x + cw - pad - TextSize(tag).x, p.y + font * 1.55f), U32(kAccent), tag);
-  }
-  ImGui::EndChild();
+  int unlocked = 0;
+  for (const auto& a : list)
+    unlocked += manager->IsUnlocked(a.id) ? 1 : 0;
+  ImGui::TextColored(kText, "%s", TrDD(A_UNLOCKED_OF, unlocked, int(list.size())).c_str());
+  ImGui::Spacing();
+  ImGui::TextColored(kTextDim, "%s", "Confirm: open the ACHIEVEMENTS screen (REGULAR and ONLINE ONLY).");
 }
 
 namespace {

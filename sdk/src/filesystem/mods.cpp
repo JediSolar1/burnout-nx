@@ -70,6 +70,13 @@ constexpr const char* kReadme =
     "  author = Someone\n"
     "  description = One line on what it changes.\n"
     "\n"
+    "Plugin mods\n"
+    "-----------\n"
+    "A mod can also be a plugin: code of its own (a module file in its folder) that the game loads at start. Its\n"
+    "mod.ini says \"kind = plugin\". The Jukebox is one. A plugin runs with the game's own rights: install only\n"
+    "plugins you trust. A plugin that is missing its module, damaged or made for another version of the game is\n"
+    "left out (the MODS page says why) and the game runs without it.\n"
+    "\n"
     "The log (logs/renut_*.log) lists at each start which mods were loaded and how many files each replaced.\n";
 
 std::string Trim(std::string_view s) {
@@ -139,14 +146,31 @@ void ReadModIni(const std::filesystem::path& folder, ModInfo* mod) {
     else if (key == "author") mod->author = value;
     else if (key == "description") mod->description = value;
     else if (key == "id" && !value.empty()) mod->id = rex::string::utf8_lower_ascii(value);
-    else if (key == "kind") mod->code = rex::string::utf8_lower_ascii(value) == "code";
+    else if (key == "kind") {
+      const std::string kind = rex::string::utf8_lower_ascii(value);
+      mod->plugin = kind == "plugin";
+      mod->code = mod->plugin || kind == "code";
+    } else if (key == "menu_label") {
+      // Upper case letters, digits and spaces only (the game's menu font), 18 characters at most.
+      std::string label;
+      for (char c : value) {
+        if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
+        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ') label += c;
+      }
+      if (label.size() > 18) label.resize(18);
+      mod->menu_label = Trim(label);
+    }
     else if (key == "default") mod->default_on = rex::string::utf8_lower_ascii(value) == "on";
     else if (key == "requires") {
       size_t from = 0;
       while (from <= value.size()) {
         size_t comma = value.find(',', from);
         if (comma == std::string::npos) comma = value.size();
-        const std::string need = rex::string::utf8_lower_ascii(Trim(std::string_view(value).substr(from, comma - from)));
+        // 0.5.0: "id >= 1.2" is allowed; the version part is the plugin host's to check (plugins/host), the id is
+        // what this loader goes by.
+        std::string_view one = std::string_view(value).substr(from, comma - from);
+        one = one.substr(0, one.find(">="));
+        const std::string need = rex::string::utf8_lower_ascii(Trim(one));
         if (!need.empty()) mod->needs.push_back(need);
         from = comma + 1;
       }
@@ -361,8 +385,9 @@ void ApplyMods(HostPathDevice* game_device) {
       continue;
     }
     if (std::find(loading.begin(), loading.end(), info.id) == loading.end()) continue;  // a need not met
-    if (info.code) {  // built into the program: started by it (see its own log lines), nothing laid over
-      REXFS_INFO("[mods] on:  {} (built into the program; its folder holds its data)", line.folder);
+    if (info.code) {  // code, not files: started by the program (see its own log lines), nothing laid over
+      REXFS_INFO("[mods] on:  {} ({})", line.folder,
+                 info.plugin ? "a plugin: its module is loaded next" : "kind = code; its folder holds its data");
       ran.push_back({line.folder, 0, 0});
       ++loaded;
       continue;
@@ -394,6 +419,13 @@ bool ModRunning(const std::string& id) {
   for (const Ran& r : ran)
     if (ReadMod(root, r.folder).id == id) return true;
   return false;
+}
+
+void ReportModNotRunning(const std::string& folder, const std::string& why) {
+  std::lock_guard lock(g_ran_mutex);
+  std::erase_if(g_ran, [&](const Ran& r) { return r.folder == folder; });
+  std::erase_if(g_problems, [&](const auto& p) { return p.first == folder; });
+  g_problems.emplace_back(folder, why);
 }
 
 std::filesystem::path ModFolder(const std::string& id) {

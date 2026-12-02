@@ -1,0 +1,13 @@
+# burnout-nx-installer: local tooling and test outputs. Game data and NROs never belong in git: release/builds/ is
+# committed only when the owner has decided to publish NROs (docs/releases.md), by the release workflow.
+.claude/
+__pycache__/
+*.log
+node_modules/
+out/
+test/out_*
+*.zip
+*.lz4b
+*.iso
+*.xex
+release/builds/

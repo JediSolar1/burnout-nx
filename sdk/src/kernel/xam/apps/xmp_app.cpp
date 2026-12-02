@@ -26,7 +26,7 @@
 #include <rex/filesystem/file.h>
 #include <rex/filesystem/vfs.h>
 #include <rex/kernel/xam/apps/xmp_app.h>
-#include <rex/kernel/xam/apps/xmp_jukebox.h>
+#include <rex/kernel/xam/apps/xmp_chooser.h>
 #include <rex/logging.h>
 #include <rex/runtime.h>
 #include <rex/system/xthread.h>
@@ -130,7 +130,7 @@ struct XmpApp::Music {
   std::unique_ptr<rex::audio::WmaMusicStream> stream;  // the song playing (guarded by mutex)
   // 0.4.0: or one of the Jukebox's own songs (mutex; shared with the loader, which reads it ahead)
   std::shared_ptr<rex::audio::CustomMusicStream> custom;
-  JukeboxSong song;  // what plays now (mutex)
+  XmpChoice song;  // what plays now (mutex)
   uint64_t generation = 0;  // raised by every start and stop (mutex): a load finished for an older one is dropped
   bool client_tried = false;
   bool client = false;
@@ -165,7 +165,7 @@ XmpApp::XmpApp(KernelState* kernel_state)
       active_playlist_(nullptr),
       next_playlist_handle_(1),
       next_song_handle_(1) {
-  XmpJukebox::Get().SetChangeHook([this]() { JukeboxChanged(); });  // 0.4.0
+  XmpChooser::Get().SetChangeHook([this]() { ChooserChanged(); });  // 0.4.0
 }
 
 XmpApp::~XmpApp() = default;
@@ -271,14 +271,14 @@ void XmpApp::MusicStart(const Playlist* playlist, int song_index) {
   const std::string title_path = rex::string::to_utf8(playlist->songs[song_index]->file_path);
   // 0.4.0: the Jukebox may play another file (its off state and NORMAL answer "as asked"); Apply has already handled
   // its "nothing to play".
-  JukeboxSong song = jukebox_choice_;
+  XmpChoice song = chooser_choice_;
   const std::string path = song.as_asked || song.path.empty() ? title_path : song.path;
   if (song.as_asked) {
     song.path = title_path;
     song.host = false;
   }
   REXKRNL_INFO("XMP: song '{}' started (song {} of {}, playlist {:08X}{}{})", path, song_index + 1,
-               playlist->songs.size(), playlist->handle, song.as_asked ? "" : ", the Jukebox's choice ",
+               playlist->songs.size(), playlist->handle, song.as_asked ? "" : ", the chooser's choice ",
                song.as_asked ? "" : song.id);
   uint64_t generation;
   {
@@ -299,7 +299,7 @@ void XmpApp::MusicStart(const Playlist* playlist, int song_index) {
     m.pending_generation = generation;
     m.pending = true;
   }
-  XmpJukebox::Get().NotifySongStarted(song);
+  XmpChooser::Get().NotifySongStarted(song);
   if (!m.loader) {
     m.wake = rex::thread::Event::CreateAutoResetEvent(false);
     rex::thread::Thread::CreationParameters params;
@@ -377,7 +377,7 @@ void XmpApp::MusicLoaderMain() {
         continue;
       }
       if (!stream) {
-        if (!id.empty()) XmpJukebox::Get().SongFailed(id, error);
+        if (!id.empty()) XmpChooser::Get().SongFailed(id, error);
         // 0.3.3: the song counts as ended after a wait (it used to stay "playing" in silence for ever, so the
         // title never asked for another).
         std::lock_guard<std::mutex> lock(m.mutex);
@@ -404,7 +404,7 @@ void XmpApp::MusicStop() {
   std::lock_guard<std::mutex> lock(music_->mutex);
   music_->stream.reset();
   music_->custom.reset();
-  music_->song = JukeboxSong{};
+  music_->song = XmpChoice{};
   ++music_->generation;
 }
 
@@ -412,14 +412,14 @@ void XmpApp::MusicStop() {
 void XmpApp::Apply(XmpTitlePlayer::Effects effects) {
   if (effects.start_song) {
     // 0.4.0: the Jukebox's choice for the song the title starts.
-    jukebox_choice_ = JukeboxSong{};
+    chooser_choice_ = XmpChoice{};
     const int index = player_.song();
     if (active_playlist_ && index >= 0 && size_t(index) < active_playlist_->songs.size() &&
         REXCVAR_GET(xmp_title_playback)) {
-      jukebox_choice_ =
-          XmpJukebox::Get().Choose(rex::string::to_utf8(active_playlist_->songs[index]->file_path));
+      chooser_choice_ =
+          XmpChooser::Get().Choose(rex::string::to_utf8(active_playlist_->songs[index]->file_path));
     }
-    if (jukebox_choice_.silence) {
+    if (chooser_choice_.silence) {
       // Nothing eligible: idle with no notice (the title would ask for its next song at once, and again).
       MusicStop();
       player_.Park();
@@ -436,13 +436,13 @@ void XmpApp::Apply(XmpTitlePlayer::Effects effects) {
     pending_skip_ = false;
   }
   state_.store(static_cast<State>(uint32_t(player_.state())), std::memory_order_relaxed);
-  PublishJukeboxState();
+  PublishChooserState();
   if (effects.notify) OnStateChanged();
 }
 
-void XmpApp::PublishJukeboxState() {
+void XmpApp::PublishChooserState() {
   const auto s = player_.state();
-  XmpJukebox::Get().SetPlayerState(s == XmpTitlePlayer::State::kPlaying, s == XmpTitlePlayer::State::kPaused,
+  XmpChooser::Get().SetPlayerState(s == XmpTitlePlayer::State::kPlaying, s == XmpTitlePlayer::State::kPaused,
                                    parked_);
 }
 
@@ -450,14 +450,14 @@ void XmpApp::PublishJukeboxState() {
 // that is no longer eligible is stopped, and the idle notice makes the title start its next one, which the Jukebox
 // then chooses; a paused song is only silenced, and skipped when the title continues (its pause is kept); a player
 // parked for lack of songs is woken the same way once there are some.
-void XmpApp::JukeboxChanged() {
+void XmpApp::ChooserChanged() {
   auto global_lock = global_critical_region_.Acquire();
-  auto& jb = XmpJukebox::Get();
+  auto& jb = XmpChooser::Get();
   if (parked_) {
     if (jb.HasEligible()) {
       parked_ = false;
       REXKRNL_INFO("XMP: the Jukebox has songs again: the title is told the player is idle");
-      PublishJukeboxState();
+      PublishChooserState();
       OnStateChanged();
     }
     return;
@@ -540,7 +540,7 @@ X_HRESULT XmpApp::XMPCreateTitlePlaylist(uint32_t songs_ptr, uint32_t song_count
                                          song->handle);
       }
       // 0.4.0: the Jukebox's list of the title's songs, with the names the title gives XMP.
-      XmpJukebox::Get().AddOriginal(rex::string::to_utf8(song->file_path), rex::string::to_utf8(song->name),
+      XmpChooser::Get().AddOriginal(rex::string::to_utf8(song->file_path), rex::string::to_utf8(song->name),
                                     rex::string::to_utf8(song->artist), rex::string::to_utf8(song->album));
       playlist->songs.emplace_back(std::move(song));
     }
