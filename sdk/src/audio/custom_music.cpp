@@ -570,6 +570,9 @@ bool CustomMusicStream::finished() const { return impl_->finished; }
 uint32_t CustomMusicStream::source_rate() const { return impl_->h.rate; }
 uint32_t CustomMusicStream::source_channels() const { return impl_->h.channels; }
 uint32_t CustomMusicStream::source_bits() const { return impl_->h.bits; }
+double CustomMusicStream::seconds() const {
+  return impl_->h.rate && impl_->h.total_frames ? double(impl_->h.total_frames) / impl_->h.rate : 0.0;
+}
 uint32_t CustomMusicStream::decode_errors() const { return impl_->errors; }
 std::string CustomMusicStream::Diagnostics() const {
   char b[160];

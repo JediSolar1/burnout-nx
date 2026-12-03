@@ -32,6 +32,8 @@ class WmaMusicStream {
   uint32_t source_rate() const;
   uint32_t source_channels() const;
   uint32_t decode_errors() const;
+  // 0.5.1: the song's length from the ASF header (play duration less the preroll), 0 when the header gives none.
+  uint32_t duration_ms() const;
 
  private:
   struct Impl;

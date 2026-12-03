@@ -49,6 +49,7 @@ class CustomMusicStream {
   uint32_t source_rate() const;
   uint32_t source_channels() const;
   uint32_t source_bits() const;
+  double seconds() const;  // 0.5.1: the song's length as its header gives it (0: not known)
   uint32_t decode_errors() const;
   std::string Diagnostics() const;  // one line for the log (counters read without a lock: approximate)
 

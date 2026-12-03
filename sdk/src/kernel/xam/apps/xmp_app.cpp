@@ -151,6 +151,14 @@ struct XmpApp::Music {
   uint64_t failed_generation = 0;
   int64_t fail_frames = 0;
   uint32_t failures_in_a_row = 0;
+  // 0.5.1: for a page that shows the player. The pairs handed to the mixer for this song (48 kHz), its length when
+  // something says it (the title's playlist entry, a custom file's header), and a hold asked by the page: the song
+  // is silent and stands still, and the title's player state is not touched (the game still thinks it plays, so
+  // nothing of the game's is confused, and the game's own pause and continue work as before over it).
+  std::atomic<uint64_t> played_pairs{0};
+  std::atomic<uint32_t> duration_ms{0};
+  std::atomic<bool> user_pause{false};
+  std::atomic<bool> loaded{false};
 };
 
 // (Here, after Music: the constructor needs its type complete too.)
@@ -166,6 +174,8 @@ XmpApp::XmpApp(KernelState* kernel_state)
       next_playlist_handle_(1),
       next_song_handle_(1) {
   XmpChooser::Get().SetChangeHook([this]() { ChooserChanged(); });  // 0.4.0
+  XmpChooser::Get().SetControlHooks([this]() { return MusicStatus(); },  // 0.5.1
+                                    [this](XmpControl what) { return MusicControl(what); });
 }
 
 XmpApp::~XmpApp() = default;
@@ -196,7 +206,10 @@ void XmpApp::MusicFill(void* user) {
   bool ended = false, failed = false;
   {
     std::lock_guard<std::mutex> lock(m.mutex);
-    const bool playing = self->state_.load(std::memory_order_relaxed) == State::kPlaying;
+    const bool playing = self->state_.load(std::memory_order_relaxed) == State::kPlaying &&
+                         !m.user_pause.load(std::memory_order_relaxed);
+    m.loaded.store(m.stream || m.custom, std::memory_order_relaxed);
+    if ((m.stream || m.custom) && playing) m.played_pairs.fetch_add(kFramePairs, std::memory_order_relaxed);
     if (m.stream && playing) {
       m.stream->Read(pcm, kFramePairs);
       if (m.stream->finished()) {
@@ -280,6 +293,18 @@ void XmpApp::MusicStart(const Playlist* playlist, int song_index) {
   REXKRNL_INFO("XMP: song '{}' started (song {} of {}, playlist {:08X}{}{})", path, song_index + 1,
                playlist->songs.size(), playlist->handle, song.as_asked ? "" : ", the chooser's choice ",
                song.as_asked ? "" : song.id);
+  // 0.5.1: the song's length. The title gives one for each of its own songs; a custom file's comes from its header
+  // when the loader has opened it.
+  uint32_t duration_ms = 0;
+  if (!song.host) {
+    if (song.as_asked) {
+      duration_ms = playlist->songs[song_index]->duration_ms;
+    } else {
+      for (const auto& [handle, other] : playlists_)
+        for (const auto& s : other->songs)
+          if (!duration_ms && rex::string::to_utf8(s->file_path) == path) duration_ms = s->duration_ms;
+    }
+  }
   uint64_t generation;
   {
     std::lock_guard<std::mutex> lock(m.mutex);
@@ -288,6 +313,9 @@ void XmpApp::MusicStart(const Playlist* playlist, int song_index) {
     m.failed_generation = 0;
     m.song = song;
     generation = ++m.generation;
+    m.played_pairs.store(0, std::memory_order_relaxed);
+    m.duration_ms.store(duration_ms, std::memory_order_relaxed);
+    m.user_pause.store(false, std::memory_order_relaxed);  // a hold is of one song: the next one plays
   }
   // The song is read and opened away from the title's thread and the audio worker (a few MB from the card), by the
   // loader thread, made on the first song.
@@ -373,7 +401,10 @@ void XmpApp::MusicLoaderMain() {
                      custom->source_rate(), custom->source_bits(), custom->source_channels(), ms.count());
         std::lock_guard<std::mutex> lock(m.mutex);
         m.failures_in_a_row = 0;
-        if (m.generation == generation) m.custom = std::move(custom);
+        if (m.generation == generation) {
+          m.duration_ms.store(uint32_t(custom->seconds() * 1000.0), std::memory_order_relaxed);
+          m.custom = std::move(custom);
+        }
         continue;
       }
       if (!stream) {
@@ -394,7 +425,13 @@ void XmpApp::MusicLoaderMain() {
                    stream->source_channels(), ms.count());
       std::lock_guard<std::mutex> lock(m.mutex);
       m.failures_in_a_row = 0;
-      if (m.generation == generation) m.stream = std::move(stream);
+      if (m.generation == generation) {
+        // 0.5.1: the title's playlists give no length for these songs; the file's own header does.
+        if (!m.duration_ms.load(std::memory_order_relaxed)) {
+          m.duration_ms.store(stream->duration_ms(), std::memory_order_relaxed);
+        }
+        m.stream = std::move(stream);
+      }
     }
   }
 }
@@ -406,6 +443,55 @@ void XmpApp::MusicStop() {
   music_->custom.reset();
   music_->song = XmpChoice{};
   ++music_->generation;
+  music_->played_pairs.store(0, std::memory_order_relaxed);
+  music_->duration_ms.store(0, std::memory_order_relaxed);
+  music_->user_pause.store(false, std::memory_order_relaxed);
+  music_->loaded.store(false, std::memory_order_relaxed);
+}
+
+// 0.5.1: for a page (any thread; atomics only).
+XmpMusicStatus XmpApp::MusicStatus() {
+  XmpMusicStatus s;
+  if (!music_) return s;
+  const State state = state_.load(std::memory_order_relaxed);
+  s.user_paused = music_->user_pause.load(std::memory_order_relaxed);
+  s.playing = state == State::kPlaying;
+  s.paused = state == State::kPaused || (s.playing && s.user_paused);
+  s.loaded = music_->loaded.load(std::memory_order_relaxed);
+  s.elapsed_ms = uint32_t(music_->played_pairs.load(std::memory_order_relaxed) * 1000 / 48000);
+  s.duration_ms = music_->duration_ms.load(std::memory_order_relaxed);
+  return s;
+}
+
+// 0.5.1: a page's three controls. Pause and resume only hold the sound (see Music::user_pause). Next ends the song
+// the way its own end does: with the title's one-song playlists (Burnout Revenge) the playlist is then done, the
+// title hears "idle" and starts its next song, which the chooser may answer as it likes.
+bool XmpApp::MusicControl(XmpControl what) {
+  if (!music_) return false;
+  switch (what) {
+    case XmpControl::kPause:
+      if (state_.load(std::memory_order_relaxed) != State::kPlaying) return false;
+      music_->user_pause.store(true, std::memory_order_relaxed);
+      REXKRNL_INFO("XMP: held by the page (the title's player state is unchanged)");
+      return true;
+    case XmpControl::kResume:
+      if (!music_->user_pause.exchange(false, std::memory_order_relaxed)) return false;
+      REXKRNL_INFO("XMP: the page's hold is over");
+      return true;
+    case XmpControl::kNext: {
+      auto global_lock = global_critical_region_.Acquire();
+      if (!active_playlist_ || player_.state() != XmpTitlePlayer::State::kPlaying) return false;
+      static std::minstd_rand random(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()) ^ 0x5bd1e995u);
+      music_->user_pause.store(false, std::memory_order_relaxed);
+      const int ended = player_.song();
+      const auto effects = player_.SongEnded(uint32_t(random()));
+      REXKRNL_INFO("XMP: song {} of playlist {:08X} skipped by the page; {}", ended + 1, active_playlist_->handle,
+                   effects.start_song ? "the next one" : "the playlist is done");
+      Apply(effects);
+      return true;
+    }
+  }
+  return false;
 }
 
 // 0.3.3: what the player state asks for, done (under global_critical_region_).

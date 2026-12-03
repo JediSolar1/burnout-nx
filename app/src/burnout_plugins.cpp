@@ -162,6 +162,22 @@ bnx::GameServices Services() {
   s.music_reevaluate = [] { XmpChooser::Get().Changed(); };
   s.original_enabled = [](int number) { return burnout::trax::Enabled(number); };
   s.set_original_enabled = [](int number, bool on) { return burnout::trax::SetEnabled(number, on); };
+  // 0.5.1: the player's state and controls, for a page's media area.
+  s.music_status = [](BnxMusicStatus* out) {
+    const auto st = XmpChooser::Get().Status();
+    out->playing = st.playing;
+    out->paused = st.paused;
+    out->user_paused = st.user_paused;
+    out->loaded = st.loaded;
+    out->elapsed_ms = st.elapsed_ms;
+    out->duration_ms = st.duration_ms;
+    return true;
+  };
+  s.music_control = [](uint32_t action) {
+    using rex::kernel::xam::apps::XmpControl;
+    return XmpChooser::Get().Control(action == BNX_MUSIC_NEXT ? XmpControl::kNext
+                                     : action == BNX_MUSIC_PAUSE ? XmpControl::kPause : XmpControl::kResume);
+  };
   s.guest_read = [](uint32_t address, void* dst, uint32_t size) {
     if (!GuestRange(address, size, false)) return false;
     std::memcpy(dst, REX_KERNEL_MEMORY()->TranslateVirtual<uint8_t*>(address), size);

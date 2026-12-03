@@ -158,7 +158,9 @@ $(if ($modLines.Count) { ($modLines -join "`n") + "`n" })Local only: holds the r
 "@
 [IO.File]::WriteAllText((Join-Path $out "RELEASE_INFO.txt"), $info, $utf8)
 
-$lnk = Join-Path $work "Burnout NX - $Name.lnk"
+# The shortcut goes into the work folder's "Shortcuts" folder when there is one (2026-12-02), else beside the checkouts.
+$lnkDir = if (Test-Path -LiteralPath (Join-Path $work "Shortcuts") -PathType Container) { Join-Path $work "Shortcuts" } else { $work }
+$lnk = Join-Path $lnkDir "Burnout NX - $Name.lnk"
 $shell = New-Object -ComObject WScript.Shell
 $shortcut = $shell.CreateShortcut($lnk)
 $shortcut.TargetPath = $out

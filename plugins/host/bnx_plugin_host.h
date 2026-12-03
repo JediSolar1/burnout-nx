@@ -67,6 +67,9 @@ struct GameServices {
   std::function<void()> music_reevaluate;
   std::function<int(int number)> original_enabled;
   std::function<bool(int number, bool enabled)> set_original_enabled;
+  // 0.5.1: the player's state (false: no player) and its controls (BNX_MUSIC_*).
+  std::function<bool(BnxMusicStatus* out)> music_status;
+  std::function<bool(uint32_t action)> music_control;
   // The game's memory.
   std::function<bool(uint32_t address, void* dst, uint32_t size)> guest_read;
   std::function<bool(uint32_t address, const void* src, uint32_t size)> guest_write;

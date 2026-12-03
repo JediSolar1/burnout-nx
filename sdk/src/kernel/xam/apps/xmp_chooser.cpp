@@ -83,6 +83,30 @@ void XmpChooser::SetChangeHook(std::function<void()> hook) {
   change_hook_ = std::move(hook);
 }
 
+void XmpChooser::SetControlHooks(std::function<XmpMusicStatus()> status, std::function<bool(XmpControl)> control) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  status_hook_ = std::move(status);
+  control_hook_ = std::move(control);
+}
+
+XmpMusicStatus XmpChooser::Status() const {
+  std::function<XmpMusicStatus()> hook;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    hook = status_hook_;
+  }
+  return hook ? hook() : XmpMusicStatus{};
+}
+
+bool XmpChooser::Control(XmpControl what) {
+  std::function<bool(XmpControl)> hook;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    hook = control_hook_;
+  }
+  return hook && hook(what);
+}
+
 void XmpChooser::AddOriginal(const std::string& title_path, const std::string& title, const std::string& artist,
                              const std::string& album) {
   const int number = SongNumber(title_path);

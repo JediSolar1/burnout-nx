@@ -1,4 +1,4 @@
-# Plugins (burnout-nx 0.5.0, plugin ABI 1)
+# Plugins (burnout-nx 0.5.1, plugin ABI 1)
 
 A plugin is native code built apart from the main program and loaded at the game's start from a mod's folder. The
 Jukebox is the first one: from 0.5.0 its code is `mods/jukebox/jukebox.bnx`, not part of `burnout-nx.nro`.
@@ -77,6 +77,12 @@ mod's 0.5.0 files.
 - Services in ABI 1: logging, memory, a clock, random bits, mutexes, a worker (`task_run`), files confined to the
   plugin's own folder, music (probe a file, become the song chooser, ask for a re-evaluation, read and set the
   game's own song switches), the game's memory (checked reads and writes), and one page in the pause menu.
+- Added in 0.5.1, at the table's end (check with `BNX_HOST_HAS`): `music_status` (playing, paused by a page, the
+  milliseconds played, the song's length or 0 when unknown) and `music_control` (`BNX_MUSIC_NEXT`, `BNX_MUSIC_PAUSE`,
+  `BNX_MUSIC_RESUME`). There is no seek and no "previous": a chooser plugin names the earlier song itself. A page's
+  view gained a player block (`BnxPagePlayer`: state text, times, three buttons) and `card_art` (`BNX_CARD_ART_TRAX`:
+  the game's EA TRAX plate); a press arrives as the page event `BNX_PAGE_BUTTON` with the button's number. A 0.5.0
+  module still loads in 0.5.1; a 0.5.1 module asks for `host_min = 0.5.1`.
 - Ownership: whoever allocates frees. A pointer crossing the interface is valid for that call only, unless the
   header says otherwise. `file_read`'s buffer is the one host buffer a plugin frees, with `host->free`.
 - Threads: a plugin makes none. It uses `task_run` and the host's mutexes, and protects its own state.

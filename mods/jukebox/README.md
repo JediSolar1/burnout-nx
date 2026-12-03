@@ -1,7 +1,7 @@
-# Jukebox mod (Burnout Revenge, Nintendo Switch port, 0.5.0)
+# Jukebox mod (Burnout Revenge, Nintendo Switch port, 0.5.1)
 
 Choose how the soundtrack plays, and add your own songs, from the game's own pause menu:
-**Pause → Options → JUKEBOX**.
+**Pause → Options → JUKEBOX**, or from the front end **Driver Details → Settings → JUKEBOX** (0.5.1).
 
 ## What it does
 
@@ -19,7 +19,7 @@ The track list shows every song with an **ENABLED** switch (A changes it). The s
 For the game's own songs the switch here and the one in the game's EA TRAX menu (Driver Details) are the same
 switch: change it in either place and the other shows it. The game keeps it in your profile's save, as it always
 has; the Jukebox keeps no copy of its own. The switches of your own songs are kept in `config/jukebox.ini`. The song
-playing is marked with `>`, and the NOW PLAYING card shows its artist, title and album. In a race, the game's own
+playing is marked with `>`, and the NOW PLAYING card (the game's own EA TRAX plate, read from your copy of the game) shows its artist, title and album. A song without tags shows its file name, "Unknown Artist" and "Unknown Album". Beside the plate: PLAYING or PAUSED, the time played and, when the song's length is known, its length and a progress bar. In a race, the game's own
 song banner shows the song that is playing, yours included.
 
 Original game songs are never copied or changed. The original "Menus only / Races only" settings some versions of
@@ -98,7 +98,14 @@ sound of the game.
 | A | switch a song ON/OFF; change PLAYBACK; RESCAN | switch the mod Enabled/Disabled for the next start |
 | Left / Right | change PLAYBACK | the same as A |
 | ZL (Switch) / LT (pad on the PC) | next PLAYBACK mode from any row: NORMAL, SHUFFLE, CUSTOM TRACKS, ALL MUSIC, NORMAL (one step per press) | - |
-| B | back to Options (the game stays paused) | back to Options |
+| X | pause the song / play it again (0.5.1) | - |
+| L (Switch) / LB | the song before this one (0.5.1) | - |
+| R (Switch) / RB | the next song (0.5.1) | - |
+| B | back to the menu you came from (the game stays paused) | back to the menu you came from |
+
+The player buttons do what the game's music system can do. There is no seeking inside a song. PAUSE only holds the
+sound: it never starts music the game itself has paused, and it ends when the next song starts. A button that cannot
+act (no song playing) is shown grey.
 
 The Jukebox's code is `jukebox.bnx` in this folder, loaded by the game at start when the mod is on. With the mod
 switched off (or this folder removed) none of it is loaded and the game's EA Trax play as the game chooses them.

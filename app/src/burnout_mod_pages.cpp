@@ -81,7 +81,25 @@ struct PluginView {
   bool card_show = false;
   std::string card_heading, card_badge, card_corner, card_line[3];
   bool card_has[3] = {};
+  // 0.5.1: the plate's art and the media area (BnxPagePlayer)
+  uint32_t card_art = 0;
+  bool player_show = false, player_paused = false, player_dim[3] = {};
+  uint32_t elapsed_ms = 0, duration_ms = 0;
+  double read_time = 0.0;  // when elapsed_ms was read (the time runs on between two readings)
+  std::string player_state, player_button[3], player_action[3];
 };
+
+ImGuiKey ButtonKey(const std::string& name) {
+  return name == "LT" ? ImGuiKey_GamepadL2 : name == "RT" ? ImGuiKey_GamepadR2 : name == "LB" ? ImGuiKey_GamepadL1
+         : name == "RB" ? ImGuiKey_GamepadR1 : name == "X" ? ImGuiKey_GamepadFaceLeft : name == "Y" ? ImGuiKey_GamepadFaceUp
+         : ImGuiKey_None;
+}
+std::string Clock(uint32_t ms) {
+  const uint32_t s = ms / 1000;
+  char text[24];
+  std::snprintf(text, sizeof(text), "%u:%02u", s / 60, s % 60);
+  return text;
+}
 
 std::atomic<int> g_request{0};   // a Page to open
 std::atomic<int> g_request_from{0};        // a From (the ACHIEVEMENTS page)
@@ -104,7 +122,8 @@ bool Pressed(ImGuiKey a, ImGuiKey b = ImGuiKey_None, bool repeat = true) {
   if (g_test_key) {
     const char want = a == ImGuiKey_GamepadDpadUp ? 'U' : a == ImGuiKey_GamepadDpadDown ? 'D' : a == ImGuiKey_GamepadDpadLeft ? 'L'
                       : a == ImGuiKey_GamepadDpadRight ? 'R' : a == ImGuiKey_GamepadFaceDown ? 'A' : a == ImGuiKey_GamepadFaceRight ? 'B'
-                      : a == ImGuiKey_GamepadL2 ? 'T' : a == ImGuiKey_GamepadL1 ? 'Q' : a == ImGuiKey_GamepadR1 ? 'E' : 0;
+                      : a == ImGuiKey_GamepadL2 ? 'T' : a == ImGuiKey_GamepadL1 ? 'Q' : a == ImGuiKey_GamepadR1 ? 'E'
+                      : a == ImGuiKey_GamepadFaceLeft ? 'X' : a == ImGuiKey_GamepadFaceUp ? 'Y' : 0;
     if (want == g_test_key) return true;
   }
   return ImGui::IsKeyPressed(a, repeat) || (b != ImGuiKey_None && ImGui::IsKeyPressed(b, repeat));
@@ -212,9 +231,10 @@ float PromptWidth(ImFont* font, float size, const char* button, const char* acti
 
 // A button prompt as the game's: its icon (the game's own), then the action. Without the icons: a drawn round button
 // with the letter. Returns the room it took.
-float Prompt(ImDrawList* dl, ImFont* font, float size, ImVec2 at, const char* button, const char* action) {
+float Prompt(ImDrawList* dl, ImFont* font, float size, ImVec2 at, const char* button, const char* action,
+             ImU32 text_col = kWhite) {
   if (const float w = GameIcon(dl, button, ImVec2(at.x, at.y - size * 0.25f), size * 1.5f)) {
-    ItalicText(dl, font, size, ImVec2(at.x + w + 8.0f, at.y), kWhite, action);
+    ItalicText(dl, font, size, ImVec2(at.x + w + 8.0f, at.y), text_col, action);
     return w + 14.0f + TextW(font, size, action) + 28.0f;
   }
   const float r = size * 0.55f;
@@ -223,7 +243,7 @@ float Prompt(ImDrawList* dl, ImFont* font, float size, ImVec2 at, const char* bu
   dl->AddCircle(c, r, kWhite, 0, 2.0f);
   const float bw = TextW(font, size * 0.8f, button);
   dl->AddText(font, size * 0.8f, ImVec2(c.x - bw * 0.5f, c.y - size * 0.42f), kWhite, button);
-  ItalicText(dl, font, size, ImVec2(at.x + 2.0f * r + 8.0f, at.y), kWhite, action);
+  ItalicText(dl, font, size, ImVec2(at.x + 2.0f * r + 8.0f, at.y), text_col, action);
   return 2.0f * r + 14.0f + TextW(font, size, action) + 28.0f;
 }
 
@@ -271,12 +291,16 @@ const char* IconName(std::initializer_list<const char*> names) {
 
 }  // namespace
 
-void Open(Page page) { g_request.store(int(page)); }
+void Open(Page page, From from) {
+  g_request_from.store(int(from));
+  g_request.store(int(page));
+}
 void OpenAchievements(From from) {
   g_request_from.store(int(from));
   g_request.store(int(Page::kAchievements));
 }
-void OpenPlugin(const std::string& plugin_id, const std::string& menu_label) {
+void OpenPlugin(const std::string& plugin_id, const std::string& menu_label, From from) {
+  g_request_from.store(int(from));
   {
     std::lock_guard<std::mutex> lock(g_pages_mutex);
     g_request_plugin = plugin_id;
@@ -333,6 +357,9 @@ struct ModPagesDialog::State {
   // The game's button icons as a texture (made at the first page that needs them).
   std::unique_ptr<rex::ui::ImmediateTexture> icons;
   bool icons_tried = false;
+  // 0.5.1: the game's EA TRAX plate as a texture (made at the first page that asks for it).
+  std::unique_ptr<rex::ui::ImmediateTexture> plate;
+  bool plate_tried = false;
   std::unique_ptr<rex::ui::AchievementIconCache> ach_icons;  // the achievements' own pictures (made once, kept)
 };
 
@@ -355,9 +382,9 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
   if (!s.test_opened && ImGui::GetTime() > double(REXCVAR_GET(mod_pages_test_open_at))) {  // mod_pages_test_open
     s.test_opened = true;
     const std::string test = REXCVAR_GET(mod_pages_test_open);
-    if (test == "mods") Open(Page::kMods);
+    if (test == "mods") Open(Page::kMods, From::kDriverDetails);
     else if (test == "achievements") OpenAchievements(From::kDriverDetails);
-    else if (!test.empty()) OpenPlugin(test, test);
+    else if (!test.empty()) OpenPlugin(test, test, From::kDriverDetails);
   }
   if (const int want = g_request.exchange(0)) {
     s.page = Page(want);
@@ -379,8 +406,8 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     s.draws_since_open = 0;
     s.test_key = 0;
     if (s.page == Page::kMods) s.mods = rex::filesystem::ListMods();
+    s.from = From(g_request_from.load());
     if (s.page == Page::kAchievements) {
-      s.from = From(g_request_from.load());
       s.ach_tab = 0;
       s.ach_row[0] = s.ach_row[1] = s.ach_scroll[0] = s.ach_scroll[1] = 0;
       s.ach_stale = true;  // the profile's state as it is now
@@ -453,7 +480,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
   Chevrons(dl, ImVec2(0, title_y + 6 * u), ImVec2(190 * u, title_y + 34 * u));
   const bool ach_page = s.page == Page::kAchievements;
   ItalicText(dl, font, big, ImVec2(205 * u, title_y), kWhite,
-             !ach_page || s.from == From::kPause ? "PAUSED" : s.from == From::kDriverDetails ? "DRIVER DETAILS" : "BURNOUT REVENGE");
+             s.from == From::kPause ? "PAUSED" : s.from == From::kDriverDetails ? "DRIVER DETAILS" : "BURNOUT REVENGE");
   ItalicText(dl, font, mid, ImVec2(215 * u, title_y + big + 2 * u), kYellow,
              s.page == Page::kPlugin ? s.title : ach_page ? std::string("[ACHIEVEMENTS]") : std::string("[MODS]"));
   dl->AddLine(ImVec2(205 * u, title_y + big + mid + 10 * u), ImVec2(W * 0.55f, title_y + big + mid + 4 * u),
@@ -515,6 +542,18 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
           v.card_has[k] = view.card.line[k] != nullptr;
           v.card_line[k] = text(view.card.line[k]);
         }
+        v.card_art = view.card_art;
+        v.player_show = view.player.show != 0;
+        v.player_paused = view.player.paused != 0;
+        v.elapsed_ms = view.player.elapsed_ms;
+        v.duration_ms = view.player.duration_ms;
+        v.read_time = now;
+        v.player_state = text(view.player.state);
+        for (int k = 0; k < 3; ++k) {
+          v.player_button[k] = text(view.player.button[k]);
+          v.player_action[k] = text(view.player.action[k]);
+          v.player_dim[k] = view.player.dim[k] != 0;
+        }
         v.list = int(std::min<uint32_t>(view.rows, 4096));
         v.footers = int(std::min<uint32_t>(view.footers, 6));
         v.rows.assign(size_t(v.list + v.footers), {});
@@ -528,13 +567,19 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       const PluginView& v = s.view;
       const int songs = v.list, rows = v.list + v.footers;
       if (open) {
-        const ImGuiKey shortcut = v.shortcut_button == "LT" ? ImGuiKey_GamepadL2 : v.shortcut_button == "RT" ? ImGuiKey_GamepadR2
-                                  : v.shortcut_button == "LB" ? ImGuiKey_GamepadL1 : v.shortcut_button == "RB" ? ImGuiKey_GamepadR1
-                                  : v.shortcut_button == "X" ? ImGuiKey_GamepadFaceLeft : v.shortcut_button == "Y" ? ImGuiKey_GamepadFaceUp
-                                  : ImGuiKey_None;
+        const ImGuiKey shortcut = ButtonKey(v.shortcut_button);
+        int media = -1;  // 0.5.1: a button of the media area, from any row, once per press
+        if (v.player_show)
+          for (int k = 0; k < 3 && media < 0; ++k)
+            if (const ImGuiKey key = ButtonKey(v.player_button[k]); key != ImGuiKey_None && Pressed(key, ImGuiKey_None, false))
+              media = k;
         if (Pressed(back, ImGuiKey_Escape, false)) {
           s.phase = State::Phase::kClosing;
           page.event(page.user, BNX_PAGE_CLOSED, 0);
+        } else if (media >= 0) {
+          page.event(page.user, BNX_PAGE_BUTTON, uint32_t(media));
+          s.view_time = -10.0;  // read again next frame
+          REXLOG_INFO("[pages] {}: media button {} ({})", s.plugin, media, v.player_action[media]);
         } else if (rows) {
           if (Pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_UpArrow)) s.row = (s.row + rows - 1) % rows;
           if (Pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_DownArrow)) s.row = (s.row + 1) % rows;
@@ -620,8 +665,51 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       ItalicText(dl, font, small_sz, ImVec2(x0, note_y), kWhite, v.note, W - 2.0f * x0);
 
       // The plate at the bottom left (the EA Trax box's three lines on the Jukebox's page: artist, song, album).
-      if (v.card_show) {
-        const float card_x = 60 * u, card_y = H - 175 * u, card_w = 430 * u, card_h = 105 * u;
+      // 0.5.1: with the game's own plate where the plugin asks for it and the player's files give it.
+      if (v.card_show && v.card_art == BNX_CARD_ART_TRAX && !s.plate_tried) {
+        s.plate_tried = true;
+        const auto* art = burnout::menu_patch::TraxPlate();
+        rex::ui::ImmediateDrawer* idraw = immediate_drawer_ ? immediate_drawer_() : nullptr;
+        if (art && idraw)
+          s.plate = idraw->CreateTexture(art->width, art->height, rex::ui::ImmediateTextureFilter::kLinear, false,
+                                         art->rgba.data());
+        REXLOG_INFO("[pages] the game's EA TRAX plate {}", s.plate ? "in use" : "not available: the drawn plate");
+      }
+      const float card_x = 60 * u, card_y = H - 175 * u, card_w = 430 * u, card_h = 105 * u;
+      if (v.card_show && v.card_art == BNX_CARD_ART_TRAX && s.plate) {
+        // The texture (256 x 128): the EA disc at x 2 to 104; the plate's black round end at 110 to 174, its gold
+        // band (stretched to the plate's length) at 176 to 202, and its end with the TRAX tab at 202 to 240.
+        const ImTextureID tex = reinterpret_cast<ImTextureID>(s.plate.get());
+        const float k = card_h / 128.0f;  // the texture's scale on the screen
+        const float left_w = 64 * k, right_w = 38 * k;
+        const float px0 = card_x, px1 = card_x + card_w;
+        ItalicText(dl, font, small_sz, ImVec2(card_x + 70 * u, card_y - small_sz - 6 * u), kWhite, v.card_heading);
+        dl->AddImage(tex, ImVec2(px0, card_y), ImVec2(px0 + left_w, card_y + card_h), ImVec2(110 / 256.0f, 0), ImVec2(174 / 256.0f, 1));
+        dl->AddImage(tex, ImVec2(px0 + left_w, card_y), ImVec2(px1 - right_w, card_y + card_h), ImVec2(178 / 256.0f, 0), ImVec2(200 / 256.0f, 1));
+        dl->AddImage(tex, ImVec2(px1 - right_w, card_y), ImVec2(px1, card_y + card_h), ImVec2(202 / 256.0f, 0), ImVec2(240 / 256.0f, 1));
+        // The disc over the plate's round end: the game's EA disc for the game's songs, a plain one with the
+        // plugin's letters for the others (a custom song is not an EA TRAX song).
+        const float disc_d = card_h * 0.86f;
+        const ImVec2 disc_at(px0 + 6 * k, card_y + (card_h - disc_d) * 0.5f);
+        if (v.card_badge == "EA" || v.card_badge.empty()) {
+          dl->AddImage(tex, disc_at, ImVec2(disc_at.x + disc_d, disc_at.y + disc_d), ImVec2(2 / 256.0f, 13 / 128.0f), ImVec2(104 / 256.0f, 115 / 128.0f));
+        } else {
+          const ImVec2 c(disc_at.x + disc_d * 0.5f, disc_at.y + disc_d * 0.5f);
+          dl->AddCircleFilled(c, disc_d * 0.5f, IM_COL32(222, 176, 60, 255));
+          dl->AddCircle(c, disc_d * 0.5f, kBlack, 0, 3.0f * u);
+          const float ew = TextW(font, mid, v.card_badge);
+          ItalicText(dl, font, mid, ImVec2(c.x - ew * 0.5f, c.y - mid * 0.55f), kCardInk, v.card_badge);
+        }
+        const float tx = px0 + disc_d + 22 * k, tw = px1 - right_w - 10 * k - tx;
+        if (v.card_has[1] || v.card_has[2]) {
+          for (int n = 0; n < 3; ++n)
+            ItalicText(dl, font, small_sz, ImVec2(tx, card_y + 12 * u + small_sz * 1.2f * float(n)), kCardInk, v.card_line[n], tw);
+        } else {  // one line: a message
+          ItalicText(dl, font, small_sz, ImVec2(tx, card_y + 34 * u), kCardInk, v.card_line[0], tw);
+        }
+        if (!v.card_corner.empty())
+          ItalicText(dl, font, small_sz * 0.8f, ImVec2(px1 - right_w - 90 * u, card_y + card_h - small_sz - 4 * u), kCardInk, v.card_corner);
+      } else if (v.card_show) {
         ItalicText(dl, font, small_sz, ImVec2(card_x + 70 * u, card_y - small_sz - 6 * u), kWhite, v.card_heading);
         dl->AddRectFilled(ImVec2(card_x, card_y), ImVec2(card_x + card_w, card_y + card_h), IM_COL32(222, 196, 90, 245));
         for (int k = 0; k < 40; ++k) {  // the plate's scuffs
@@ -647,6 +735,42 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         // The tab at the plate's right edge.
         dl->AddRectFilled(ImVec2(card_x + card_w, card_y + 8 * u), ImVec2(card_x + card_w + 22 * u, card_y + card_h - 8 * u),
                           kBlack);
+      }
+      // 0.5.1: the media area, right of the plate: the state, the song's time (a bar only when its length is known)
+      // and the buttons. Only what the plugin was given is shown; nothing here is guessed.
+      if (v.player_show) {
+        const float mx0 = card_x + card_w + 50 * u, mx1 = W - 60 * u;
+        ItalicText(dl, font, small_sz, ImVec2(mx0, card_y - small_sz - 6 * u), kWhite, v.player_state);
+        // The time runs on between two readings of the plugin (four a second) while the song plays.
+        uint32_t elapsed = v.elapsed_ms;
+        if (!v.player_paused && v.elapsed_ms > 0) elapsed += uint32_t(std::clamp(now - v.read_time, 0.0, 1.0) * 1000.0);
+        if (v.duration_ms) elapsed = std::min(elapsed, v.duration_ms);
+        const float by = card_y + 14 * u, bh = 14 * u;
+        // The play mark, or the pause mark.
+        if (v.player_paused) {
+          dl->AddRectFilled(ImVec2(mx0, by - 3 * u), ImVec2(mx0 + 6 * u, by + bh + 3 * u), kYellow);
+          dl->AddRectFilled(ImVec2(mx0 + 11 * u, by - 3 * u), ImVec2(mx0 + 17 * u, by + bh + 3 * u), kYellow);
+        } else {
+          dl->AddTriangleFilled(ImVec2(mx0, by - 3 * u), ImVec2(mx0, by + bh + 3 * u), ImVec2(mx0 + 17 * u, by + bh * 0.5f), kYellow);
+        }
+        const std::string time = v.duration_ms ? Clock(elapsed) + " / " + Clock(v.duration_ms) : Clock(elapsed);
+        const float time_w = TextW(font, small_sz, v.duration_ms ? "00:00 / 00:00" : "00:00") + 8 * u;
+        const float bx0 = mx0 + 32 * u, bx1 = std::max(bx0 + 40 * u, mx1 - time_w - 14 * u);
+        if (v.duration_ms) {
+          dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx1, by + bh), IM_COL32(0, 0, 0, 200));
+          dl->AddRect(ImVec2(bx0, by), ImVec2(bx1, by + bh), kYellow, 0.0f, 0, 2.0f * u);
+          const float t = float(elapsed) / float(v.duration_ms);
+          dl->AddRectFilled(ImVec2(bx0 + 3 * u, by + 3 * u), ImVec2(bx0 + 3 * u + (bx1 - bx0 - 6 * u) * t, by + bh - 3 * u), kYellow);
+          ItalicText(dl, font, small_sz, ImVec2(bx1 + 14 * u, by + bh * 0.5f - small_sz * 0.55f), kWhite, time);
+        } else {
+          ItalicText(dl, font, small_sz, ImVec2(bx0, by + bh * 0.5f - small_sz * 0.55f), kWhite, time);
+        }
+        float bx = mx0;
+        const float bsz = small_sz * 1.05f;
+        for (int n = 0; n < 3; ++n)
+          if (!v.player_button[n].empty())
+            bx += Prompt(dl, font, bsz, ImVec2(bx, card_y + card_h - bsz * 1.5f), v.player_button[n].c_str(),
+                         v.player_action[n].c_str(), v.player_dim[n] ? kGrey : kWhite);
       }
     }
   } else if (s.page == Page::kAchievements) {

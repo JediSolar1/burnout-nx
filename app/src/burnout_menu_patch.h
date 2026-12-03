@@ -26,5 +26,13 @@ struct ButtonAtlas {
 };
 // Null until the start has read it, or when the bundle has no such texture.
 const ButtonAtlas* Buttons();
+// 0.5.1: the game's own EA TRAX plate (the texture "EATrax" of the player's data\Global.txd: the EA disc on its left
+// half, the plate's black end, gold band and TRAX tab on its right half), read at start as RGBA. Null when the
+// player's file has no such texture: the pages then draw their plain plate.
+struct PlateArt {
+  uint32_t width = 0, height = 0;
+  std::vector<uint8_t> rgba;
+};
+const PlateArt* TraxPlate();
 
 }  // namespace burnout::menu_patch

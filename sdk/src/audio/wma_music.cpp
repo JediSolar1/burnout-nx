@@ -59,6 +59,7 @@ struct WmaMusicStream::Impl {
 
   // ASF
   uint32_t packet_size = 0;
+  uint32_t duration_ms = 0;  // 0.5.1: play duration less the preroll
   size_t packets_begin = 0;
   size_t packets_end = 0;
   size_t next_packet = 0;
@@ -131,6 +132,9 @@ bool WmaMusicStream::Impl::ParseHeader(std::string* error) {
     if (object_size < 24 || pos + object_size > header_size) break;
     if (SameGuid(o, kFileProperties) && object_size >= 104) {
       packet_size = Le32(o + 92);  // minimum data packet size (equal to the maximum in a file of fixed packets)
+      // 0.5.1: the play duration (100 ns units) includes the preroll (ms).
+      const uint64_t play_ms = Le64(o + 64) / 10000, preroll_ms = Le64(o + 80);
+      if (play_ms > preroll_ms && play_ms - preroll_ms < 24ull * 3600 * 1000) duration_ms = uint32_t(play_ms - preroll_ms);
     } else if (SameGuid(o, kStreamProperties) && object_size >= 78 && !have_stream) {
       const uint32_t type_length = Le32(o + 64);
       const uint32_t ec_length = Le32(o + 68);
@@ -464,5 +468,6 @@ bool WmaMusicStream::finished() const { return impl_->finished; }
 uint32_t WmaMusicStream::source_rate() const { return impl_->rate; }
 uint32_t WmaMusicStream::source_channels() const { return impl_->channels; }
 uint32_t WmaMusicStream::decode_errors() const { return impl_->errors; }
+uint32_t WmaMusicStream::duration_ms() const { return impl_->duration_ms; }
 
 }  // namespace rex::audio

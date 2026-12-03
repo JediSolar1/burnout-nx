@@ -433,6 +433,22 @@ uint32_t HostSetOriginalEnabled(const BnxHost*, int32_t number, uint32_t enabled
   const auto& f = S().services.set_original_enabled;
   return f && f(number, enabled != 0) ? 1 : 0;
 }
+uint32_t HostMusicStatus(const BnxHost*, BnxMusicStatus* out) {
+  const auto& f = S().services.music_status;
+  if (!out || out->size < sizeof(BnxMusicStatus) || !f) return 0;
+  BnxMusicStatus status{};
+  status.size = uint32_t(sizeof(BnxMusicStatus));
+  if (!f(&status)) return 0;
+  const uint32_t size = out->size;  // (a later, larger structure keeps its own size word)
+  std::memcpy(out, &status, sizeof(status));
+  out->size = size;
+  return 1;
+}
+uint32_t HostMusicControl(const BnxHost*, uint32_t action) {
+  const auto& f = S().services.music_control;
+  if (action != BNX_MUSIC_NEXT && action != BNX_MUSIC_PAUSE && action != BNX_MUSIC_RESUME) return 0;
+  return f && f(action) ? 1 : 0;
+}
 uint32_t HostGuestRead(const BnxHost*, uint32_t address, void* dst, uint32_t size) {
   const auto& f = S().services.guest_read;
   return dst && f && f(address, dst, size) ? 1 : 0;
@@ -483,6 +499,8 @@ void FillHost(BnxHost* h) {
   h->guest_write = &HostGuestWrite;
   h->guest_alloc = &HostGuestAlloc;
   h->page_register = &HostPageRegister;
+  h->music_status = &HostMusicStatus;
+  h->music_control = &HostMusicControl;
 }
 
 // A string the plugin's descriptor points to, read with a bound (the pointer was checked to be non-null only).

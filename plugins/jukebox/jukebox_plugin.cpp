@@ -14,6 +14,10 @@
 //  - the song banner and the menus' TRAX box: when the plugin plays another song than the one the game asked for, the
 //    asked song's three name pointers in the game's music manager are pointed at the playing song's names and put back
 //    at the next song (see "The banner" below).
+// 0.5.1: the page's plate is the game's own EA TRAX plate (the host draws it from the player's game files), and a
+// media area beside it shows the song's time and takes three buttons: pause / play, previous and next. The game's
+// player has no "previous": the plugin keeps the songs it chose and, for PREVIOUS, ends the song and answers the
+// game's next question with the earlier one. There is no seek (the player cannot), so none is shown.
 #include <bnx_runtime.h>
 
 #include <algorithm>
@@ -54,6 +58,9 @@ struct State {
   const char* card_badge = "EA";
   const char* card_corner = nullptr;
   int songs = 0;
+  // 0.5.1: the songs chosen, the newest last (for PREVIOUS), and the one the next choose() must answer with.
+  std::vector<std::string> history;
+  std::string force_id;
 };
 State* g = nullptr;
 const BnxHost* H = nullptr;
@@ -324,7 +331,18 @@ void Copy(char* dst, size_t room, const std::string& s) {
 void Choose(void*, const char*, BnxSongChoice* out) {
   bnx::Lock lock(g->mutex);
   const jb::Mode mode = g->jukebox.mode();
-  const jb::Track* t = g->jukebox.Resolve(out->requested);
+  const jb::Track* t = nullptr;
+  bool forced = false;
+  if (!g->force_id.empty()) {  // PREVIOUS: the earlier song, if it may still be played
+    const jb::Track* f = g->jukebox.Find(g->force_id);
+    g->force_id.clear();
+    if (f && f->valid && f->enabled) {
+      t = f;
+      forced = true;
+      g->jukebox.SetCurrent(f->id);
+    }
+  }
+  if (!t) t = g->jukebox.Resolve(out->requested);
   if (!t) {
     if (mode == jb::Mode::kNormal) return;  // a song the library does not know: as asked
     out->as_asked = 0;
@@ -332,15 +350,18 @@ void Choose(void*, const char*, BnxSongChoice* out) {
     bnx::Log(BNX_LOG_INFO, "[jukebox] mode %s: no eligible song; silence until the library or the switches change", jb::ModeName(mode));
     return;
   }
-  out->as_asked = mode == jb::Mode::kNormal ? 1 : 0;
+  out->as_asked = mode == jb::Mode::kNormal && !forced ? 1 : 0;
+  if (g->history.empty() || g->history.back() != t->id) g->history.push_back(t->id);
+  if (g->history.size() > 64) g->history.erase(g->history.begin());
   out->mod_file = t->source == jb::Source::kCustom ? 1 : 0;
   Copy(out->path, sizeof(out->path), t->path);
   Copy(out->id, sizeof(out->id), t->id);
   Copy(out->title, sizeof(out->title), t->title);
   Copy(out->artist, sizeof(out->artist), t->artist);
   Copy(out->album, sizeof(out->album), t->album);
-  bnx::Log(BNX_LOG_INFO, "[jukebox] mode %s: the game asked for song %d, playing %s (%s / %s / %s)", jb::ModeName(mode),
-           int(out->requested), t->id.c_str(), t->artist.c_str(), t->title.c_str(), t->album.c_str());
+  bnx::Log(BNX_LOG_INFO, "[jukebox] mode %s: the game asked for song %d, playing %s%s (%s / %s / %s)", jb::ModeName(mode),
+           int(out->requested), t->id.c_str(), forced ? " (PREVIOUS)" : "", t->artist.c_str(), t->title.c_str(),
+           t->album.c_str());
 }
 
 void OnSongFailed(void*, const char* id, const char* why) {
@@ -455,6 +476,50 @@ void ToggleSong(const std::string& id) {
   H->music_reevaluate(H);
 }
 
+// ---- The media buttons (0.5.1) -----------------------------------------------------------------------------------------
+
+bool HasPlayer() { return BNX_HOST_HAS(H, music_status) && BNX_HOST_HAS(H, music_control); }
+
+void PlayerPauseToggle() {
+  BnxMusicStatus st{};
+  st.size = uint32_t(sizeof(st));
+  if (!HasPlayer() || !H->music_status(H, &st)) return;
+  const bool done = H->music_control(H, st.user_paused ? BNX_MUSIC_RESUME : BNX_MUSIC_PAUSE) != 0;
+  bnx::Log(BNX_LOG_INFO, "[jukebox] %s: %s", st.user_paused ? "PLAY" : "PAUSE", done ? "done" : "nothing to do (no song is playing)");
+}
+
+void PlayerNext() {
+  if (!HasPlayer()) return;
+  const bool done = H->music_control(H, BNX_MUSIC_NEXT) != 0;
+  bnx::Log(BNX_LOG_INFO, "[jukebox] NEXT: %s", done ? "the song is ended; the game starts its next" : "nothing to do (no song is playing)");
+}
+
+void PlayerPrevious() {
+  if (!HasPlayer()) return;
+  std::string now, before;
+  {
+    bnx::Lock lock(g->mutex);
+    if (g->history.size() < 2) {
+      bnx::Log(BNX_LOG_INFO, "[jukebox] PREVIOUS: no earlier song in this run");
+      return;
+    }
+    now = g->history.back();
+    g->history.pop_back();
+    before = g->history.back();
+    g->history.pop_back();  // (choose() puts it back as the newest)
+    g->force_id = before;
+  }
+  if (H->music_control(H, BNX_MUSIC_NEXT)) {
+    bnx::Log(BNX_LOG_INFO, "[jukebox] PREVIOUS: %s again at the game's next song", before.c_str());
+    return;
+  }
+  bnx::Lock lock(g->mutex);  // nothing was playing: as before the press
+  g->force_id.clear();
+  g->history.push_back(before);
+  g->history.push_back(now);
+  bnx::Log(BNX_LOG_INFO, "[jukebox] PREVIOUS: nothing to do (no song is playing)");
+}
+
 // ---- The JUKEBOX page --------------------------------------------------------------------------------------------------
 
 void PageView(void*, BnxPageView* out) {
@@ -537,6 +602,33 @@ void PageView(void*, BnxPageView* out) {
   }
   out->card.badge = g->card_badge;
   out->card.corner = g->card_corner;
+
+  // 0.5.1: the game's plate and the media area. Only what the host's player gives is shown: no length, no bar.
+  out->card_art = BNX_CARD_ART_TRAX;
+  BnxMusicStatus st{};
+  st.size = uint32_t(sizeof(st));
+  if (HasPlayer() && H->music_status(H, &st)) {
+    BnxPagePlayer& p = out->player;
+    p.show = 1;
+    const bool song = now != nullptr;
+    const bool game_pause = st.paused && !st.user_paused;
+    p.paused = st.paused ? 1 : 0;
+    p.elapsed_ms = song ? st.elapsed_ms : 0;
+    p.duration_ms = song ? st.duration_ms : 0;
+    p.state = !song ? (g->parked ? "NOTHING TO PLAY" : "NO SONG") : st.user_paused ? "PAUSED" : game_pause ? "PAUSED BY THE GAME"
+              : !st.loaded ? "LOADING" : "PLAYING";
+    p.button[0] = "X";
+    p.action[0] = st.user_paused ? "PLAY" : "PAUSE";
+    p.dim[0] = !st.playing ? 1 : 0;  // (the game's own pause is the game's to end)
+    p.button[1] = "LB";
+    p.action[1] = "PREVIOUS";
+    p.dim[1] = !st.playing || g->history.size() < 2 ? 1 : 0;
+    p.button[2] = "RB";
+    p.action[2] = "NEXT";
+    p.dim[2] = !st.playing ? 1 : 0;
+    if (song) g->card_corner = nullptr;  // the state is in the media area
+    out->card.corner = g->card_corner;
+  }
 }
 
 void PageRow(void*, uint32_t index, BnxPageRow* out) {
@@ -551,6 +643,12 @@ void PageRow(void*, uint32_t index, BnxPageRow* out) {
 
 void PageEvent(void*, uint32_t event, uint32_t index) {
   if (event == BNX_PAGE_OPENED || event == BNX_PAGE_CLOSED) return;
+  if (event == BNX_PAGE_BUTTON) {  // 0.5.1: the media area's buttons, from any row
+    if (index == 0) PlayerPauseToggle();
+    else if (index == 1) PlayerPrevious();
+    else if (index == 2) PlayerNext();
+    return;
+  }
   int songs;
   jb::Mode mode;
   std::string id;
@@ -614,4 +712,4 @@ void Shutdown() {
 
 }  // namespace
 
-BNX_PLUGIN_DEFINE("jukebox", "Jukebox", "0.5.0", Init, Shutdown)
+BNX_PLUGIN_DEFINE("jukebox", "Jukebox", "0.5.1", Init, Shutdown)

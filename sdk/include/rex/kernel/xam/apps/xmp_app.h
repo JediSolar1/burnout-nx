@@ -111,6 +111,9 @@ class XmpApp : public system::xam::App {
   void MusicStart(const Playlist* playlist, int song_index);
   // 0.4.0 (the Jukebox; 0.5.0: any chooser, xmp_chooser.h): after a change of what it would choose (any thread).
   void ChooserChanged();
+  // 0.5.1: the player's state and controls for a page (xmp_chooser.h). Any thread.
+  XmpMusicStatus MusicStatus();
+  bool MusicControl(XmpControl what);
   void PublishChooserState();  // under global_critical_region_
   bool parked_ = false;        // no eligible song: idle without a notice (global_critical_region_)
   bool pending_skip_ = false;  // the paused song stopped being eligible: skipped at XMPContinue (same)

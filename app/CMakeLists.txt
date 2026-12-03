@@ -309,7 +309,7 @@ add_dependencies(renut renut_build_stamp)
 target_include_directories(renut PRIVATE "${RENUT_BUILD_STAMP_DIR}")
 # burnout-nx (0.5.0): the plugin interface (plugins/include/bnx_plugin.h) and its host. BURNOUT_NX_VERSION is the
 # version a plugin's "host_min" is compared with: raise it with each release (docs/releases.md).
-set(BURNOUT_NX_VERSION "0.5.0")
+set(BURNOUT_NX_VERSION "0.5.1")
 target_include_directories(renut PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/include"
                                          "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/host")
 set_property(SOURCE src/burnout_plugins.cpp APPEND PROPERTY COMPILE_DEFINITIONS

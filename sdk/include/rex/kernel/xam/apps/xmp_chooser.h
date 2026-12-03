@@ -42,9 +42,27 @@ struct XmpChooserFunctions {
   std::function<void(const XmpChoice& song)> song_started;
 };
 
+// 0.5.1: what the player is doing, for a page that shows it. Times are of the song as it is heard (48 kHz out).
+struct XmpMusicStatus {
+  bool playing = false;      // the title's player is playing (a song may still be loading)
+  bool paused = false;       // held: by the title (its own pause) or by Control(kPause)
+  bool user_paused = false;  // held by Control(kPause)
+  bool loaded = false;       // a song is open and decoding
+  uint32_t elapsed_ms = 0;
+  uint32_t duration_ms = 0;  // 0: not known
+};
+// What a page may ask of the player. There is no seek and no "previous" in the title's player: a chooser that wants
+// "previous" asks for kNext and answers the title's next question with the earlier song.
+enum class XmpControl { kNext = 1, kPause = 2, kResume = 3 };
+
 class XmpChooser {
  public:
   static XmpChooser& Get();
+
+  // 0.5.1: the player's state and its three controls (XmpApp gives them; empty until the player exists).
+  XmpMusicStatus Status() const;
+  bool Control(XmpControl what);
+  void SetControlHooks(std::function<XmpMusicStatus()> status, std::function<bool(XmpControl)> control);
 
   // One chooser for the run. False when there is one already. The title's songs seen so far are told to it at once.
   bool Set(const std::string& owner, XmpChooserFunctions functions);
@@ -85,6 +103,8 @@ class XmpChooser {
   std::shared_ptr<const XmpChooserFunctions> functions_;
   std::vector<Original> originals_;
   std::function<void()> change_hook_;
+  std::function<XmpMusicStatus()> status_hook_;
+  std::function<bool(XmpControl)> control_hook_;
 };
 
 }  // namespace apps

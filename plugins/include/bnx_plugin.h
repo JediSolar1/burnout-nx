@@ -1,5 +1,5 @@
 /*
- * burnout-nx plugin interface, ABI 1 (2026-12-02, for beta-0.5.0).
+ * burnout-nx plugin interface, ABI 1 (2026-12-02, for beta-0.5.0; additions for 0.5.1 are marked "0.5.1").
  *
  * A plugin is native code built apart from the main program and loaded at start from a mod's folder
  * (mods/<folder>/, manifest mod.ini with kind = plugin). This header is the whole contract between the two. It is C,
@@ -24,6 +24,10 @@
  *    callbacks unless the comment allows it.
  *  - Compatibility: abi must match exactly. Within one ABI the host structure only grows at its end; a plugin checks
  *    host->size before it uses a function added later (BNX_HOST_HAS).
+ *  - 0.5.1 added the music player's status and controls (music_status, music_control) and, at the end of
+ *    BnxPageView, the plate's art and a media area (card_art, player). BnxPageView has no size word: the host hands
+ *    view() its own zeroed structure, so a plugin built for 0.5.0 leaves the new fields empty, and a plugin that
+ *    writes them must not run on a 0.5.0 host. Such a plugin says host_min = 0.5.1 in its manifest.
  */
 #ifndef BNX_PLUGIN_H
 #define BNX_PLUGIN_H
@@ -88,6 +92,24 @@ typedef struct BnxMusicChooser {
   void (*on_original_enabled)(void* user, int32_t number, uint32_t enabled);
 } BnxMusicChooser;
 
+/* 0.5.1: the music player as it is now. Set size before the call. Times are of the song as heard. */
+typedef struct BnxMusicStatus {
+  uint32_t size;        /* sizeof(BnxMusicStatus) */
+  uint32_t playing;     /* the game's player is playing (a song may still be loading: see loaded) */
+  uint32_t paused;      /* held, by the game (its own pause) or by BNX_MUSIC_PAUSE */
+  uint32_t user_paused; /* held by BNX_MUSIC_PAUSE */
+  uint32_t loaded;      /* a song is open and decoding */
+  uint32_t elapsed_ms;
+  uint32_t duration_ms; /* 0: not known */
+} BnxMusicStatus;
+
+/* 0.5.1: what music_control can do. The game's player has no seek and no "previous": for "previous" a chooser asks
+ * for BNX_MUSIC_NEXT and answers the choose() that follows with the earlier song.
+ *  NEXT: the song ends now, as at its own end (the game then starts its next one). 0 when nothing is playing.
+ *  PAUSE / RESUME: the sound is held and let go. The game's own player state is not touched, so the game's pause
+ *  and continue work over it as before; a hold ends by itself when another song starts. */
+enum { BNX_MUSIC_NEXT = 1, BNX_MUSIC_PAUSE = 2, BNX_MUSIC_RESUME = 3 };
+
 /* ---- Pages (the plugin's screen in the game's menus) ----------------------------------------------------------- */
 
 enum {
@@ -111,6 +133,21 @@ typedef struct BnxPageCard { /* the small "now playing" plate at the bottom left
   const char* corner;  /* a small word in the corner, or NULL */
 } BnxPageCard;
 
+/* 0.5.1: the media area beside the plate: a state word, the song's time with a bar when its length is known, and
+ * up to three buttons of the pad with their prompts. A press arrives as BNX_PAGE_BUTTON with the button's index. */
+typedef struct BnxPagePlayer {
+  uint32_t show;
+  uint32_t paused;       /* draws the pause mark, else the play mark */
+  uint32_t elapsed_ms;
+  uint32_t duration_ms;  /* 0: not known: the elapsed time alone, no bar */
+  const char* state;     /* "PLAYING", "PAUSED", ... or NULL */
+  const char* button[3]; /* game button names ("X", "Y", "LB", "RB", "LT", "RT"); NULL: unused */
+  const char* action[3]; /* their prompts ("PAUSE", "PREVIOUS", "NEXT") */
+  uint32_t dim[3];       /* 1: shown grey (it would do nothing now) */
+} BnxPagePlayer;
+
+enum { BNX_CARD_ART_PLAIN = 0, BNX_CARD_ART_TRAX = 1 };
+
 typedef struct BnxPageView {
   const char* heading_text; /* the three column headings (NULL: none) */
   const char* heading_tag;
@@ -122,10 +159,15 @@ typedef struct BnxPageView {
   BnxPageCard card;
   const char* shortcut_button; /* a game button name ("LT") the page takes as BNX_PAGE_SHORTCUT, or NULL */
   const char* shortcut_action; /* its prompt ("PLAYBACK") */
+  /* -- 0.5.1 (see the rules at the top: host_min = 0.5.1 for a plugin that writes these) -- */
+  uint32_t card_art;     /* BNX_CARD_ART_TRAX: the plate is drawn with the game's own EA TRAX plate where the
+                            player's game files give it (else the plain plate, as BNX_CARD_ART_PLAIN) */
+  BnxPagePlayer player;
 } BnxPageView;
 
 enum { BNX_PAGE_ACTIVATE = 1, BNX_PAGE_LEFT = 2, BNX_PAGE_RIGHT = 3, BNX_PAGE_SHORTCUT = 4, BNX_PAGE_OPENED = 5,
-       BNX_PAGE_CLOSED = 6 };
+       BNX_PAGE_CLOSED = 6,
+       BNX_PAGE_BUTTON = 7 /* 0.5.1: index is the BnxPagePlayer button's (0 to 2), not a row */ };
 
 /* A page. The host draws it and owns the pad while it is open; the plugin only describes it. All three callbacks
  * come on the host's drawing thread. The strings a callback hands out must stay valid until the next call of any
@@ -204,6 +246,12 @@ typedef struct BnxHost {
   /* -- Pages -- */
   /* page and everything it points to must stay valid for the run. 0 when the page cannot be added. */
   uint32_t (*page_register)(const struct BnxHost* host, const BnxPage* page);
+
+  /* -- 0.5.1: the music player's state and controls (check with BNX_HOST_HAS) -- */
+  /* Fills *out (out->size set by the caller). 0 when there is no player. Any thread; cheap (no lock, no file). */
+  uint32_t (*music_status)(const struct BnxHost* host, BnxMusicStatus* out);
+  /* One of BNX_MUSIC_*. 1 when it was done. Any thread except inside choose / current_eligible / has_eligible. */
+  uint32_t (*music_control)(const struct BnxHost* host, uint32_t action);
 } BnxHost;
 
 #define BNX_HOST_HAS(host, member) \

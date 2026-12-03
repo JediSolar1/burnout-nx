@@ -22,14 +22,14 @@ class ImmediateDrawer;
 
 namespace burnout::mod_pages {
 
-enum class Page { kNone = 0, kPlugin = 1, kMods = 2, kAchievements = 3 };
-// Where the ACHIEVEMENTS page was opened from: the line over its title.
+// Where a page was opened from: the line over its title (PAUSED, DRIVER DETAILS).
 enum class From { kPause = 0, kDriverDetails = 1, kOverlay = 2 };
+enum class Page { kNone = 0, kPlugin = 1, kMods = 2, kAchievements = 3 };
 
 // Any thread: opens the MODS page at the next frame (the game's input is held for the page while it is open).
-void Open(Page page);
+void Open(Page page, From from = From::kPause);
 // Any thread: opens the page of the plugin with this id. When the plugin is not running, the page says why.
-void OpenPlugin(const std::string& plugin_id, const std::string& menu_label);
+void OpenPlugin(const std::string& plugin_id, const std::string& menu_label, From from = From::kPause);
 // The plugin host: a plugin's page (one per plugin; `page` and what it points to stay valid for the run).
 // Any thread: opens the ACHIEVEMENTS page (0.5.0: the game's own achievements on two tabs, REGULAR and ONLINE ONLY,
 // in the manner of the game's Driver Details screens; the list, the unlock state and the icons are the SDK's

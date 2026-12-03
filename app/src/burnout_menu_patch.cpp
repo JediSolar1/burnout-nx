@@ -88,6 +88,10 @@ constexpr uint32_t kAchievementsOption = 19013;
 // 0.5.0: Driver Details > Settings' ACHIEVEMENTS row has a number of its own, so the page knows where it was opened
 // from (its heading: PAUSED or DRIVER DETAILS).
 constexpr uint32_t kAchievementsFrontOption = 19015;
+// 0.5.1: Driver Details > Settings has the MODS row and the plugins' rows too, with numbers of their own for the same
+// reason (the page's heading, and the background the front end keeps behind it).
+constexpr uint32_t kModsFrontOption = 19016;
+constexpr uint32_t kPluginFrontOption = 19030;
 constexpr float kRowX = 217.8f;  // the pause menu's buttons' x
 
 uint32_t U32(const std::vector<uint8_t>& b, size_t o) {
@@ -322,6 +326,7 @@ struct MenuSpec {
   float first_y, gap;        // the first new row's y and the step (the movie's units: 640 x 480)
   uint32_t first_tab;        // the first new row's m_tabIndex (the game's focus order)
   std::vector<std::pair<std::string, float>> moves;  // game rows given a new y
+  uint32_t more_room = 0;    // bytes of room to add to the movie's tail and to the constants (the package moves)
 };
 
 // Adds the rows to one menu movie of the bundle. Throws Fail when the bundle is not as expected.
@@ -329,23 +334,53 @@ void PatchMenu(std::vector<uint8_t>& b, const MenuSpec& spec, const std::vector<
   if (b.size() < 16 || U32(b, 0) != 0x9592E537) throw Fail{"not an FE bundle"};
   const uint32_t count = U32(b, 8), table = U32(b, 12);
   size_t pkg = 0;
+  uint32_t pkg_entry = 0;
   std::vector<size_t> starts;
   for (uint32_t i = 0; i < count; ++i) {
     const uint32_t e = U32(b, table + i * 4);
     starts.push_back(U32(b, e + 4));
-    if (CStr(b, U32(b, e)) == spec.package) pkg = U32(b, e + 4);
+    if (CStr(b, U32(b, e)) == spec.package) {
+      pkg = U32(b, e + 4);
+      pkg_entry = e;
+    }
   }
   if (!pkg) throw Fail{std::string("no ") + spec.package + " package"};
   size_t next = b.size();
   for (size_t s : starts)
     if (s > pkg && s < next) next = s;
+  {
+    const size_t apt0 = pkg + U32(b, pkg + 12), con0 = pkg + U32(b, pkg + 16), con_end0 = pkg + U32(b, pkg + 20);
+    const size_t pkg_end0 = pkg + U32(b, pkg + 8);
+    if (pkg_end0 > next || con0 >= con_end0 || con_end0 > pkg_end0 || apt0 >= con0) throw Fail{"unexpected package layout"};
+    if (std::memcmp(&b[apt0], "Apt Data:7", 10) || std::memcmp(&b[con0], "Apt constant file", 17))
+      throw Fail{"unexpected package layout"};
+    if (pkg_end0 - con_end0 != 16) throw Fail{"unexpected package end"};
+    for (size_t i = pkg_end0; i < next; ++i)
+      if (b[i]) throw Fail{"no free room after the package"};
+    if (spec.more_room) {
+      // 0.5.1: more rows than the movie's free tail and the room before the next package hold (Driver Details >
+      // Settings: 1,888 and 1,680 bytes; four rows need about 4,400). The package has no textures (its count at +4
+      // is 0) and every offset in it is its own, so a copy at the bundle's end, with the constant file moved up by
+      // `more_room`, is the same package with a longer tail; the bundle's table names the copy.
+      if (U32(b, pkg + 4) != 0) throw Fail{"the package has textures: it stays where it is"};
+      const size_t len = pkg_end0 - pkg;
+      const size_t at = (b.size() + 0xFFF) & ~size_t(0xFFF);
+      const size_t room = (size_t(spec.more_room) + 15) & ~size_t(15);
+      b.resize((at + len + 2 * room + 0xFFF) & ~size_t(0xFFF), 0);
+      std::memcpy(&b[at], &b[pkg], len);
+      const size_t con_rel = con0 - pkg;
+      std::memmove(&b[at + con_rel + room], &b[at + con_rel], len - con_rel);
+      std::fill(b.begin() + at + con_rel, b.begin() + at + con_rel + room, 0);
+      P32(b, at + 16, U32(b, at + 16) + uint32_t(room));
+      P32(b, at + 20, U32(b, at + 20) + uint32_t(room));
+      P32(b, at + 8, U32(b, at + 8) + uint32_t(room));
+      P32(b, pkg_entry + 4, uint32_t(at));
+      pkg = at;
+      next = b.size();
+    }
+  }
   const size_t apt = pkg + U32(b, pkg + 12), con = pkg + U32(b, pkg + 16), con_end = pkg + U32(b, pkg + 20);
   const size_t pkg_end = pkg + U32(b, pkg + 8);
-  if (std::memcmp(&b[apt], "Apt Data:7", 10) || std::memcmp(&b[con], "Apt constant file", 17))
-    throw Fail{"unexpected package layout"};
-  if (pkg_end - con_end != 16) throw Fail{"unexpected package end"};
-  for (size_t i = pkg_end; i < next; ++i)
-    if (b[i]) throw Fail{"no free room after the package"};
   const size_t movie = apt + U32(b, con + 0x14);
   const uint32_t ncon = U32(b, con + 0x18), items_off = U32(b, con + 0x1C);
   if (U32(b, movie) != 9 || U32(b, movie + 8) != 1) throw Fail{"unexpected movie"};
@@ -711,7 +746,80 @@ std::unique_ptr<ButtonAtlas> ReadButtons(rex::filesystem::HostPathDevice* device
   return atlas;
 }
 
-constexpr int kPatchVersion = 5;  // 0.4.1: constants in walk order; four rows; Driver Details > Settings.
+// ---- The game's EA TRAX plate (0.5.1): data\Global.txd, texture "EATrax", 256 x 128 DXT3, tiled ----
+// The file is a table of 16-byte records from 0x10 (count at +8; each record's third word is a texture's offset); a
+// texture is a 32-byte name, its width and height (two halfwords at +0x20), its D3D format (+0x28), the offset of
+// its texels (+0x30) and a D3D texture header whose fetch constant starts at +0x44. Read with small reads only: the
+// table, then the one texture (about 33 KB); the file itself is 22 MB and is never read whole.
+std::atomic<const PlateArt*> g_plate{nullptr};
+
+std::unique_ptr<PlateArt> ReadPlate(rex::filesystem::HostPathDevice* device, const std::string& path) {
+  std::vector<uint8_t> head;
+  if (!ReadDeviceFile(device, path, &head, 0, 0x10) || U32(head, 0) != 0xBCDEED81u) throw Fail{"not a texture file"};
+  const uint32_t count = U32(head, 8), first = U32(head, 12);
+  if (!count || count > 4096 || first != 0x10) throw Fail{"unexpected table"};
+  std::vector<uint8_t> table;
+  if (!ReadDeviceFile(device, path, &table, first, size_t(count) * 16)) throw Fail{"short table"};
+  // This game's file has it at 0x2C8000: that record first, then the others in order.
+  std::vector<uint32_t> offsets;
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint32_t at = U32(table, size_t(i) * 16 + 8);
+    if (at == 0x2C8000u) offsets.insert(offsets.begin(), at);
+    else offsets.push_back(at);
+  }
+  for (uint32_t at : offsets) {
+    std::vector<uint8_t> e;
+    if (!ReadDeviceFile(device, path, &e, at, 0x60) || std::memcmp(e.data(), "EATrax\0", 7)) continue;
+    const uint32_t w = (U32(e, 0x20) >> 16), h = (U32(e, 0x20) & 0xFFFF), texels = U32(e, 0x30);
+    const uint32_t f0 = U32(e, 0x44), f1 = U32(e, 0x48), f2 = U32(e, 0x4C);
+    if (U32(e, 0x28) != 0x1A200153u || (f1 & 0x3F) != 0x13 || !(f0 & 0x80000000u) || (f2 & 0x1FFF) + 1 != w ||
+        ((f2 >> 13) & 0x1FFF) + 1 != h || w != 256 || h != 128 || texels < 0x60 || texels > 0x10000)
+      throw Fail{"the EATrax texture is not the 256 x 128 DXT3 one"};
+    const uint32_t bw = w / 4, bh = h / 4, pitch = (bw + 31) & ~31u, rows = (bh + 31) & ~31u;
+    std::vector<uint8_t> t;
+    if (!ReadDeviceFile(device, path, &t, size_t(at) + texels, size_t(pitch) * rows * 16)) throw Fail{"short texels"};
+    auto art = std::make_unique<PlateArt>();
+    art->width = w;
+    art->height = h;
+    art->rgba.resize(size_t(w) * h * 4);
+    auto word = [&](size_t o) { return uint32_t(t[o]) << 8 | t[o + 1]; };  // 8in16: the block's words, big-endian
+    auto rgb = [](uint32_t c, uint8_t* out) {
+      out[0] = uint8_t((c >> 11) * 255 / 31);
+      out[1] = uint8_t(((c >> 5) & 63) * 255 / 63);
+      out[2] = uint8_t((c & 31) * 255 / 31);
+    };
+    for (uint32_t by = 0; by < bh; ++by)
+      for (uint32_t bx = 0; bx < bw; ++bx) {
+        const size_t o = size_t(rex::graphics::texture_util::GetTiledOffset2D(int32_t(bx), int32_t(by), pitch, 4));
+        if (o + 16 > t.size()) throw Fail{"a block outside the texels"};
+        uint8_t pal[4][3];
+        rgb(word(o + 8), pal[0]);
+        rgb(word(o + 10), pal[1]);
+        for (int k = 0; k < 3; ++k) {
+          pal[2][k] = uint8_t((2 * pal[0][k] + pal[1][k]) / 3);
+          pal[3][k] = uint8_t((pal[0][k] + 2 * pal[1][k]) / 3);
+        }
+        const uint32_t idx = word(o + 12) | word(o + 14) << 16;
+        for (uint32_t py = 0; py < 4; ++py) {
+          const uint32_t alpha = word(o + py * 2);
+          for (uint32_t px = 0; px < 4; ++px) {
+            uint8_t* d = &art->rgba[(size_t(by * 4 + py) * w + bx * 4 + px) * 4];
+            const uint8_t* c = pal[(idx >> (2 * (py * 4 + px))) & 3];
+            d[0] = c[0];
+            d[1] = c[1];
+            d[2] = c[2];
+            d[3] = uint8_t(((alpha >> (4 * px)) & 15) * 17);
+          }
+        }
+      }
+    return art;
+  }
+  throw Fail{"no EATrax texture"};
+}
+
+constexpr int kPatchVersion = 7;  // 0.4.1: constants in walk order; four rows; Driver Details > Settings.
+                                  // 0.5.1 (7): Driver Details > Settings has JUKEBOX and MODS too (its package moves).
+                                  // 6 (0.5.1): Driver Details > Settings has the plugins' rows and MODS
                                   // 5 (0.5.0): Driver Details' ACHIEVEMENTS row has its own number
                                   // 0.5.0 (4): the plugins' rows, by their labels
 
@@ -734,6 +842,17 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
     }
   }
   if (!g_buttons.load()) REXLOG_WARN("[menu] the game's button icons not read: the pages draw plain prompts");
+  // 0.5.1: the game's EA TRAX plate for the Jukebox's page (two small reads and one of 33 KB).
+  for (const char* file : {"data\\Global.txd", "data/Global.txd"}) {
+    try {
+      auto art = ReadPlate(device, file);
+      REXLOG_INFO("[menu] the game's EA TRAX plate read ({}x{}, from {})", art->width, art->height, file);
+      g_plate.store(art.release());
+      break;
+    } catch (const Fail& f) {
+      REXLOG_INFO("[menu] {}: no EA TRAX plate ({})", file, f.why);
+    }
+  }
 
   const auto root = exe / "cache" / "menu_patch";
   // Beside the folder, not in it: the folder is laid over the game's files whole.
@@ -749,9 +868,16 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
     const size_t n = PluginRows().size();
     PluginRows().push_back({mod.id, mod.menu_label});
     pause_rows.push_back({"btn_plugin" + std::to_string(n), mod.menu_label, kPluginOption + uint32_t(n)});
+    front_rows.push_back({"btn_plugin" + std::to_string(n), mod.menu_label, kPluginFrontOption + uint32_t(n)});
     plugin_labels += mod.menu_label + ", ";
   }
   pause_rows.push_back({"btn_mods", "MODS", kModsOption});
+  front_rows.push_back({"btn_mods", "MODS", kModsFrontOption});
+  // Driver Details > Settings: the rows end above the game's "Back" prompt whatever their number (four at the game's
+  // own step of 40; a fifth, with two plugins, brings them closer).
+  MenuSpec front_spec = kDriverSettings;
+  if (front_rows.size() + 2 > 4) front_spec.gap = 120.0f / float(front_rows.size() + 1);
+  if (!front_rows.empty()) front_spec.more_room = 0x1000;  // more than the two rows of 0.5.0: see PatchMenu
   for (auto* rows : {&pause_rows, &front_rows}) {
     rows->push_back({"btn_external_settings", "EXTERNAL SETTINGS", kExternalSettingsOption});
     rows->push_back({"btn_achievements", "ACHIEVEMENTS", rows == &front_rows ? kAchievementsFrontOption : kAchievementsOption});
@@ -763,7 +889,7 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
   };
   const Job jobs[] = {{"InGameSP.bin", &kPauseOptions, &pause_rows}, {"InGameCR.bin", &kPauseOptions, &pause_rows},
                       {"InGameGP.bin", &kPauseOptions, &pause_rows}, {"InGameM2.bin", &kPauseOptions, &pause_rows},
-                      {"InGameMP.bin", &kPauseOptions, &pause_rows}, {"FeMain.bin", &kDriverSettings, &front_rows}};
+                      {"InGameMP.bin", &kPauseOptions, &pause_rows}, {"FeMain.bin", &front_spec, &front_rows}};
 
   // The stamp: this patch's version, the rows (the Jukebox's switch among them) and each source's identity. Files made
   // under another stamp (an older release, the Jukebox on at the last start, a changed or modded bundle) are never
@@ -771,6 +897,8 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
   // to the SD card at every start).
   std::string stamp = "version " + std::to_string(kPatchVersion) + "\nrows";
   for (const Row& r : pause_rows) stamp += " " + r.name + "=" + r.label;
+  stamp += "\nfront";
+  for (const Row& r : front_rows) stamp += " " + r.name + "=" + r.label;
   stamp += "\n";
   for (const Job& j : jobs) stamp += std::string(j.bundle) + " " + Identity(device, std::string("fe\\") + j.bundle) + "\n";
   std::error_code ec;
@@ -872,8 +1000,8 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
     s << stamp;
   }
   REXLOG_INFO("[menu] menus patched (version {}): Pause > Options {}MODS, EXTERNAL SETTINGS, ACHIEVEMENTS; Driver "
-              "Details > Settings EXTERNAL SETTINGS, ACHIEVEMENTS; {} bundle(s)",
-              kPatchVersion, plugin_labels, made);
+              "Details > Settings {}MODS, EXTERNAL SETTINGS, ACHIEVEMENTS; {} bundle(s)",
+              kPatchVersion, plugin_labels, plugin_labels, made);
   return root;
 }
 
@@ -882,12 +1010,16 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
 void Install() { rex::filesystem::SetGeneratedFiles(&MakeFiles); }
 
 const ButtonAtlas* Buttons() { return g_buttons.load(); }
+const PlateArt* TraxPlate() { return g_plate.load(); }
 
 bool OpenPluginRow(uint32_t option) {
-  if (option < kPluginOption || option - kPluginOption >= PluginRows().size()) return false;
-  const PluginRowInfo& row = PluginRows()[option - kPluginOption];
-  REXLOG_INFO("[menu] {} chosen", row.label);
-  burnout::mod_pages::OpenPlugin(row.id, row.label);
+  const bool front = option >= kPluginFrontOption;
+  const uint32_t first = front ? kPluginFrontOption : kPluginOption;
+  if (option < first || option - first >= PluginRows().size()) return false;
+  const PluginRowInfo& row = PluginRows()[option - first];
+  REXLOG_INFO("[menu] {} chosen ({})", row.label, front ? "Driver Details" : "Pause");
+  burnout::mod_pages::OpenPlugin(row.id, row.label,
+                                 front ? burnout::mod_pages::From::kDriverDetails : burnout::mod_pages::From::kPause);
   return true;
 }
 
@@ -907,8 +1039,11 @@ REX_HOOK_RAW(sub_821EC580) {
   if (mp::OpenPluginRow(option)) return;
   switch (option) {
     case mp::kModsOption:
-      REXLOG_INFO("[menu] MODS chosen");
-      burnout::mod_pages::Open(burnout::mod_pages::Page::kMods);
+    case mp::kModsFrontOption:
+      REXLOG_INFO("[menu] MODS chosen ({})", option == mp::kModsFrontOption ? "Driver Details" : "Pause");
+      burnout::mod_pages::Open(burnout::mod_pages::Page::kMods, option == mp::kModsFrontOption
+                                                                    ? burnout::mod_pages::From::kDriverDetails
+                                                                    : burnout::mod_pages::From::kPause);
       return;
     case mp::kExternalSettingsOption:
       REXLOG_INFO("[menu] EXTERNAL SETTINGS chosen");
@@ -926,18 +1061,178 @@ REX_HOOK_RAW(sub_821EC580) {
   }
 }
 
+#include <rex/cvar.h>
+#include <rex/memory.h>
+#include <rex/system/kernel_state.h>
+
+REXCVAR_DEFINE_INT32(burnout_diag_apt_tree, 0, "Burnout/Mods",
+                     "Diagnosis only: when a page of the port opens, the game's menu tree is written to the log down "
+                     "to this depth (0: off). The game stands still while it is written.");
+
+namespace burnout::menu_patch {
+namespace {
+// The game's menu tree as sub_82477078 draws it (read from that function and its callees, 2026-12-02):
+//   root = *(0x82D397E0); the root's display list is at root + 24: A = *(list), B = *A, first node = *(B + 80);
+//   a node: +4 flags (bits 0-6 its type; 0x08000000 = drawn), +72 its data, +80 the next node of the same list;
+//   a sprite's or movie's own list is at data + 36, read the same way.
+// Every address is checked against the game's heaps before it is read: the tree is the game's, and it changes.
+constexpr uint32_t kNodeShown = 0x08000000u;
+bool Readable(uint32_t va, uint32_t size) {
+  auto* memory = REX_KERNEL_MEMORY();
+  if (!memory || va < 0x10000u || va + size < va) return false;
+  const auto* heap = memory->LookupHeap(va);
+  if (!heap || memory->LookupHeap(va + size - 1) != heap) return false;
+  const auto access = const_cast<rex::memory::BaseHeap*>(heap)->QueryRangeAccess(va, va + size - 1);
+  return access == rex::memory::PageAccess::kReadOnly || access == rex::memory::PageAccess::kReadWrite ||
+         access == rex::memory::PageAccess::kExecuteReadOnly || access == rex::memory::PageAccess::kExecuteReadWrite;
+}
+void GuestWordSet(uint8_t* base, uint32_t va, uint32_t value) {
+  value = __builtin_bswap32(value);
+  std::memcpy(GuestHost(base, va), &value, 4);
+}
+// The first node of the list at `list` (a root's +24, a sprite's data +36), or 0.
+uint32_t FirstNode(uint8_t* base, uint32_t list) {
+  if (!Readable(list, 4)) return 0;
+  const uint32_t a = GuestWord(base, list);
+  if (!Readable(a, 4)) return 0;
+  const uint32_t b2 = GuestWord(base, a);
+  if (!Readable(b2, 96)) return 0;
+  return GuestWord(base, b2 + 80);
+}
+uint32_t FirstChild(uint8_t* base, uint32_t node) {
+  if (!Readable(node, 96)) return 0;
+  const uint32_t data = GuestWord(base, node + 72);
+  return Readable(data, 64) ? FirstNode(base, data + 36) : 0;
+}
+bool StringIs(uint8_t* base, uint32_t va, const char* text) {
+  const uint32_t n = uint32_t(std::strlen(text)) + 1;
+  return Readable(va, n) && !std::memcmp(GuestHost(base, va), text, n);
+}
+// Whether this node is the front end's background movie's player: the sprite whose class has the members
+// lsVideoName and lbLoop (the bgvideo package of FeMain.bin; its data + 32 is the record that names them at +48, +56).
+bool IsVideoSprite(uint8_t* base, uint32_t node) {
+  if (!Readable(node, 96)) return false;
+  const uint32_t data = GuestWord(base, node + 72);
+  if (!Readable(data, 64)) return false;
+  const uint32_t rec = GuestWord(base, data + 32);
+  if (!Readable(rec, 64)) return false;
+  return StringIs(base, GuestWord(base, rec + 48), "lsVideoName");
+}
+bool HoldsVideo(uint8_t* base, uint32_t node, int depth) {
+  if (IsVideoSprite(base, node)) return true;
+  if (depth <= 0) return false;
+  int guard = 0;
+  for (uint32_t c = FirstChild(base, node); c && guard < 16; ++guard) {
+    if (HoldsVideo(base, c, depth - 1)) return true;
+    if (!Readable(c, 96)) break;
+    c = GuestWord(base, c + 80);
+  }
+  return false;
+}
+// The menus the game has loaded are the children of the root's one node, the lowest first. Fills `over` with the
+// ones drawn over the background movie; false when there is no background movie (a race: the menus are the pause's).
+bool MenusOverBackground(uint8_t* base, uint32_t root, std::vector<uint32_t>* over) {
+  over->clear();
+  const uint32_t top = FirstNode(base, root + 24);
+  bool found = false;
+  int guard = 0;
+  for (uint32_t c = FirstChild(base, top); c && guard < 48; ++guard) {
+    if (!Readable(c, 96)) return false;
+    if (found) over->push_back(c);
+    else if (HoldsVideo(base, c, 2)) found = true;
+    c = GuestWord(base, c + 80);
+  }
+  return found;
+}
+std::string DiagString(uint8_t* base, uint32_t va) {
+  if (!Readable(va, 48)) return {};
+  std::string s;
+  for (uint32_t i = 0; i < 40; ++i) {
+    const char c = char(*GuestHost(base, va + i));
+    if (!c) break;
+    if (c < 32 || c > 126) return {};
+    s += c;
+  }
+  return s.size() >= 3 && s.size() < 40 ? s : std::string();
+}
+void DiagNode(uint8_t* base, uint32_t node, int depth, int max_depth, int* budget) {
+  for (int guard = 0; node && guard < 64 && *budget > 0; ++guard) {
+    if (!Readable(node, 96)) return;
+    --*budget;
+    const uint32_t flags = GuestWord(base, node + 4), data = GuestWord(base, node + 72);
+    std::string line = fmt::format("{:{}}node {:08X} flags {:08X} type {} {} data {:08X}", "", depth * 2, node, flags,
+                                   flags & 0x7F, (flags & kNodeShown) ? "shown" : "HIDDEN", data);
+    if (Readable(data, 64))
+      for (uint32_t o = 0; o < 64; o += 4) {
+        const uint32_t w = GuestWord(base, data + o);
+        if (const std::string s = DiagString(base, w); !s.empty()) line += fmt::format(" d+{}='{}'", o, s);
+        if (Readable(w, 64))
+          for (uint32_t q = 0; q < 64; q += 4)
+            if (const std::string s2 = DiagString(base, GuestWord(base, w + q)); !s2.empty())
+              line += fmt::format(" d+{}>{}='{}'", o, q, s2);
+      }
+    REXLOG_INFO("[menu] tree: {}", line);
+    if (depth + 1 < max_depth)
+      if (const uint32_t first = FirstChild(base, node)) DiagNode(base, first, depth + 1, max_depth, budget);
+    node = GuestWord(base, node + 80);
+  }
+}
+}  // namespace
+}  // namespace burnout::menu_patch
+
 // While a page or the game menu opened from a row covers the screen, the game's menus are not drawn: only the paused
-// race (or the front end's background) and the port's page are seen. Everything else the draw does is kept: the depth
-// count +1 and the per-frame pass (sub_8245E0A0), then the count -1, as the original does around the tree's draw
-// (sub_82477078). The game's menus stay loaded and keep their state; they are drawn again from the next frame.
+// race (or the front end's background) and the port's page are seen.
+//  - In a race the scene is not part of the menus: the whole tree's draw (sub_82477078) is left out. Everything else
+//    the draw does is kept: the depth count +1 and the per-frame pass (sub_8245E0A0), then the count -1, as the
+//    original does around the tree's draw. (0.4.0)
+//  - In the front end (Driver Details) the background movie IS one of the tree's menus, so leaving the tree out left
+//    the page on black (0.5.0, seen on the console). 0.5.1: there the tree is drawn, with the menus over the
+//    background movie marked "not drawn" for the length of this one draw. Nothing is copied or drawn twice: it is the
+//    game's own draw of its own movie, and the marks are put back before the game runs its menus again.
+// The game's menus stay loaded and keep their state; they are drawn again from the next frame after the page.
 REX_HOOK_RAW(sub_82426FC0) {
+  namespace mp = burnout::menu_patch;
+  static bool was_covering = false;
   if (!burnout::mod_pages::Covering() && !blur::GameMenuCoveringGame()) {
+    was_covering = false;
     __imp__sub_82426FC0(ctx, base);
     return;
   }
   constexpr uint32_t kRoot = 0x82D397E0;   // -26656 from 0x82D40000: the menus' root object (0 before the menus)
   constexpr uint32_t kDepth = 0x82D3A538;  // -23240: the draw depth count (halfword)
-  if (!burnout::menu_patch::GuestWord(base, kRoot)) return;
+  const uint32_t root = mp::GuestWord(base, kRoot);
+  if (!root) return;
+  static std::vector<uint32_t> over;  // this thread's alone (the game draws its menus on one thread)
+  const bool background = mp::MenusOverBackground(base, root, &over);
+  if (!was_covering) {
+    was_covering = true;
+    REXLOG_INFO("[menu] a page covers the game's menus: {}", background
+                    ? fmt::format("the background movie stays drawn, {} menu(s) over it are not", over.size())
+                    : std::string("no background movie among them (a race): the menus are not drawn"));
+    if (const int depth = REXCVAR_GET(burnout_diag_apt_tree); depth > 0) {
+      const uint32_t first = mp::FirstNode(base, root + 24);
+      REXLOG_INFO("[menu] tree: root {:08X}, first node {:08X}", root, first);
+      int budget = 400;
+      mp::DiagNode(base, first, 0, depth, &budget);
+    }
+  }
+  if (background) {
+    uint32_t was[48];
+    size_t n = 0;
+    for (uint32_t node : over) {
+      if (n == 48) break;
+      was[n] = mp::GuestWord(base, node + 4);
+      mp::GuestWordSet(base, node + 4, was[n] & ~mp::kNodeShown);
+      ++n;
+    }
+    __imp__sub_82426FC0(ctx, base);
+    for (size_t i = 0; i < n; ++i) {
+      // Only the mark is put back: the game may have changed the word's other bits while it drew.
+      const uint32_t now = mp::GuestWord(base, over[i] + 4);
+      mp::GuestWordSet(base, over[i] + 4, (now & ~mp::kNodeShown) | (was[i] & mp::kNodeShown));
+    }
+    return;
+  }
   __imp__sub_8245E0A0(ctx, base);
   burnout::menu_patch::GuestHalfAdd(base, kDepth, -1);
 }

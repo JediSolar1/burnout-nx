@@ -37,7 +37,8 @@ $info = @(
     "STATUS: $Status"
 )
 Set-Content -LiteralPath (Join-Path $stage "BUILD_INFO.txt") -Value $info -Encoding utf8
-$lnk = Join-Path $work "Burnout NX - latest Switch build (copy to SD).lnk"
+$lnkDir = if (Test-Path -LiteralPath (Join-Path $work "Shortcuts") -PathType Container) { Join-Path $work "Shortcuts" } else { $work }
+$lnk = Join-Path $lnkDir "Burnout NX - latest Switch build (copy to SD).lnk"
 $shell = New-Object -ComObject WScript.Shell
 $shortcut = $shell.CreateShortcut($lnk)
 $shortcut.TargetPath = $stage
