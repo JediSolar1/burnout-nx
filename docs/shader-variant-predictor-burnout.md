@@ -76,6 +76,25 @@ session compiled and still needs, and `cand_merged_613` every variant its pipeli
 A cache is compiled from the game's shaders. It is game-derived: local only, never committed, hosted or attached
 without the owner's word, and the installer's option stays disabled.
 
+### Two console samples (2026-12-03)
+
+The owner's old card folder (`pipeline_list.bin` 856 pipelines, cache 1,049 records, handheld sessions up to
+0.5.0) and the fresh folder of the 0.5.1 run (299 pipelines, 347 records, one docked session). Copies in
+`out/shader_work_1203`.
+
+- Key set of both lists, shipped configuration plus generics: 632 variants (the old list alone: 629).
+- **One session against the other, measured:** of the 347 variants the 0.5.1 session compiled, 344 were already in
+  the old card's cache (99.1 %); 341 of those 344 are byte-identical between the two console compiles.
+- **Predictor, second calibration:** sample the new list, truth the old one: the sample alone has 71.7 % of the
+  truth's variants, with 1,951 predicted variants 77.3 %; 80 % is not reached. Same answer as the first try: on
+  this game a cache from real play covers far more than the predictions do.
+- `cand_console_union.bin`: 532 console-compiled variants (529 usable ones of the old cache, 3 more from the new),
+  1,602,568 bytes; 100 of the key set's variants are in neither cache. With its index in
+  `out/shader_work_1203/for_console/`. Emulator read test with the 0.5.1 guard NRO: 532 records from its index,
+  446 hits, 2 added, 0 failures. Given to the owner to copy to their own card; not yet reported back.
+- What it covers: those sessions (handheld and one docked session, single player). Not split screen, not unvisited
+  tracks. It is not a shipped cache and the installer's option stays disabled.
+
 ## This port's files
 
 | What | Where |

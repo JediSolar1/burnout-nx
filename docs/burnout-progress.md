@@ -501,3 +501,23 @@ Reproduced on this revision unless a line says "read". Nothing here ran on a con
 - **Releases** (local): `debug-beta-0.5.1`, `beta-0.5.1`, `pgo-training-0.5.1` (docs/releases.md).
 - **Not done, waiting for the owner:** any console run of 0.5.1, PGO training and the optimised build, the
   predictor's console samples, push and pull request, any publication.
+## 2026-12-03 (night): 0.5.1 on the console, the frozen PGO run, a second console shader sample
+
+Read from the owner's files (copies); nothing was deployed or driven by me.
+
+- **Console run of debug-beta-0.5.1 (guard build), docked, stock clock, 29 minutes, a fresh folder** (`renut_002.log`
+  of that folder): plugin host 0.5.1 with jukebox 0.5.1 running, the EA TRAX plate read from `data\Global.txd`,
+  JUKEBOX, MODS, EXTERNAL SETTINGS and ACHIEVEMENTS opened from Pause, several times each, no crash. Error lines: 6,
+  all one XMA packet at one moment. **Driver Details > Settings was not opened**, so that entry and the background
+  behind a page are still not seen on a console. The owner: "jukebox mod works", "very laggy ... under 30 frames
+  at times".
+- **Speed of that run, and why it is no measurement:** racing windows median 33.8 fps (28 of 99 under 30), render
+  thread 18.7 ms and GPU 6.9 ms a frame at about 1,310 draws. But a guard build, and an empty shader cache: 347
+  variants compiled in the session, 150 log lines of compiles a draw or the prebuild waited for.
+- **PGO recording run (pgo-training-0.5.1), handheld, froze the console after 6 minutes** (`renut_033.log` of the old
+  folder; power cycle needed). 46 to 54 fps in a race. `pgo/banjo_pgo_2.stream` (5.3 MB) was written at the
+  4-minute mark. The log ends at 23:27:53.6 with no error line and no crash file: 4 s before the third 2-minute
+  profile write was due, 25 s after JUKEBOX was opened from Pause. **Cause not found.** One run cannot separate
+  the two. Next: one more run without the port's pages, the time of a freeze noted; if it falls on a 2-minute
+  mark again, a recording build that writes only at HOME and exit.
+- **Shader samples:** docs/shader-variant-predictor-burnout.md, "Two console samples".
