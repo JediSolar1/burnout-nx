@@ -462,3 +462,42 @@ over it and the old `mod.ini` kept beside it under a new name).
   only); the saved switches after a restart (PC only); the second opening of Options with patched menus
   (`tools/apt_check.py` was not rerun for 0.5.0).
 - **Not run on a console.** Loading a position-independent module on hardware is unproven until a console run.
+
+## 2026-12-02 (evening): 0.5.1, the owner's console files, the PGO recording build (branch `claude/beta-050`, worktree `bnx-050`)
+
+Reproduced on this revision unless a line says "read". Nothing here ran on a console.
+
+- **The owner's report** (their words, not a benchmark): debug-beta-0.5.0 handheld, no gameplay faults, the
+  Jukebox in step with EA TRAX, slow at stock clocks, 50 to 60 fps with a light overclock. Their package's logs
+  read on copies: `renut_028.log` is the 0.5.0 session (plugin host 0.5.0, 0 errors, 303 slow-read warnings, 70
+  compiles something waited for); `renut_026/027` are 0.4.2. Figures and why they support no speed claim:
+  burnout-notes.md, "What the 0.5.0 console log can and cannot say about speed".
+- **Driver Details rows.** PC run `p_dd` (test save `out/pc_user_trax`): Driver Details > Settings shows JUKEBOX,
+  MODS, EXTERNAL SETTINGS, ACHIEVEMENTS; "JUKEBOX chosen (Driver Details)" and "MODS chosen (Driver Details)" open
+  their pages; after B the next Down + A chose the row below each time (the selection is kept). First try failed
+  with "no room in the movie" (fixed by moving the package, `more_room`), and a stale stamp hid the retry
+  (`kPatchVersion` 7). PC run `p_dd_off` (`jukebox = off`): the menus are patched without a JUKEBOX row in both
+  places, 0 of 0 plugins running, the first row opens MODS, the background line is logged.
+- **Background behind a page.** PC window pictures before and after; log "a page covers the game's menus: the
+  background movie stays drawn, 7 menu(s) over it are not". Emulator run `emu_051_juke4`: the JUKEBOX page over
+  the front end's movie, readable. A `VirtualQuery` version of the tree check froze a PC run for about 90 s and
+  was replaced.
+- **Jukebox player.** `plugins\test\run_pc_tests.py`: 36 passed, 0 failed. PC run `p_media`: PAUSE / PLAY ("XMP:
+  held by the page" / "the page's hold is over"), NEXT, PREVIOUS (ea:38 then ea:22 again) by log. Emulator runs
+  `emu_051_juke`, `emu_051_juke3`, `emu_051_juke4` (guard build): the game's plate in use, all three buttons with
+  an EA TRAX song, a WAV and a FLAC; song length 3:17 for an EA TRAX song (from the ASF header; the first emulator
+  run showed none, which is why the header is read) and 3:45 for the FLAC; 0 errors, no crash. Seen and not fixed:
+  the game's song banner under the page on a song change.
+- **Emulator runs that did not show what they were for:** `emu_051_dd`, `emu_051_dd2` (the test save starts in the
+  first event, so the pad script never reached Driver Details) and the first three runs' window pictures (the
+  emulator's window starts minimized; the helper restores it now).
+- **Shader files** (copies only): docs/shader-variant-predictor-burnout.md, "The owner's console files". Emulator
+  read test of `cand_merged_613` with the 0.5.1 guard NRO: 613 records from its index, 478 hits, 6 added, 0
+  failures.
+- **Builds of commit `269025e0`:** PC; Switch guard (`F29F4C07...` stripped ELF); Switch everyday (`8B039AC0...`);
+  PGO recording build `app/out/switch-pgo-gen` (`-DBANJO_PGO=generate -DBANJO_SWITCH_LTO=ON`, a new folder: 1,119
+  steps, 80 minutes with the LTO link, 0 errors, `59D0BCAD...`). The source was committed after these builds
+  without a change.
+- **Releases** (local): `debug-beta-0.5.1`, `beta-0.5.1`, `pgo-training-0.5.1` (docs/releases.md).
+- **Not done, waiting for the owner:** any console run of 0.5.1, PGO training and the optimised build, the
+  predictor's console samples, push and pull request, any publication.

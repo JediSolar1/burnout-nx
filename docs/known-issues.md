@@ -270,3 +270,20 @@ the shaders in the browser, which this port's build does not do yet.
   `renut_040`, kept in `out/console_runs/hw_cube1`).
 - **Related, not shown wrong:** this XDK's volume (4) and array (8) types are still read as 2D textures without the
   array bit; the game makes one type-8 texture (32x32x32). Worth a capture if a look-up table looks off.
+
+## 16. The port's pages (JUKEBOX, MODS, ACHIEVEMENTS, EXTERNAL SETTINGS)
+
+- **Black background behind a page in the front end: fixed in source (0.5.1).** The menu draw hook skipped every
+  game menu while a page was open, and the background video is one of them. Now the video's menu is drawn and only
+  the menus above it are skipped (burnout-notes.md, "0.5.1"). PC window pictures and an emulator picture show the
+  movie behind the page. **Done when** the owner has seen it on the console from both entry points.
+- **Open: the game's song banner slides in under the page** for a few seconds when a song starts while a page is
+  open. Cosmetic. **Next action:** find the banner's node in a capture, then leave it out like the other menus.
+- **Open: Driver Details > Settings rows in the emulator.** The emulator's test save starts inside the first World
+  Tour event, so the front-end rows were opened only on the PC build (by log and window pictures). The pages
+  themselves were seen in the emulator through `mod_pages_test_open`.
+- **Return to the row:** on PC, after B from JUKEBOX the next Down + A chose MODS, and after B from MODS the next
+  Down + A chose EXTERNAL SETTINGS (run `p_dd`): the game's menu is never closed, so its selection stays.
+- **Jukebox switched off:** on PC (run `p_dd_off`) neither menu gets a JUKEBOX row, the first new row opens MODS,
+  and the game goes on.
+- **Not tested anywhere:** docked against handheld layout on a console, a profile switch with a page open.

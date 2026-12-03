@@ -95,6 +95,9 @@ Not much testing has been done, however max OC on Handheld mode runs 60 FPS alwa
   recorded in [docs/burnout-progress.md](docs/burnout-progress.md) once it has been run there.
 - **ACHIEVEMENTS screen (0.5.0).** Pause or Driver Details > ACHIEVEMENTS: two tabs, REGULAR and ONLINE ONLY, changed
   with L and R. See [docs/achievements-page.md](docs/achievements-page.md).
+- **0.5.1.** JUKEBOX and MODS are also in Driver Details > Settings; the front end's background stays behind the
+  port's pages; the Jukebox page shows the game's own EA TRAX plate and a small player (pause, next, previous, time
+  played and song length). Checked on the PC build and in the emulator; not yet run on a console.
 - **Web installer.** [installer/](installer/README.md) is a page that builds the SD card folder in the browser from
   your own disc image, with the Jukebox as an option. It is in this repository from 0.5.0; where it is published is
   noted in [installer/docs/releases.md](installer/docs/releases.md).

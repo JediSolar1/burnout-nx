@@ -520,3 +520,62 @@ the MODS page was open and answering keys. With the game's own menus hidden unde
 The Switch build has one copy and is not affected. So on PC a page's behaviour is tested by its log lines
 (`mod_pages_test_open`, `mod_pages_test_open_at`, `mod_pages_test_keys`), and its look only in the emulator or
 on the console.
+
+## 0.5.1: rows in Driver Details, the background under a page, the Jukebox's player (2026-12-02)
+
+**Driver Details > Settings had no room for four rows.** The front end's settings menu is a package inside the
+menu bundle with 1,888 bytes free at its tail and 1,680 after it; JUKEBOX and MODS beside EXTERNAL SETTINGS and
+ACHIEVEMENTS need about 4,400. A package with no textures (its word at +4 is 0) can be moved: `MenuSpec::more_room`
+copies it to the bundle's end (aligned to 0x1000), moves its constant file up by that room and repoints the bundle's
+table entry. The patched files are still written only to the port's own `cache/menu_patch`; the game's files are
+read, never changed. `kPatchVersion` is 7, so a card's older patched menus are made again. The front rows use
+option numbers 19016 (MODS) and 19030 (JUKEBOX); the JUKEBOX row is added only when the plugin is on (running or
+on but failed, as in Pause > Options), MODS always.
+
+**Why the background went black behind a page.** Not an emulator fault and not a missing movie: the port's hook
+on the menu draw (`sub_82426FC0`) returned without drawing anything while a page covered the screen, and the front
+end's background video is itself one of the game's menus (a movie whose sprite carries the string `lsVideoName`).
+Skipping all menus skipped the video. Now, while a page covers, the hook walks the game's menu tree (root at
+`0x82D397E0`, list at +24; a node's flags at +4 with the shown bit `0x08000000`, its data at +72, the next at +80,
+children through data +36), finds the menu that holds the video, clears the shown bit on the menus after it, lets
+the game draw, and puts the bits back. The game draws its own background, at its own cost, once: nothing is copied
+or drawn twice. In a race there is no such menu and the old path stays (the paused scene is the background, as
+before). Every read is checked against the guest heap first. Evidence: PC window pictures before (black) and after
+(the movie), and the log line "a page covers the game's menus: the background movie stays drawn, 7 menu(s) over it
+are not", and an emulator window picture of the JUKEBOX page over the movie (the page's dark panel over it, the
+text readable on the frames seen). Not seen on a console.
+
+A first try at reading the tree with `VirtualQuery` froze the PC run for about 90 s; the check is the portable heap
+lookup now, and the tree dump is behind `burnout_diag_apt_tree` (off).
+
+**The music system has no seek, and "previous" is not a call.** What the XMP player here can do: start a song,
+end it (the game then starts its next), and report how far it has played. So the page's player has PAUSE / PLAY
+(a hold of the port's own output: the title's player state is not touched, so the game still thinks what it
+thought, and a page cannot start music the game has paused; the hold ends when a new song starts), NEXT (the
+song-ended path), and PREVIOUS done by the plugin (it remembers the songs played and names the earlier one at the
+game's next request). Elapsed time is counted from the samples played; the total comes from the title playlist's
+duration when the game gives one (for EA TRAX it gives 0), else from the song file's own ASF header (play duration
+less the preroll), and from the decoder for FLAC and WAV; when none is known the page shows the
+elapsed time alone with no bar. There is no scrubbing. Nothing is read from the card per frame: the status is a
+few atomics, read by the page about four times a second.
+
+**The EA TRAX plate is the game's own texture**, read at start from the game's `data\Global.txd` on the player's
+card (texture `EATrax`, 256 x 128 DXT3) and drawn in three slices so the gold band stretches and the ends do not.
+No game picture is in the repository or the plugin. When the file or the texture is not found the page draws its
+plain plate as before.
+**The game's song banner under a page.** When a song starts while a page is open (NEXT, PREVIOUS, a mode change,
+or a song's natural end) the game's own "now playing" banner slides in at the lower left, under the page's plate,
+for a few seconds (emulator pictures, front end and race). It is not one of the menus the hook leaves out. Left as
+it is: hiding it needs the banner's node found in a capture first, not a guess.
+
+## What the 0.5.0 console log can and cannot say about speed (2026-12-02)
+
+The owner's handheld session of debug-beta-0.5.0 (`renut_028.log`, 73 minutes, read on a copy): 0 errors, 303
+warnings, all slow SD reads. In its 233 ten-second windows the median was 52.8 fps; in the 180 windows with more
+than 1,000 draws a frame (racing) the median was 48 fps, 33 of them under 30, and the 1 % low's median 27.8 fps.
+The session of 0.4.2 before it (`renut_026.log`, docked) had a racing median of 50.6. These two cannot be compared:
+different mode, different events, and the log does not record the CPU clock, so stock and overclocked stretches of
+one session cannot be told apart either. Both 0.5.0 NROs carry the same source stamp, so the stamp in a log names
+the source, not which of the two packages ran. No speed claim follows from this, in either direction. A claim
+needs one session with a control in it (the same event, A/B inside the run or ABBA across restarts), at a clock
+the owner states.

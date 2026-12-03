@@ -8,15 +8,73 @@ general guide is the base's `docs/shader-variant-predictor.md`; this page has th
 | Thing | State |
 | --- | --- |
 | The tools (`tools/deko3d_variant_predict.py`, `deko3d_variant_cache.py`, `deko3d_dksh_dict.py`, `predict_curve.py`, `res_check.py`) | In the tree since the base sync (ports 394 to 512). |
-| The predictor on this game's data | Run once, on a PC run's pipeline list (figures below). Not run on a console list. |
-| A predicted cache | **Not built.** Only counted with `--dry-run`. No `deko3d_shaders.bin` was made from predictions. |
-| Score cuts for this game | **Not calibrated.** ssasr-nx's cuts (0.0908 for 95 %, 0.0063 for 99 %) are that game's. |
+| The predictor on this game's data | Run on a PC list (figures below) and, 2026-12-02, on the owner's console list (next section). |
+| A predicted cache | **Not built.** On the console list the predictions added about 2 points of coverage (next section). |
+| A cache from the owner's list | Three local candidates (next section). None shipped, none run on a console. |
+| Score cuts for this game | **Not calibrated.** One console list is not enough; ssasr-nx's cuts (0.0908 for 95 %, 0.0063 for 99 %) are that game's. |
 | The NRO's version 2 (compressed) cache reader | In the source since the sync. **Not tested** on this port, in the emulator or on the console. |
 | Version 2 caches | **Off.** Nothing writes one: no `--dksh-dict` anywhere in this port's tools or installer. |
 | The web installer's shader cache option | Shown, disabled, "Coming later". It fetches and writes nothing. |
 
 Do not ship a version 2 cache until the NRO that reads it and the cache made for it have been tested together
 (the rule at the end).
+
+## The owner's console files, 2026-12-02 (0.5.1 work)
+
+The owner sent the card's `pipeline_list.bin`, `deko3d_shaders.bin` and its `.idx` after a handheld session of
+debug-beta-0.5.0. All work was done on copies (`out/shader_work_1202`, `out/predict_1202`, both ignored); the
+originals were not changed and nothing went to the console.
+
+| Question | Answer |
+| --- | --- |
+| Cache tag | `uam110-sw8-bnx4`: the tag of the 0.5.0 and 0.5.1 NROs. Format version 1 (uncompressed). |
+| Records in the console cache | 1,037. The index agrees with a walk of the file. |
+| Records the 0.5.0 shaders can still ask for | **515.** The first 669 records were written by older builds and only 147 of them have a key the current GLSL makes; the last 368 are the 0.5.0 session's and all are explained. 522 records are dead weight (never read again; harmless but about half the file). |
+| Pipeline list | 817 pipelines. Every specialised and generic stage variant they need: **613**. 98 of those are not in the console cache (the session had not built them when the game was closed). |
+| The session's blocking compiles | 70 `uam` compiles in `renut_028.log` that a draw or the prebuild waited for. |
+
+### Predictor calibration on this evidence
+
+Sample: the first 223 pipeline records (the part of the list carried over from the earlier list format). Truth: the
+whole 817-record list (340 stage variants beyond the generics the sample shares).
+
+- The sample alone already covers 74.1 % of the truth variants.
+- The predictor's 1,931 new variants raise that to **76.2 %**.
+
+So on this one console list the predictor buys about 2 points for 1,931 extra compiles: not worth shipping. Limits:
+it is one session of one player, handheld only, no split screen, and the 223 sample records were migrated from list
+version 7 with generic values in the newer key fields, which may understate what a real short sample predicts. A
+proper calibration needs the two samples of step 1 below (a console run: the owner's word first). No score cut was
+chosen. ssasr-nx's cuts and coverage figures remain that game's and are not quoted as Burnout's.
+
+### Candidate caches (local, not shipped)
+
+| File (`out/predict_1202/`) | Records | Bytes | Made of |
+| --- | --- | --- | --- |
+| `cand_console_515.bin` + `.idx` | 515 | 1,532,732 | The console's own compiles, the 522 dead records dropped. |
+| `cand_merged_613.bin` + `.idx` | 613 | 2,184,660 | Those 515 plus the 98 missing ones compiled by the PC `uam.exe`. |
+| `cand_pc_only.bin` | 613 | | All 613 compiled on the PC, for comparison only. |
+
+Two findings decide what may be used:
+
+- **PC-compiled DKSH is not byte-identical to console-compiled DKSH.** Of the 515 keys both have, 511 differ (same
+  sizes, a few to a few hundred bytes apart). The emulator's compiles match the console's in 707 of 709. The PC
+  `uam.exe` is therefore not yet shown to be equivalent to the console's compiler for this port; the differing
+  bytes have not been explained (a constant-pool or float-formatting difference is the guess, unverified). Until a
+  PC-compiled variant has been drawn on the console and compared with the console's own picture, a cache holding PC
+  compiles is a test object only.
+- **Reader test in the emulator (0.5.1 guard NRO, the matching shader package, `cand_merged_613`):** "613 records
+  from its index, 0 walked", 478 cache hits, 6 variants added by the session, 0 compile failures, 3 compiles the
+  prebuild waited for, 0 a draw waited for. The front end, a race and the pages drew. This tests the version 1
+  reader against this file in the emulator; it is not a console test and says nothing about the 98 PC-compiled
+  records on real hardware beyond "the emulator accepted them".
+
+What can honestly be said about coverage: for the owner's one session, `cand_console_515` holds every variant that
+session compiled and still needs, and `cand_merged_613` every variant its pipeline list names. Neither is
+"comprehensive": tracks, event types, docked mode and split screen that the session did not visit are not in it.
+
+A cache is compiled from the game's shaders. It is game-derived: local only, never committed, hosted or attached
+without the owner's word, and the installer's option stays disabled.
 
 ## This port's files
 
