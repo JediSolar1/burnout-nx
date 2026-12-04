@@ -164,13 +164,25 @@ bool Pressed(ImGuiKey a, ImGuiKey b = ImGuiKey_None, bool repeat = true) {
                       : a == ImGuiKey_GamepadFaceLeft ? 'X' : a == ImGuiKey_GamepadFaceUp ? 'Y' : 0;
     if (want == g_test_key) return true;
   }
-  return ImGui::IsKeyPressed(a, repeat) || (b != ImGuiKey_None && ImGui::IsKeyPressed(b, repeat));
+  // 0.5.2: FaceLeft and FaceUp here are the Xbox X and Y the prompts show. ImGui gets the Switch buttons by position
+  // (X on top) and the Switch Y as F24 (switch_imgui_input.h); with the game's mapping by letter (A accepts, the
+  // swapped navigation buttons) the Switch X is the Xbox X and the Switch Y the Xbox Y, as in the race.
+  const bool by_letter = ImGui::GetIO().ConfigNavSwapGamepadButtons;
+  auto press = [&](ImGuiKey k) {
+    if (k == ImGuiKey_GamepadFaceLeft || k == ImGuiKey_GamepadFaceUp) {
+      const bool left = (k == ImGuiKey_GamepadFaceLeft) != by_letter;  // the left face button, physically
+      return left ? ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, repeat) || ImGui::IsKeyPressed(ImGuiKey_F24, repeat)
+                  : ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, repeat);
+    }
+    return ImGui::IsKeyPressed(k, repeat);
+  };
+  return press(a) || (b != ImGuiKey_None && press(b));
 }
 bool AnyDown() {
   for (ImGuiKey k : {ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceRight, ImGuiKey_GamepadFaceUp,
                      ImGuiKey_GamepadFaceLeft, ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadDpadDown,
                      ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadStart, ImGuiKey_GamepadL2,
-                     ImGuiKey_GamepadL1, ImGuiKey_GamepadR1, ImGuiKey_Escape, ImGuiKey_Enter})
+                     ImGuiKey_GamepadL1, ImGuiKey_GamepadR1, ImGuiKey_Escape, ImGuiKey_Enter, ImGuiKey_F24})
     if (ImGui::IsKeyDown(k)) return true;
   return false;
 }
@@ -883,12 +895,37 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
             dl->AddLine(ImVec2(tx, ty + small_sz + 3 * u), ImVec2(tx + TextW(font, small_sz, v.panel_source) + 6 * u, ty + small_sz + 3 * u), kWhite, 1.5f * u);
             ty += small_sz * 1.6f;
           }
-          const float l0 = mid * 1.3f;
-          ItalicText(dl, font, l0, ImVec2(tx, ty), kYellow, Upper(v.panel_line[0]), tw - l0 * kShear);
-          ty += l0 * 1.15f;
-          ItalicText(dl, font, mid, ImVec2(tx, ty), kWhite, Upper(v.panel_line[1]), tw - mid * kShear);
-          ty += mid * 1.25f;
-          ItalicText(dl, font, mid, ImVec2(tx, ty), kYellow, Upper(v.panel_line[2]), tw - mid * kShear);
+          // 0.5.2 (console check): a long name is made smaller to fit, down to 62 %, then goes on to a second line
+          // (at a space), and only then is cut; the lines below move down, within the cover's height.
+          const float text_bottom = cb.y;
+          auto fit = [&](const std::string& line, float size, ImU32 colour, float gap) {
+            if (line.empty() || ty >= text_bottom) return;
+            const float avail = tw - size * kShear;
+            float sz = size;
+            const float w = TextW(font, size, line);
+            if (w > avail) sz = std::max(size * 0.62f, size * avail / w);
+            if (TextW(font, sz, line) <= avail || ty + sz * 2.1f > text_bottom) {
+              ItalicText(dl, font, sz, ImVec2(tx, ty), colour, line, avail);
+              ty += sz * gap;
+              return;
+            }
+            size_t cut = line.size();  // the last space that leaves a first line that fits
+            for (size_t sp = line.find(' '); sp != std::string::npos; sp = line.find(' ', sp + 1))
+              if (TextW(font, sz, line.substr(0, sp)) <= avail) cut = sp;
+              else break;
+            if (cut == line.size()) {  // one long word: cut
+              ItalicText(dl, font, sz, ImVec2(tx, ty), colour, line, avail);
+              ty += sz * gap;
+              return;
+            }
+            ItalicText(dl, font, sz, ImVec2(tx, ty), colour, line.substr(0, cut), avail);
+            ty += sz * 1.02f;
+            ItalicText(dl, font, sz, ImVec2(tx, ty), colour, line.substr(cut + 1), avail);
+            ty += sz * gap;
+          };
+          fit(Upper(v.panel_line[0]), mid * 1.3f, kYellow, 1.15f);
+          fit(Upper(v.panel_line[1]), mid, kWhite, 1.25f);
+          fit(Upper(v.panel_line[2]), mid, kYellow, 1.25f);
           // The player: play / pause mark, the bar when the length is known, the time.
           if (v.player_show) {
             const float py0 = cb.y + 26 * u, bh = 16 * u, mx0 = rx0 + 26 * u, mx1 = rx1 - 24 * u;
@@ -1399,13 +1436,15 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       return false;
     };
     if (open) {
-      const ImGuiKey y_key = ImGuiKey_GamepadFaceUp;  // the top button, as the game's own Y
+      const ImGuiKey y_key = ImGuiKey_GamepadFaceUp;  // the Xbox Y, as the game's own Y (Pressed maps the Switch's)
       if (Pressed(back, ImGuiKey_Escape, false)) {
         s.phase = State::Phase::kClosing;
       } else if (rows) {
+        const int was = s.row;
         if (Pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_UpArrow) || Pressed(ImGuiKey_GamepadLStickUp)) s.row = (s.row + rows - 1) % rows;
         if (Pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_DownArrow) || Pressed(ImGuiKey_GamepadLStickDown)) s.row = (s.row + 1) % rows;
         s.row = std::clamp(s.row, 0, rows - 1);
+        if (s.row != was) s.message.clear();  // 0.5.2: a message is about the mod it was given for
         auto& m = s.mods[size_t(s.row)];
         if (Pressed(y_key, ImGuiKey_Space, false)) {  // Y: on or off for the next start
           std::string why;

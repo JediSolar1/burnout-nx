@@ -1141,13 +1141,15 @@ void GameMenuDialog::DrawTabs(float width) {
   hint(origin.x, "L");
   hint(origin.x + width - hint_w, "R");
   const float room = width - 2.0f * (hint_w + font * 0.6f);
+  // burnout-nx 0.5.2: opened by CONTROLS, only the P1 to P4 tabs (L / R go round those).
+  const int first_tab = controls_only_ ? kP1 : 0;
   ImFont* tab_font = ImGui::GetFont();
   float tab_size = font;
   float sep = font * 1.1f, pad = font * 0.45f;
   auto total_of = [&](ImFont* f, float size, float s) {
     float total = 0.0f;
-    for (int i = 0; i < kTabCount; ++i)
-      total += f->CalcTextSizeA(size, FLT_MAX, 0.0f, TabName(i).c_str()).x + (i ? s : 0.0f);
+    for (int i = first_tab; i < kTabCount; ++i)
+      total += f->CalcTextSizeA(size, FLT_MAX, 0.0f, TabName(i).c_str()).x + (i > first_tab ? s : 0.0f);
     return total;
   };
   if (total_of(tab_font, tab_size, sep) > room) {
@@ -1158,8 +1160,8 @@ void GameMenuDialog::DrawTabs(float width) {
   }
   const float total = total_of(tab_font, tab_size, sep);
   float x = origin.x + hint_w + font * 0.6f + std::max(0.0f, (room - total) * 0.5f);
-  for (int i = 0; i < kTabCount; ++i) {
-    if (i) {
+  for (int i = first_tab; i < kTabCount; ++i) {
+    if (i > first_tab) {
       const ImVec2 bar(x + sep * 0.5f, origin.y + height * 0.22f);
       dl->AddLine(bar, ImVec2(bar.x, origin.y + height * 0.78f), U32(kAccentDim), 2.0f);
       x += sep;

@@ -181,6 +181,9 @@ inline void ApplyEntry(ImGuiIO& io, const UiEntry& e, StateUiEntry& state) {
   for (const Button& button : kButtons) {
     io.AddKeyEvent(button.keystroke, (b & button.bit) != 0);
   }
+  // burnout-nx 0.5.2: Y as F24, a key no gamepad navigation reads (so the window selector above stays off), for the
+  // pages that show a Y or an X prompt (the Jukebox page's X PAUSE / PLAY was unreachable on the console).
+  io.AddKeyEvent(ImGuiKey_F24, (b & kButtonY) != 0);
   // ZL and ZR are digital on Switch.
   const bool zl = (b & kButtonZL) != 0;
   const bool zr = (b & kButtonZR) != 0;
