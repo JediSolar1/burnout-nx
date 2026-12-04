@@ -18,14 +18,37 @@
 // media area beside it shows the song's time and takes three buttons: pause / play, previous and next. The game's
 // player has no "previous": the plugin keeps the songs it chose and, for PREVIOUS, ends the song and answers the
 // game's next question with the earlier one. There is no seek (the player cannot), so none is shown.
+// 0.5.2: the page's panel layout (the list framed on the left, the chosen song's album cover, its names and the player
+// on the right): A plays the chosen song, Y switches it on or off, X pause / play, LB / RB previous / next, ZL the
+// playback mode. Covers are the player's own files, read only when a song is first chosen and kept decoded (a few):
+//   - the game's songs: covers/ea_NN.jpg (or .png) in this mod's folder, NN the game's own song number (00 to 40);
+//   - a custom song: a picture beside it with the same name (Song.jpg / Song.png, as tools/convert_tracks.py writes
+//     from the song's embedded picture), else cover.jpg / folder.jpg / cover.png in its folder.
+// No picture: the host's standalone EA disc (never a claim that a custom song is the game's). The small EA badge on a
+// cover is for the game's own songs only. Nothing is fetched from a network.
 #include <bnx_runtime.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 
 #include "jukebox_core.h"
+
+// The picture decoder (stb_image, public domain; JPEG and PNG only, no files opened by it, size limits below).
+#define STBI_NO_STDIO
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_PNG
+#define STBI_NO_LINEAR
+#define STBI_NO_HDR
+#define STBI_NO_SIMD
+#define STBI_NO_THREAD_LOCALS
+#define STBI_MAX_DIMENSIONS 4096
+#define STBI_ASSERT(x) ((void)0)
+#define STB_IMAGE_STATIC
+#define STB_IMAGE_IMPLEMENTATION
+#include "../../sdk/thirdparty/stb/stb_image.h"
 
 namespace {
 
@@ -61,7 +84,26 @@ struct State {
   // 0.5.1: the songs chosen, the newest last (for PREVIOUS), and the one the next choose() must answer with.
   std::vector<std::string> history;
   std::string force_id;
+  // 0.5.2: the chosen row (BNX_PAGE_HIGHLIGHT), the panel's strings, a short message after a press.
+  int highlight = 0;
+  std::string panel_line[3], panel_note, flash;
+  uint64_t flash_until = 0;
 };
+
+// 0.5.2: decoded covers (the drawing thread's only: view() is their one user, so no lock). The host keeps its own
+// texture per key; these are kept so that the same key always has the same pixels.
+struct Cover {
+  std::string id;
+  uint64_t key = 0;  // 0: no picture for this song
+  uint32_t w = 0, h = 0;
+  std::vector<uint8_t> rgba;
+  uint64_t used = 0;
+};
+std::vector<Cover> g_covers;
+uint64_t g_cover_clock = 0;
+constexpr size_t kCoversKept = 12;
+constexpr uint32_t kCoverSide = 320;          // decoded covers are scaled down to this at most (the host takes 512)
+constexpr size_t kCoverFileMax = 6u << 20;   // a bigger picture file is not read
 State* g = nullptr;
 const BnxHost* H = nullptr;
 
@@ -520,9 +562,150 @@ void PlayerPrevious() {
   bnx::Log(BNX_LOG_INFO, "[jukebox] PREVIOUS: nothing to do (no song is playing)");
 }
 
+// ---- Covers (0.5.2) --------------------------------------------------------------------------------------------------
+
+uint64_t Fnv(const std::string& s) {
+  uint64_t h = 1469598103934665603ull;
+  for (unsigned char c : s) h = (h ^ c) * 1099511628211ull;
+  return h ? h : 1;
+}
+
+// The picture files to try for a song, in order.
+std::vector<std::string> CoverPaths(const std::string& id, const std::string& path, int original) {
+  std::vector<std::string> paths;
+  if (original >= 0) {
+    // (no snprintf: the plugin's C library has no stdio)
+    const std::string name = std::string("covers/ea_") + char('0' + original / 10 % 10) + char('0' + original % 10);
+    paths.push_back(std::string(name) + ".jpg");
+    paths.push_back(std::string(name) + ".png");
+    return paths;
+  }
+  (void)id;
+  const size_t slash = path.find_last_of('/');
+  const size_t dot = path.find_last_of('.');
+  const std::string base = dot != std::string::npos && (slash == std::string::npos || dot > slash) ? path.substr(0, dot) : path;
+  const std::string dir = slash == std::string::npos ? std::string() : path.substr(0, slash + 1);
+  for (const char* ext : {".jpg", ".jpeg", ".png"}) paths.push_back(base + ext);
+  for (const char* name : {"cover.jpg", "folder.jpg", "cover.png", "folder.png", "front.jpg"}) paths.push_back(dir + name);
+  return paths;
+}
+
+// The decoded, scaled-down picture of a song (a miss is kept too, so a song without one costs nothing again).
+const Cover& CoverFor(const std::string& id, const std::string& path, int original) {
+  ++g_cover_clock;
+  for (auto& c : g_covers)
+    if (c.id == id) {
+      c.used = g_cover_clock;
+      return c;
+    }
+  if (g_covers.size() >= kCoversKept) {  // the least recently used goes (its key is not handed out again: see Fnv)
+    auto old = std::min_element(g_covers.begin(), g_covers.end(), [](const Cover& a, const Cover& b) { return a.used < b.used; });
+    g_covers.erase(old);
+  }
+  Cover c;
+  c.id = id;
+  c.used = g_cover_clock;
+  for (const std::string& file : CoverPaths(id, path, original)) {
+    void* data = nullptr;
+    size_t size = 0;
+    if (!H->file_read(H, file.c_str(), &data, &size) || !data) continue;
+    int w = 0, h = 0, comp = 0;
+    uint8_t* px = nullptr;
+    if (size > 0 && size <= kCoverFileMax &&
+        stbi_info_from_memory(static_cast<const stbi_uc*>(data), int(size), &w, &h, &comp) && w > 0 && h > 0 &&
+        w <= 4096 && h <= 4096)
+      px = stbi_load_from_memory(static_cast<const stbi_uc*>(data), int(size), &w, &h, &comp, 4);
+    H->free(H, data);
+    if (!px) {
+      bnx::Log(BNX_LOG_WARN, "[jukebox] cover %s could not be read (%s): the EA placeholder is shown", file.c_str(),
+               stbi_failure_reason() ? stbi_failure_reason() : "too big or not a picture");
+      continue;
+    }
+    // Scaled down by area (box filter) to kCoverSide at most.
+    const uint32_t side = uint32_t(std::max(w, h));
+    const uint32_t ow = side > kCoverSide ? std::max(1u, uint32_t(uint64_t(w) * kCoverSide / side)) : uint32_t(w);
+    const uint32_t oh = side > kCoverSide ? std::max(1u, uint32_t(uint64_t(h) * kCoverSide / side)) : uint32_t(h);
+    c.rgba.assign(size_t(ow) * oh * 4, 0);
+    for (uint32_t y = 0; y < oh; ++y) {
+      const uint32_t y0 = y * uint32_t(h) / oh, y1 = std::max(y0 + 1, (y + 1) * uint32_t(h) / oh);
+      for (uint32_t x = 0; x < ow; ++x) {
+        const uint32_t x0 = x * uint32_t(w) / ow, x1 = std::max(x0 + 1, (x + 1) * uint32_t(w) / ow);
+        uint32_t sum[4] = {};
+        for (uint32_t sy = y0; sy < y1; ++sy)
+          for (uint32_t sx = x0; sx < x1; ++sx)
+            for (int k = 0; k < 4; ++k) sum[k] += px[(size_t(sy) * uint32_t(w) + sx) * 4 + k];
+        const uint32_t n = (y1 - y0) * (x1 - x0);
+        for (int k = 0; k < 4; ++k) c.rgba[(size_t(y) * ow + x) * 4 + k] = uint8_t(sum[k] / n);
+      }
+    }
+    stbi_image_free(px);
+    c.w = ow;
+    c.h = oh;
+    c.key = Fnv(id + "|" + file + "|" + std::to_string(size));
+    bnx::Log(BNX_LOG_INFO, "[jukebox] cover for %s: %s (%dx%d, shown %ux%u)", id.c_str(), file.c_str(), w, h, ow, oh);
+    break;
+  }
+  g_covers.push_back(std::move(c));
+  return g_covers.back();
+}
+
+void Flash(const std::string& text) {  // under g->mutex
+  g->flash = text;
+  g->flash_until = H->time_ms(H) + 4000;
+}
+
+// A: the chosen song now (the song playing ends and the game's next question is answered with it, as PREVIOUS does).
+void PlaySong(const std::string& id) {
+  {
+    bnx::Lock lock(g->mutex);
+    const jb::Track* t = g->jukebox.Find(id);
+    if (!t) return;
+    if (!t->valid) {
+      Flash("This song cannot be played (see the log).");
+      return;
+    }
+    if (!t->enabled) {
+      Flash("This song is switched OFF: press Y to switch it on first.");
+      return;
+    }
+    g->force_id = id;
+  }
+  if (HasPlayer() && H->music_control(H, BNX_MUSIC_NEXT)) {
+    bnx::Log(BNX_LOG_INFO, "[jukebox] PLAY SONG: %s next", id.c_str());
+    return;
+  }
+  bnx::Lock lock(g->mutex);  // nothing playing now: it is the next song the game starts
+  Flash("No song is playing now: this one starts with the game's next song.");
+  bnx::Log(BNX_LOG_INFO, "[jukebox] PLAY SONG: %s at the game's next song (nothing is playing)", id.c_str());
+}
+
 // ---- The JUKEBOX page --------------------------------------------------------------------------------------------------
 
+void PageViewLocked(BnxPageView* out, const Cover* cover);
+
 void PageView(void*, BnxPageView* out) {
+  // 0.5.2: the cover of the song the panel shows, read outside the lock (its file is read once, on this thread).
+  std::string cover_id, cover_path;
+  int cover_original = -1;
+  {
+    bnx::Lock lock(g->mutex);
+    const auto& tracks = g->jukebox.tracks();
+    const jb::Track* shown = nullptr;
+    if (g->highlight >= 0 && g->highlight < int(tracks.size())) shown = &tracks[size_t(g->highlight)];
+    else
+      for (const auto& t : tracks)
+        if ((g->playing || g->paused) && t.id == g->jukebox.current()) shown = &t;
+    if (shown) {
+      cover_id = shown->id;
+      cover_path = shown->path;
+      cover_original = shown->source == jb::Source::kOriginal ? shown->original : -1;
+    }
+  }
+  const Cover* cover = cover_id.empty() ? nullptr : &CoverFor(cover_id, cover_path, cover_original);
+  PageViewLocked(out, cover);
+}
+
+void PageViewLocked(BnxPageView* out, const Cover* cover) {
   bnx::Lock lock(g->mutex);
   const auto& tracks = g->jukebox.tracks();
   const jb::Mode mode = g->jukebox.mode();
@@ -629,6 +812,41 @@ void PageView(void*, BnxPageView* out) {
     if (song) g->card_corner = nullptr;  // the state is in the media area
     out->card.corner = g->card_corner;
   }
+
+  // 0.5.2: the panel layout. The panel shows the chosen song (its cover, its names); when another song is the one
+  // heard, the heading says SELECTED and the note names the song playing, so the two are never confused.
+  out->layout = BNX_PAGE_LAYOUT_PANEL;
+  out->row_action = "PLAY SONG";
+  out->alt_button = "Y";
+  out->alt_action = "ON / OFF";
+  const jb::Track* shown = nullptr;
+  if (g->highlight >= 0 && g->highlight < int(tracks.size())) shown = &tracks[size_t(g->highlight)];
+  else shown = now;
+  BnxPagePanel& p = out->panel;
+  p.show = 1;
+  p.heading = !shown || shown == now ? "NOW PLAYING" : "SELECTED";
+  g->panel_note.clear();
+  if (shown) {
+    p.source = shown->source == jb::Source::kCustom ? "CUSTOM" : "EA TRAX";
+    g->panel_line[0] = shown->artist;
+    g->panel_line[1] = shown->title;
+    g->panel_line[2] = shown->album == jb::kUnknownAlbum ? std::string() : shown->album;
+    for (int k = 0; k < 3; ++k) p.line[k] = g->panel_line[k].c_str();
+    if (now && shown != now) g->panel_note = "NOW PLAYING: " + Upper(now->artist) + " / " + Upper(now->title);
+    else if (!now) g->panel_note = g->parked ? "NOTHING TO PLAY IN THIS MODE" : "NO SONG IS PLAYING";
+  } else {
+    g->panel_line[0] = g->parked ? "Nothing to play in this mode" : "No song playing";
+    p.line[0] = g->panel_line[0].c_str();
+  }
+  if (!g->flash.empty() && H->time_ms(H) < g->flash_until) g->panel_note = g->flash;
+  p.note = g->panel_note.empty() ? nullptr : g->panel_note.c_str();
+  if (cover && shown && cover->id == shown->id && cover->key && !cover->rgba.empty()) {
+    p.art_key = cover->key;
+    p.art_width = cover->w;
+    p.art_height = cover->h;
+    p.art_rgba = cover->rgba.data();
+    p.art_badge = shown->source == jb::Source::kOriginal ? 1 : 0;  // the game's own songs only
+  }
 }
 
 void PageRow(void*, uint32_t index, BnxPageRow* out) {
@@ -643,6 +861,11 @@ void PageRow(void*, uint32_t index, BnxPageRow* out) {
 
 void PageEvent(void*, uint32_t event, uint32_t index) {
   if (event == BNX_PAGE_OPENED || event == BNX_PAGE_CLOSED) return;
+  if (event == BNX_PAGE_HIGHLIGHT) {  // 0.5.2: the panel shows this row's song (a footer row: the song playing)
+    bnx::Lock lock(g->mutex);
+    g->highlight = int(index) < g->songs ? int(index) : -1;
+    return;
+  }
   if (event == BNX_PAGE_BUTTON) {  // 0.5.1: the media area's buttons, from any row
     if (index == 0) PlayerPauseToggle();
     else if (index == 1) PlayerPrevious();
@@ -670,7 +893,9 @@ void PageEvent(void*, uint32_t event, uint32_t index) {
   } else if (row == songs + 1) {  // RESCAN
     if (event == BNX_PAGE_ACTIVATE) Rescan();
   } else if (row < songs && event == BNX_PAGE_ACTIVATE && !id.empty()) {
-    ToggleSong(id);
+    PlaySong(id);  // 0.5.2: A plays the chosen song (choosing alone never starts one)
+  } else if (row < songs && event == BNX_PAGE_ALT && !id.empty()) {
+    ToggleSong(id);  // 0.5.2: Y switches it on or off
   }
 }
 
@@ -712,4 +937,4 @@ void Shutdown() {
 
 }  // namespace
 
-BNX_PLUGIN_DEFINE("jukebox", "Jukebox", "0.5.1", Init, Shutdown)
+BNX_PLUGIN_DEFINE("jukebox", "Jukebox", "0.5.2", Init, Shutdown)

@@ -72,11 +72,14 @@ REXCVAR_DEFINE_INT32(menu_background_opacity, 80, "UI",
 // blur_keys.cpp: the frame cap from the next frame, and the one in force.
 void BlurSetFrameCapLive(int fps);
 int BlurFrameCapNow();
+// renut_engine/FPS.cpp (burnout-nx 0.5.2): the FPS overlay shown or hidden from the next frame.
+void BurnoutSetFpsCounterShown(bool shown);
 
 namespace blur {
 
 // banjo-nx (2026-11-19): a game's own Settings rows (game_menu.h, SetGameMenuRows).
 static GameMenuRowsHook g_game_rows = nullptr;
+static GameMenuDialog* g_instance = nullptr;  // burnout-nx 0.5.2: GameMenuDialog::Instance
 void SetGameMenuRows(GameMenuRowsHook hook) { g_game_rows = hook; }
 
 namespace {
@@ -442,6 +445,18 @@ std::vector<Setting> MakeSettings(const std::string& file) {
   // blur-nx (2026-11-18, the user: "make 4 core mode an option ... on by default and a warning that it is highly
   // reccomended to be left on").
   add(T_FOURCORE, "four_core_mode", true, on_off(), 0, Tr(H_FOURCORE));
+  // burnout-nx 0.5.2 (the owner: "an FPS COUNTER ON/OFF option"): banjo_show_fps, live both ways (the counter's own
+  // measurement runs whatever this says; only its drawing is switched). English only: the table has no row for it.
+  if (rex::cvar::GetFlagInfo("banjo_show_fps")) {
+    Setting x;
+    x.label = "FPS counter";
+    x.key = "banjo_show_fps";
+    x.choices = on_off();
+    x.default_choice = 0;  // the key's own default (true); the release files write false
+    x.help = "Shows the frames per second in the top-left corner, in the menus and in the race. It changes at once and "
+             "is kept in the settings file for the next start.";
+    s.push_back(std::move(x));
+  }
   add(T_XBOXLAYOUT, "input_xbox_layout", false, on_off(), 0, Tr(H_XBOXLAYOUT));
   add(T_SIDEWAYS, "input_joycon_sideways", false, on_off(), 0, Tr(H_SIDEWAYS));
   add(T_SIDEWAYS_STICK, "input_joycon_sideways_stick", false, on_off(), 0, Tr(H_SIDEWAYS_STICK));
@@ -689,9 +704,36 @@ GameMenuDialog::GameMenuDialog(rex::ui::ImGuiDrawer* drawer, std::filesystem::pa
       immediate_drawer_(std::move(immediate_drawer)) {
   rex::ui::RegisterBind("bind_game_menu", "F8", "Open or close the game menu (A+B+X+Y+L+R on the Switch)",
                         [this] { Toggle(); });
+  g_instance = this;
+}
+
+GameMenuDialog* GameMenuDialog::Instance() { return g_instance; }
+
+// burnout-nx 0.5.2: the CONFIGURATION page's access to the Settings rows (game_menu.h).
+std::vector<GameMenuDialog::Setting>* GameMenuDialog::ConfigBegin() {
+  const int lang = UiLanguage();
+  if (!loaded_ || lang != g_lang) {
+    g_lang = lang;
+    if (loaded_)
+      Relabel();
+  }
+  LoadValues();
+  return &settings_;
+}
+void GameMenuDialog::ConfigChange(size_t row, int step) {
+  if (row < settings_.size())
+    Change(settings_[row], step);
+}
+void GameMenuDialog::ConfigEnd() {
+  for (Setting& s : settings_)
+    if (s.apply_on_close && s.dirty)
+      Apply(s);
+  Save();
 }
 
 GameMenuDialog::~GameMenuDialog() {
+  if (g_instance == this)
+    g_instance = nullptr;
   rex::ui::UnregisterBind("bind_game_menu");
   if (state_ != State::kClosed)
     rex::ui::SetGameInputBlocked(false);
@@ -700,6 +742,7 @@ GameMenuDialog::~GameMenuDialog() {
 void GameMenuDialog::Toggle() {
   if (state_ == State::kClosed) {
     from_game_ = false;
+    controls_only_ = false;
     Open();
   } else if (state_ == State::kOpening || state_ == State::kOpen) {
     BeginClose();
@@ -833,6 +876,11 @@ void GameMenuDialog::Apply(Setting& s) {
     imgui_drawer()->RequestFontRebuild();
     return;
   }
+  if (s.key == "banjo_show_fps") {  // burnout-nx 0.5.2: the overlay's switch too (it reads its own, not the key)
+    rex::cvar::SetFlagByName(s.key, c.raw);
+    BurnoutSetFpsCounterShown(c.raw == "true");
+    return;
+  }
   if (s.key == "input_menu_combo") {  // the driver's own copy (the key's string is read at start only), and the key
     rex::cvar::SetFlagByName(s.key, c.raw);  // (the row reads it back at the next opening: the first test showed the old)
 #if REX_PLATFORM_SWITCH
@@ -901,7 +949,8 @@ int GameMenuDialog::RowCount() const {
 
 void GameMenuDialog::OnDraw(ImGuiIO& io) {
   if (const int want = g_game_request.exchange(0)) {
-    tab_ = want == int(GameMenuPage::kAchievements) + 1 ? kAchievements : kSettings;
+    controls_only_ = want == int(GameMenuPage::kControls) + 1;
+    tab_ = want == int(GameMenuPage::kAchievements) + 1 ? kAchievements : controls_only_ ? kP1 : kSettings;
     scroll_to_row_ = true;
     if (state_ == State::kClosed || state_ == State::kClosing) {
       if (state_ == State::kClosing)
@@ -963,10 +1012,17 @@ void GameMenuDialog::OnDraw(ImGuiIO& io) {
       BeginClose();
       return;
     }
+    if (controls_only_) {  // burnout-nx 0.5.2: CONTROLS: P1 to P4 only
+      if (Pressed(ImGuiKey_GamepadL1, ImGuiKey_PageUp, ImGuiKey_None, false))
+        tab_ = kP1 + (tab_ - kP1 + 3) % 4;
+      if (Pressed(ImGuiKey_GamepadR1, ImGuiKey_PageDown, ImGuiKey_None, false))
+        tab_ = kP1 + (tab_ - kP1 + 1) % 4;
+    } else {
     if (Pressed(ImGuiKey_GamepadL1, ImGuiKey_PageUp, ImGuiKey_None, false))
       tab_ = (tab_ + kTabCount - 1) % kTabCount;
     if (Pressed(ImGuiKey_GamepadR1, ImGuiKey_PageDown, ImGuiKey_None, false))
       tab_ = (tab_ + 1) % kTabCount;
+    }
     if (tab_ == kAchievements) {
       // burnout-nx 0.5.0: one ACHIEVEMENTS screen (burnout_mod_pages.cpp). Confirm on this tab closes this menu and
       // opens it, so the overlay and the game's menus show the same thing.

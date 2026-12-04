@@ -15,6 +15,10 @@ namespace banjo::renderdoc { void GameFrame(); }  // me/banjo_renderdoc.cpp (ban
 
 // Port 258: the FPS overlay's "Shown" counter, one tick per image the player sees (renut_engine/display_sync.cpp, port
 // 196; a weak empty one stands in there for a port without this file).
+// burnout-nx 0.5.2: the CONFIGURATION page's FPS COUNTER (game_menu.cpp's Apply): the overlay's own switch, which the
+// overlay reads at every frame (F1 on the PC changes the same one).
+void BurnoutSetFpsCounterShown(bool shown) { fpsManager.showFPS = shown; }
+
 void RenutCountShownFrame() {
     static FPSCounter *const shown_counter = fpsManager.GetCreateCounter("Shown");
     shown_counter->Tick();

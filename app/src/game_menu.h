@@ -50,7 +50,8 @@ ImFont* GameMenuFont(const ImGuiIO& io, float* size);
 // burnout-nx (2026-11-30, 0.4.1): the game's own menus open this one on a tab (their EXTERNAL SETTINGS and
 // ACHIEVEMENTS rows). Any thread; it opens at the next frame, or changes tab when already open. Opened this way, B
 // closes it too (back to the game's menu, its row still chosen) and the game's menus are not drawn under it.
-enum class GameMenuPage { kSettings, kAchievements };
+// 0.5.2: kControls opens it on the P1 tab with L / R going round P1 to P4 only (Pause > Options > CONTROLS).
+enum class GameMenuPage { kSettings, kAchievements, kControls };
 void RequestGameMenu(GameMenuPage page);
 // Whether the menu, opened from a game menu's row, covers the game's menus now (the menus' draw hook asks).
 bool GameMenuCoveringGame();
@@ -68,6 +69,16 @@ class GameMenuDialog : public rex::ui::ImGuiDialog {
   // The F8 bind (the UI thread): opens the menu, or closes it when open.
   void Toggle();
   bool WantsFrame() const override;
+
+  // burnout-nx 0.5.2: the CONFIGURATION page (burnout_mod_pages.cpp) shows and changes the Settings tab's rows through
+  // these, on the UI thread, while this menu is closed. Begin loads the values as an opening of the menu does; Change
+  // is the menu's own Left / Right; End takes the heavy settings and writes the player's file, as a close does.
+  struct Setting;
+  std::vector<Setting>* ConfigBegin();
+  std::vector<Setting>* ConfigRows() { return loaded_ ? &settings_ : nullptr; }  // as they are (each frame)
+  void ConfigChange(size_t row, int step);
+  void ConfigEnd();
+  static GameMenuDialog* Instance();
 
   // One choice of a setting: its text, its value as the key takes it (SetFlagByName) and as the file writes it.
   struct Choice {
@@ -126,6 +137,7 @@ class GameMenuDialog : public rex::ui::ImGuiDialog {
   bool loaded_ = false;
   float row_height_ = 0.0f;
   bool from_game_ = false;   // opened by a game menu's row (RequestGameMenu): B closes it as well
+  bool controls_only_ = false;  // 0.5.2: opened by CONTROLS: the P1 to P4 tabs only
   double opened_at_ = 0.0;   // ImGui time of that opening (game_menu_test_close)
   uint32_t draws_since_open_ = 0;  // port 436: the frames drawn since Open (the log's first and 120th)
 };

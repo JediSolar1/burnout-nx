@@ -28,6 +28,10 @@
  *    BnxPageView, the plate's art and a media area (card_art, player). BnxPageView has no size word: the host hands
  *    view() its own zeroed structure, so a plugin built for 0.5.0 leaves the new fields empty, and a plugin that
  *    writes them must not run on a 0.5.0 host. Such a plugin says host_min = 0.5.1 in its manifest.
+ *  - 0.5.2 added, at the end of BnxPageView, the panel layout (layout, row_action, alt_button, alt_action, panel) and
+ *    two events (BNX_PAGE_HIGHLIGHT, BNX_PAGE_ALT). The same rule: a plugin that writes them says host_min = 0.5.2;
+ *    a 0.5.1 plugin on a 0.5.2 host leaves them zero and gets the 0.5.1 picture. A plugin page is no longer a row of
+ *    the game's menus: it opens from MODS > the mod > A (MOD OPTIONS); menu_label is kept for older hosts.
  */
 #ifndef BNX_PLUGIN_H
 #define BNX_PLUGIN_H
@@ -148,6 +152,25 @@ typedef struct BnxPagePlayer {
 
 enum { BNX_CARD_ART_PLAIN = 0, BNX_CARD_ART_TRAX = 1 };
 
+/* 0.5.2: the right-hand panel of BNX_PAGE_LAYOUT_PANEL: a heading strip, a picture, a source word and three lines,
+ * the player (BnxPagePlayer) under them, and one line of note.
+ * The picture: art_key names it (0: no picture: the host draws its placeholder, the game's EA disc). When the host
+ * has no texture for a key yet it reads art_rgba (art_width x art_height x 4 bytes, RGBA, 512 x 512 at most) during
+ * this view() call only, and keeps the texture under that key; a key is never read twice, so a plugin hands the
+ * same pixels under the same key every time. art_badge: the small EA badge at the picture's bottom left. */
+enum { BNX_PAGE_LAYOUT_LIST = 0, BNX_PAGE_LAYOUT_PANEL = 1 };
+typedef struct BnxPagePanel {
+  uint32_t show;
+  const char* heading;  /* "NOW PLAYING", "SELECTED" */
+  const char* source;   /* "EA TRAX", "CUSTOM" */
+  const char* line[3];  /* artist, song, album */
+  const char* note;     /* one line under the player ("NOW PLAYING: ..."), or NULL */
+  uint64_t art_key;
+  uint32_t art_width, art_height;
+  const uint8_t* art_rgba;
+  uint32_t art_badge;
+} BnxPagePanel;
+
 typedef struct BnxPageView {
   const char* heading_text; /* the three column headings (NULL: none) */
   const char* heading_tag;
@@ -163,11 +186,20 @@ typedef struct BnxPageView {
   uint32_t card_art;     /* BNX_CARD_ART_TRAX: the plate is drawn with the game's own EA TRAX plate where the
                             player's game files give it (else the plain plate, as BNX_CARD_ART_PLAIN) */
   BnxPagePlayer player;
+  /* -- 0.5.2 (host_min = 0.5.2 for a plugin that writes these) -- */
+  uint32_t layout;          /* BNX_PAGE_LAYOUT_PANEL: the list in a frame on the left, the panel (BnxPagePanel) on the
+                               right, the prompts in a bar at the bottom. 0: the 0.5.1 picture (plate bottom left). */
+  const char* row_action;   /* A's prompt on a list row ("PLAY SONG"); NULL: "CHANGE" */
+  const char* alt_button;   /* a second action on the chosen list row ("Y"), sent as BNX_PAGE_ALT; NULL: none */
+  const char* alt_action;   /* its prompt ("ON / OFF") */
+  BnxPagePanel panel;
 } BnxPageView;
 
 enum { BNX_PAGE_ACTIVATE = 1, BNX_PAGE_LEFT = 2, BNX_PAGE_RIGHT = 3, BNX_PAGE_SHORTCUT = 4, BNX_PAGE_OPENED = 5,
        BNX_PAGE_CLOSED = 6,
-       BNX_PAGE_BUTTON = 7 /* 0.5.1: index is the BnxPagePlayer button's (0 to 2), not a row */ };
+       BNX_PAGE_BUTTON = 7, /* 0.5.1: index is the BnxPagePlayer button's (0 to 2), not a row */
+       BNX_PAGE_HIGHLIGHT = 8, /* 0.5.2: the chosen row is now `index` (sent at the opening and at every move) */
+       BNX_PAGE_ALT = 9        /* 0.5.2: alt_button on the chosen row */ };
 
 /* A page. The host draws it and owns the pad while it is open; the plugin only describes it. All three callbacks
  * come on the host's drawing thread. The strings a callback hands out must stay valid until the next call of any

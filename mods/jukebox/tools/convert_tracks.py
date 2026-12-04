@@ -199,6 +199,18 @@ def main():
             os.remove(tmp)
             print("FAILED  %s: %s" % (rel, problem)); failed += 1; continue
         os.replace(tmp, out)
+        # 0.5.2: the song's embedded picture (its attached cover), if any, beside it as Song.jpg: the Jukebox shows it.
+        # An existing picture is kept unless --overwrite. No picture: the Jukebox shows its EA placeholder.
+        cover = os.path.splitext(out)[0] + ".jpg"
+        if a.overwrite or not os.path.exists(cover):
+            r = run([ffmpeg, "-v", "error", "-y", "-i", src, "-an", "-map", "0:v:0?", "-frames:v", "1",
+                     "-vf", "scale='min(512,iw)':'min(512,ih)':force_original_aspect_ratio=decrease", "-q:v", "3",
+                     cover + ".part.jpg"])
+            if r.returncode == 0 and os.path.exists(cover + ".part.jpg") and os.path.getsize(cover + ".part.jpg") > 0:
+                os.replace(cover + ".part.jpg", cover)
+                print("        cover: %s" % os.path.relpath(cover, out_root))
+            elif os.path.exists(cover + ".part.jpg"):
+                os.remove(cover + ".part.jpg")
         tags = info["tags"]
         print("ok      %s -> %s\n        %s; %s / %s / %s; %.2f s" % (
             rel, os.path.relpath(out, out_root), why, tags.get("artist", "?"), tags.get("title", "?"),

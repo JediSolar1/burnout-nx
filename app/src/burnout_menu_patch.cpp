@@ -92,6 +92,12 @@ constexpr uint32_t kAchievementsFrontOption = 19015;
 // reason (the page's heading, and the background the front end keeps behind it).
 constexpr uint32_t kModsFrontOption = 19016;
 constexpr uint32_t kPluginFrontOption = 19030;
+// 0.5.2: MODS, CONFIGURATION, ACHIEVEMENTS, CONTROLS in both menus; no plugin rows (a plugin's page opens from MODS).
+// CONFIGURATION takes EXTERNAL SETTINGS' number in Pause (19012).
+constexpr uint32_t kConfigOption = kExternalSettingsOption;
+constexpr uint32_t kControlsOption = 19014;
+constexpr uint32_t kConfigFrontOption = 19017;
+constexpr uint32_t kControlsFrontOption = 19018;
 constexpr float kRowX = 217.8f;  // the pause menu's buttons' x
 
 uint32_t U32(const std::vector<uint8_t>& b, size_t o) {
@@ -817,7 +823,8 @@ std::unique_ptr<PlateArt> ReadPlate(rex::filesystem::HostPathDevice* device, con
   throw Fail{"no EATrax texture"};
 }
 
-constexpr int kPatchVersion = 7;  // 0.4.1: constants in walk order; four rows; Driver Details > Settings.
+constexpr int kPatchVersion = 8;  // 0.4.1: constants in walk order; four rows; Driver Details > Settings.
+                                  // 8 (0.5.2): MODS, CONFIGURATION, ACHIEVEMENTS, CONTROLS; no plugin rows
                                   // 0.5.1 (7): Driver Details > Settings has JUKEBOX and MODS too (its package moves).
                                   // 6 (0.5.1): Driver Details > Settings has the plugins' rows and MODS
                                   // 5 (0.5.0): Driver Details' ACHIEVEMENTS row has its own number
@@ -860,6 +867,7 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
   std::vector<Row> pause_rows, front_rows;
   std::string plugin_labels;
   for (const rex::filesystem::ModInfo& mod : rex::filesystem::ListMods()) {
+    if (kPatchVersion >= 8) break;  // 0.5.2: no plugin rows (MODS > the mod > A opens its page)
     if (!mod.running || !mod.plugin || mod.menu_label.empty()) continue;
     if (PluginRows().size() >= kPluginRowsMax) {
       REXLOG_WARN("[menu] no room for a row for '{}': {} plugin rows at most", mod.id, kPluginRowsMax);
@@ -879,8 +887,10 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
   if (front_rows.size() + 2 > 4) front_spec.gap = 120.0f / float(front_rows.size() + 1);
   if (!front_rows.empty()) front_spec.more_room = 0x1000;  // more than the two rows of 0.5.0: see PatchMenu
   for (auto* rows : {&pause_rows, &front_rows}) {
-    rows->push_back({"btn_external_settings", "EXTERNAL SETTINGS", kExternalSettingsOption});
-    rows->push_back({"btn_achievements", "ACHIEVEMENTS", rows == &front_rows ? kAchievementsFrontOption : kAchievementsOption});
+    const bool front = rows == &front_rows;
+    rows->push_back({"btn_external_settings", "CONFIGURATION", front ? kConfigFrontOption : kConfigOption});
+    rows->push_back({"btn_achievements", "ACHIEVEMENTS", front ? kAchievementsFrontOption : kAchievementsOption});
+    rows->push_back({"btn_controls", "CONTROLS", front ? kControlsFrontOption : kControlsOption});
   }
   struct Job {
     const char* bundle;
@@ -999,8 +1009,8 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
     std::ofstream s(stamp_path, std::ios::binary | std::ios::trunc);  // last: a cut-short run makes them again
     s << stamp;
   }
-  REXLOG_INFO("[menu] menus patched (version {}): Pause > Options {}MODS, EXTERNAL SETTINGS, ACHIEVEMENTS; Driver "
-              "Details > Settings {}MODS, EXTERNAL SETTINGS, ACHIEVEMENTS; {} bundle(s)",
+  REXLOG_INFO("[menu] menus patched (version {}): Pause > Options {}MODS, CONFIGURATION, ACHIEVEMENTS, CONTROLS; "
+              "Driver Details > Settings {}MODS, CONFIGURATION, ACHIEVEMENTS, CONTROLS; {} bundle(s)",
               kPatchVersion, plugin_labels, plugin_labels, made);
   return root;
 }
@@ -1045,9 +1055,19 @@ REX_HOOK_RAW(sub_821EC580) {
                                                                     ? burnout::mod_pages::From::kDriverDetails
                                                                     : burnout::mod_pages::From::kPause);
       return;
-    case mp::kExternalSettingsOption:
-      REXLOG_INFO("[menu] EXTERNAL SETTINGS chosen");
-      blur::RequestGameMenu(blur::GameMenuPage::kSettings);
+    case mp::kConfigOption:
+    case mp::kConfigFrontOption:
+      // 0.5.2: the port's CONFIGURATION page in the game's manner (was EXTERNAL SETTINGS: the green game menu).
+      REXLOG_INFO("[menu] CONFIGURATION chosen ({})", option == mp::kConfigFrontOption ? "Driver Details" : "Pause");
+      burnout::mod_pages::Open(burnout::mod_pages::Page::kConfig, option == mp::kConfigFrontOption
+                                                                      ? burnout::mod_pages::From::kDriverDetails
+                                                                      : burnout::mod_pages::From::kPause);
+      return;
+    case mp::kControlsOption:
+    case mp::kControlsFrontOption:
+      // 0.5.2: the players' button maps (the game menu's P1 to P4 tabs, the working ones since 0.1).
+      REXLOG_INFO("[menu] CONTROLS chosen ({})", option == mp::kControlsFrontOption ? "Driver Details" : "Pause");
+      blur::RequestGameMenu(blur::GameMenuPage::kControls);
       return;
     case mp::kAchievementsOption:
     case mp::kAchievementsFrontOption:

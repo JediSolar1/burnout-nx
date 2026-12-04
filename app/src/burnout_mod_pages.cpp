@@ -46,7 +46,7 @@ REXCVAR_DEFINE_STRING(mod_pages_test_keys, "", "Burnout/Mods",
                       "Empty: the pad only");
 REXCVAR_DEFINE_STRING(mod_pages_test_open, "", "Burnout/Mods",
                       "Test runs only: a page opened by itself 20 s after the start, with no menu: 'mods', or a "
-                      "plugin's id ('jukebox'), or 'achievements'. Empty: pages open from the game's menus only");
+                      "plugin's id ('jukebox'), or 'achievements', 'config' or 'controls'. Empty: pages open from the game's menus only");
 REXCVAR_DEFINE_INT32(mod_pages_test_open_at, 20, "Burnout/Mods",
                      "Test runs only: the second mod_pages_test_open opens its page (20; later to have the front end "
                      "behind the page instead of the opening movies)");
@@ -87,7 +87,45 @@ struct PluginView {
   uint32_t elapsed_ms = 0, duration_ms = 0;
   double read_time = 0.0;  // when elapsed_ms was read (the time runs on between two readings)
   std::string player_state, player_button[3], player_action[3];
+  // 0.5.2: the panel layout (BnxPageView.layout and what follows it)
+  uint32_t layout = 0;
+  std::string row_action, alt_button, alt_action;
+  bool panel_show = false;
+  std::string panel_heading, panel_source, panel_line[3], panel_note;
+  uint64_t art_key = 0;
+  bool art_badge = false;
 };
+
+// 0.5.2: a page's pictures (the Jukebox's album covers), made once per key and kept; six at most, the oldest unused
+// one given up for a new one (never one drawn in the last second: the GPU may still read it).
+struct ArtTexture {
+  uint64_t key = 0;
+  std::unique_ptr<rex::ui::ImmediateTexture> tex;
+  double used = 0.0;
+};
+constexpr size_t kArtTextures = 6;
+constexpr uint32_t kArtMaxSide = 512;
+
+// 0.5.2: the CONFIGURATION page's rows: the game menu's Settings rows with these keys, in the menu's order. The others
+// (rumble, the Xbox layout, the menu's look and buttons, the Joy-Con keys) stay in the game menu and in the file.
+const char* const kConfigKeys[] = {"language", "frame_cap", "banjo_renut_render_height_handheld",
+                                   "banjo_renut_dynamic_resolution_handheld", "banjo_renut_render_height_docked",
+                                   "banjo_renut_dynamic_resolution_docked", "ssasr_brightness", "banjo_renut_smaa",
+                                   "msaa_level", "four_core_mode", "banjo_show_fps"};
+// The concept's names for them (upper case, as the game's menus).
+const char* ConfigLabel(const std::string& key, const std::string& fallback) {
+  static const std::pair<const char*, const char*> kNames[] = {
+      {"language", "LANGUAGE"}, {"frame_cap", "FRAMERATE CAP"},
+      {"banjo_renut_render_height_handheld", "FIXED HANDHELD RESOLUTION"},
+      {"banjo_renut_dynamic_resolution_handheld", "HANDHELD DYNAMIC RESOLUTION"},
+      {"banjo_renut_render_height_docked", "FIXED DOCKED RESOLUTION"},
+      {"banjo_renut_dynamic_resolution_docked", "DOCKED DYNAMIC RESOLUTION"}, {"ssasr_brightness", "BRIGHTNESS"},
+      {"banjo_renut_smaa", "SMAA"}, {"msaa_level", "MSAA"}, {"four_core_mode", "4-CORE MODE"},
+      {"banjo_show_fps", "FPS COUNTER"}};
+  for (const auto& [k, n] : kNames)
+    if (key == k) return n;
+  return fallback.c_str();
+}
 
 ImGuiKey ButtonKey(const std::string& name) {
   return name == "LT" ? ImGuiKey_GamepadL2 : name == "RT" ? ImGuiKey_GamepadR2 : name == "LB" ? ImGuiKey_GamepadL1
@@ -361,6 +399,15 @@ struct ModPagesDialog::State {
   std::unique_ptr<rex::ui::ImmediateTexture> plate;
   bool plate_tried = false;
   std::unique_ptr<rex::ui::AchievementIconCache> ach_icons;  // the achievements' own pictures (made once, kept)
+  // 0.5.2: a plugin's page opened from MODS (its A, MOD OPTIONS) goes back to MODS, on the same row.
+  bool plugin_from_mods = false;
+  int mods_return_row = 0;
+  int last_highlight = -1;    // the row the plugin was last told of (BNX_PAGE_HIGHLIGHT)
+  double keys_start = 0.0;    // mod_pages_test_keys' clock (from the first page of an opening)
+  std::vector<ArtTexture> art;
+  // 0.5.2: CONFIGURATION: indexes into the game menu's Settings rows
+  std::vector<size_t> cfg;
+  int cfg_scroll = 0;
 };
 
 ModPagesDialog::ModPagesDialog(rex::ui::ImGuiDrawer* drawer,
@@ -384,6 +431,8 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     const std::string test = REXCVAR_GET(mod_pages_test_open);
     if (test == "mods") Open(Page::kMods, From::kDriverDetails);
     else if (test == "achievements") OpenAchievements(From::kDriverDetails);
+    else if (test == "config") Open(Page::kConfig, From::kDriverDetails);
+    else if (test == "controls") blur::RequestGameMenu(blur::GameMenuPage::kControls);
     else if (!test.empty()) OpenPlugin(test, test, From::kDriverDetails);
   }
   if (const int want = g_request.exchange(0)) {
@@ -403,9 +452,21 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     s.message.clear();
     s.view_time = -10.0;
     s.opened = ImGui::GetTime();
+    s.keys_start = s.opened;
     s.draws_since_open = 0;
     s.test_key = 0;
+    s.plugin_from_mods = false;
+    s.last_highlight = -1;
     if (s.page == Page::kMods) s.mods = rex::filesystem::ListMods();
+    if (s.page == Page::kConfig) {
+      s.cfg.clear();
+      s.cfg_scroll = 0;
+      if (auto* menu = blur::GameMenuDialog::Instance())
+        if (auto* rows = menu->ConfigBegin())
+          for (const char* key : kConfigKeys)
+            for (size_t i = 0; i < rows->size(); ++i)
+              if ((*rows)[i].key == key) s.cfg.push_back(i);
+    }
     s.from = From(g_request_from.load());
     if (s.page == Page::kAchievements) {
       s.ach_tab = 0;
@@ -415,7 +476,9 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     rex::ui::SetGameInputBlocked(true);
     g_open = true;
     REXLOG_INFO("[pages] {} opened", s.page == Page::kPlugin ? s.title
-                                     : s.page == Page::kAchievements ? std::string("ACHIEVEMENTS") : std::string("MODS"));
+                                     : s.page == Page::kAchievements ? std::string("ACHIEVEMENTS")
+                                     : s.page == Page::kConfig ? "CONFIGURATION (" + std::to_string(s.cfg.size()) + " rows)"
+                                                               : std::string("MODS"));
   }
   g_covering.store(s.phase == State::Phase::kOpening || s.phase == State::Phase::kOpen);
   if (s.phase == State::Phase::kClosed) return;
@@ -445,7 +508,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
   g_test_key = 0;
   {
     const std::string keys = REXCVAR_GET(mod_pages_test_keys);
-    if (s.test_key < keys.size() && ImGui::GetTime() - s.opened > 0.8 * double(s.test_key + 1)) {
+    if (s.test_key < keys.size() && ImGui::GetTime() - s.keys_start > 0.8 * double(s.test_key + 1)) {
       g_test_key = keys[s.test_key++];
       REXLOG_INFO("[pages] test key {}", g_test_key);
     }
@@ -477,14 +540,30 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
 
   // ---- The title: the hazard strip, PAUSED, [JUKEBOX] / [MODS] ----
   const float title_y = 60.0f * u;
-  Chevrons(dl, ImVec2(0, title_y + 6 * u), ImVec2(190 * u, title_y + 34 * u));
   const bool ach_page = s.page == Page::kAchievements;
+  if (s.page == Page::kConfig) {
+    // 0.5.2: CONFIGURATION's own heading (the concept's): a yellow band across the top, the name in black.
+    const float by0 = 24 * u, by1 = 84 * u;
+    dl->AddQuadFilled(ImVec2(150 * u, by0), ImVec2(W - 150 * u, by0 + 6 * u), ImVec2(W - 170 * u, by1),
+                      ImVec2(130 * u, by1 - 4 * u), kYellow);
+    for (int k = 0; k < 2; ++k) {  // the slashes at both ends
+      const float lx = 30 * u + float(k) * 50 * u, rx = W - 130 * u + float(k) * 50 * u;
+      dl->AddQuadFilled(ImVec2(lx + 30 * u, by0), ImVec2(lx + 62 * u, by0), ImVec2(lx + 32 * u, by1), ImVec2(lx, by1), kYellow);
+      dl->AddQuadFilled(ImVec2(rx + 30 * u, by0), ImVec2(rx + 62 * u, by0), ImVec2(rx + 32 * u, by1), ImVec2(rx, by1), kYellow);
+    }
+    ItalicText(dl, font, big * 1.15f, ImVec2(170 * u, by0 + (by1 - by0 - big * 1.15f) * 0.5f), kCardInk, "CONFIGURATION");
+    const char* where = s.from == From::kPause ? "PAUSED" : s.from == From::kDriverDetails ? "DRIVER DETAILS" : "";
+    ItalicText(dl, font, small_sz, ImVec2(W - 190 * u - TextW(font, small_sz, where), by0 + (by1 - by0 - small_sz) * 0.5f),
+               kCardInk, where);
+  } else {
+  Chevrons(dl, ImVec2(0, title_y + 6 * u), ImVec2(190 * u, title_y + 34 * u));
   ItalicText(dl, font, big, ImVec2(205 * u, title_y), kWhite,
              s.from == From::kPause ? "PAUSED" : s.from == From::kDriverDetails ? "DRIVER DETAILS" : "BURNOUT REVENGE");
   ItalicText(dl, font, mid, ImVec2(215 * u, title_y + big + 2 * u), kYellow,
              s.page == Page::kPlugin ? s.title : ach_page ? std::string("[ACHIEVEMENTS]") : std::string("[MODS]"));
   dl->AddLine(ImVec2(205 * u, title_y + big + mid + 10 * u), ImVec2(W * 0.55f, title_y + big + mid + 4 * u),
               kBlack, 5.0f * u);
+  }
 
   // The pad is the page's while it is open, unless the game menu (A+B+X+Y+L+R) is up over it.
   const bool open = s.phase == State::Phase::kOpen && !blur::GameMenuShown();
@@ -554,6 +633,38 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
           v.player_action[k] = text(view.player.action[k]);
           v.player_dim[k] = view.player.dim[k] != 0;
         }
+        // 0.5.2: the panel layout; the picture is made into a texture now, while its pixels are valid.
+        v.layout = view.layout;
+        v.row_action = text(view.row_action);
+        v.alt_button = text(view.alt_button);
+        v.alt_action = text(view.alt_action);
+        v.panel_show = view.panel.show != 0;
+        v.panel_heading = text(view.panel.heading);
+        v.panel_source = text(view.panel.source);
+        for (int k = 0; k < 3; ++k) v.panel_line[k] = text(view.panel.line[k]);
+        v.panel_note = text(view.panel.note);
+        v.art_key = view.panel.art_key;
+        v.art_badge = view.panel.art_badge != 0;
+        if (v.art_key) {
+          auto it = std::find_if(s.art.begin(), s.art.end(), [&](const ArtTexture& a) { return a.key == v.art_key; });
+          const bool fits = view.panel.art_rgba && view.panel.art_width && view.panel.art_height &&
+                            view.panel.art_width <= kArtMaxSide && view.panel.art_height <= kArtMaxSide;
+          rex::ui::ImmediateDrawer* idraw = immediate_drawer_ ? immediate_drawer_() : nullptr;
+          if (it == s.art.end() && fits && idraw) {
+            if (s.art.size() >= kArtTextures) {  // give up the oldest one not drawn in the last second
+              auto old = std::min_element(s.art.begin(), s.art.end(), [](const ArtTexture& a, const ArtTexture& b) { return a.used < b.used; });
+              if (old != s.art.end() && now - old->used > 1.0) s.art.erase(old);
+            }
+            if (s.art.size() < kArtTextures) {
+              ArtTexture a;
+              a.key = v.art_key;
+              a.used = now;
+              a.tex = idraw->CreateTexture(view.panel.art_width, view.panel.art_height,
+                                           rex::ui::ImmediateTextureFilter::kLinear, false, view.panel.art_rgba);
+              if (a.tex) s.art.push_back(std::move(a));
+            }
+          }
+        }
         v.list = int(std::min<uint32_t>(view.rows, 4096));
         v.footers = int(std::min<uint32_t>(view.footers, 6));
         v.rows.assign(size_t(v.list + v.footers), {});
@@ -573,9 +684,24 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
           for (int k = 0; k < 3 && media < 0; ++k)
             if (const ImGuiKey key = ButtonKey(v.player_button[k]); key != ImGuiKey_None && Pressed(key, ImGuiKey_None, false))
               media = k;
+        const ImGuiKey alt = ButtonKey(v.alt_button);
         if (Pressed(back, ImGuiKey_Escape, false)) {
-          s.phase = State::Phase::kClosing;
           page.event(page.user, BNX_PAGE_CLOSED, 0);
+          if (s.plugin_from_mods) {  // 0.5.2: back to MODS, its row chosen again (the buttons up first)
+            s.page = Page::kMods;
+            s.phase = State::Phase::kOpening;
+            s.mods = rex::filesystem::ListMods();
+            s.row = std::clamp(s.mods_return_row, 0, std::max(0, int(s.mods.size()) - 1));
+            s.plugin_from_mods = false;
+            s.message.clear();
+            REXLOG_INFO("[pages] {}: back to MODS", s.plugin);
+          } else {
+            s.phase = State::Phase::kClosing;
+          }
+        } else if (alt != ImGuiKey_None && s.row < songs && Pressed(alt, ImGuiKey_None, false)) {
+          page.event(page.user, BNX_PAGE_ALT, uint32_t(s.row));  // 0.5.2: Y on a list row (ON / OFF)
+          s.view_time = -10.0;
+          REXLOG_INFO("[pages] {}: {} on row {}", s.plugin, v.alt_button, s.row);
         } else if (media >= 0) {
           page.event(page.user, BNX_PAGE_BUTTON, uint32_t(media));
           s.view_time = -10.0;  // read again next frame
@@ -598,7 +724,208 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
             REXLOG_INFO("[pages] {}: event {} on row {}", s.plugin, event, s.row);
           }
         }
+        // 0.5.2: the plugin is told which row is chosen (the panel shows that song), at the opening and at each move.
+        if (s.page == Page::kPlugin && s.row != s.last_highlight) {
+          s.last_highlight = s.row;
+          page.event(page.user, BNX_PAGE_HIGHLIGHT, uint32_t(s.row));
+          s.view_time = -10.0;
+        }
       }
+      if (s.page != Page::kPlugin) {  // went back to MODS: drawn from the next frame
+        ImGui::End();
+        return;
+      }
+      if (v.layout == BNX_PAGE_LAYOUT_PANEL) {
+        // ---- 0.5.2: the panel layout (concepts 03 and 05): the list framed on the left, the panel on the right, the
+        // prompts in a bar under both (drawn with the other pages' prompts below) ----
+        if (!s.plate_tried) {
+          s.plate_tried = true;
+          const auto* art = burnout::menu_patch::TraxPlate();
+          rex::ui::ImmediateDrawer* idraw = immediate_drawer_ ? immediate_drawer_() : nullptr;
+          if (art && idraw)
+            s.plate = idraw->CreateTexture(art->width, art->height, rex::ui::ImmediateTextureFilter::kLinear, false,
+                                           art->rgba.data());
+          REXLOG_INFO("[pages] the game's EA disc (EA TRAX plate) {}", s.plate ? "in use" : "not available: a drawn disc");
+        }
+        const ImTextureID plate_tex = s.plate ? reinterpret_cast<ImTextureID>(s.plate.get()) : ImTextureID{};
+        // The game's own EA disc (its EA TRAX plate's), else a drawn one.
+        const auto ea_disc = [&](ImVec2 a, float d) {
+          if (plate_tex) {
+            dl->AddImage(plate_tex, a, ImVec2(a.x + d, a.y + d), ImVec2(2 / 256.0f, 13 / 128.0f), ImVec2(104 / 256.0f, 115 / 128.0f));
+            return;
+          }
+          const ImVec2 c(a.x + d * 0.5f, a.y + d * 0.5f);
+          dl->AddCircleFilled(c, d * 0.5f, IM_COL32(222, 176, 60, 255));
+          dl->AddCircle(c, d * 0.5f, kBlack, 0, std::max(1.5f, d * 0.04f));
+          const float es = d * 0.42f, ew = TextW(font, es, "EA");
+          ItalicText(dl, font, es, ImVec2(c.x - ew * 0.5f, c.y - es * 0.55f), kCardInk, "EA");
+        };
+        const auto frame = [&](ImVec2 a, ImVec2 b) {
+          dl->AddRectFilled(a, b, IM_COL32(8, 8, 8, 165), 10 * u);
+          dl->AddRect(a, b, kYellow, 10 * u, 0, 2.5f * u);
+        };
+        const float top = 150 * u, bottom = H - 130 * u;
+        const float lx0 = 26 * u, lx1 = W * 0.613f, rx0 = W * 0.627f, rx1 = W - 26 * u;
+        frame(ImVec2(lx0, top), ImVec2(lx1, bottom));
+        frame(ImVec2(rx0, top), ImVec2(rx1, bottom));
+        // Left: the headings, the list, the fixed rows, the note.
+        const float cx0 = lx0 + 46 * u, cx1 = lx1 - 30 * u;
+        const float val_x = cx1 - 105 * u, tag_x = val_x - 150 * u;
+        const float head_y = top + 12 * u;
+        ItalicText(dl, font, mid, ImVec2(cx0 + 8 * u, head_y), kYellow, v.heading_text);
+        ItalicText(dl, font, mid, ImVec2(tag_x, head_y), kYellow, v.heading_tag);
+        ItalicText(dl, font, mid, ImVec2(val_x, head_y), kYellow, v.heading_value);
+        ScratchedRule(dl, cx0, cx1, head_y + mid + 6 * u, 11);
+        const float prow = mid * 1.36f;
+        const float list_y = head_y + mid + 16 * u;
+        const float foot_h = float(v.footers) * prow + (v.note.empty() ? 0.0f : small_sz * 1.5f) + 12 * u;
+        const int visible = std::max(3, int((bottom - foot_h - 8 * u - list_y) / prow));
+        const int chosen_song = std::min(s.row, songs - 1);
+        if (chosen_song >= 0 && s.row < songs) {
+          if (chosen_song < s.scroll) s.scroll = chosen_song;
+          if (chosen_song >= s.scroll + visible) s.scroll = chosen_song - visible + 1;
+        }
+        s.scroll = std::clamp(s.scroll, 0, std::max(0, songs - visible));
+        if (!songs) ItalicText(dl, font, mid, ImVec2(cx0 + 8 * u, list_y + 6 * u), kGrey, v.empty_text);
+        for (int i = s.scroll; i < std::min(songs, s.scroll + visible); ++i) {
+          const PluginRow& t = v.rows[size_t(i)];
+          const float y = list_y + float(i - s.scroll) * prow;
+          const bool chosen = i == s.row;
+          if (chosen) {
+            BrushStrip(dl, ImVec2(cx0 - 4 * u, y - 3 * u), ImVec2(cx1 + 6 * u, y + prow - 5 * u), IM_COL32(72, 54, 6, 235), uint32_t(i));
+            ScratchedRule(dl, cx0 - 4 * u, cx1 + 6 * u, y + prow - 5 * u, uint32_t(i) + 5);
+            // The chosen row's double chevron, at the frame's edge.
+            for (int k = 0; k < 2; ++k) {
+              const float ax = lx0 + 10 * u + float(k) * 11 * u, ay = y + mid * 0.5f;
+              dl->AddTriangleFilled(ImVec2(ax, ay - mid * 0.38f), ImVec2(ax + 12 * u, ay), ImVec2(ax, ay + mid * 0.38f), kYellow);
+            }
+          }
+          const bool dim = (t.flags & BNX_ROW_DIM) != 0;
+          const ImU32 col = dim ? kGrey : chosen ? kWhite : kYellow;
+          float nx = cx0 + 8 * u;
+          if (t.flags & BNX_ROW_MARK) {  // the song playing: a small play mark before it
+            dl->AddTriangleFilled(ImVec2(nx, y + mid * 0.2f), ImVec2(nx, y + mid * 0.85f), ImVec2(nx + mid * 0.5f, y + mid * 0.52f), kWhite);
+            nx += mid * 0.75f;
+          }
+          ItalicText(dl, font, mid, ImVec2(nx, y), col, t.text, tag_x - nx - 16 * u - mid * kShear);
+          ItalicText(dl, font, small_sz, ImVec2(tag_x, y + (mid - small_sz) * 0.6f), kGrey, t.tag);
+          ItalicText(dl, font, mid, ImVec2(val_x, y), chosen ? kWhite : kYellow, t.value);
+        }
+        if (songs > visible) {  // the scroll bar inside the frame's right edge
+          const float bar_y0 = list_y, bar_y1 = list_y + float(visible) * prow;
+          dl->AddRectFilled(ImVec2(cx1 + 12 * u, bar_y0), ImVec2(cx1 + 18 * u, bar_y1), IM_COL32(0, 0, 0, 160));
+          const float t0 = float(s.scroll) / float(songs), t1 = float(s.scroll + visible) / float(songs);
+          dl->AddRectFilled(ImVec2(cx1 + 12 * u, bar_y0 + (bar_y1 - bar_y0) * t0),
+                            ImVec2(cx1 + 18 * u, bar_y0 + (bar_y1 - bar_y0) * t1), kYellow);
+        }
+        const float mid_x = (lx0 + lx1) * 0.5f, fx0 = lx0 + (lx1 - lx0) * 0.2f, fx1 = lx1 - (lx1 - lx0) * 0.2f;
+        const float fy = bottom - foot_h;
+        bool shortcut_drawn = false;
+        for (int f = 0; f < v.footers; ++f) {
+          const int r = songs + f;
+          const PluginRow& t = v.rows[size_t(r)];
+          const float y = fy + float(f) * prow;
+          const bool chosen = s.row == r;
+          if (chosen) BrushStrip(dl, ImVec2(fx0, y - 3 * u), ImVec2(fx1, y + prow - 5 * u), IM_COL32(72, 54, 6, 235), 99u + uint32_t(r));
+          ScratchedRule(dl, fx0, fx1, y + prow - 4 * u, 50u + uint32_t(r));
+          const float w = TextW(font, mid, t.text);
+          ItalicText(dl, font, mid, ImVec2(mid_x - w * 0.5f, y), (t.flags & BNX_ROW_DIM) ? kGrey : chosen ? kWhite : kYellow, t.text);
+          if (t.flags & BNX_ROW_SELECTOR) {
+            if (!shortcut_drawn && !v.shortcut_button.empty()) {
+              shortcut_drawn = true;
+              const float ih = mid * 1.25f;
+              const float iw = burnout::menu_patch::Buttons() && g_icons ? ih * 1.45f : 0.0f;
+              if (!GameIcon(dl, v.shortcut_button.c_str(), ImVec2(mid_x - w * 0.5f - iw - 12 * u, y - mid * 0.15f), ih))
+                ItalicText(dl, font, small_sz, ImVec2(mid_x - w * 0.5f - 50 * u, y + (mid - small_sz) * 0.5f), kGrey,
+                           v.shortcut_button == "LT" ? "ZL" : v.shortcut_button == "RT" ? "ZR" : v.shortcut_button);
+            }
+            ItalicText(dl, font, mid, ImVec2(fx0 + 8 * u, y), kYellow, "<");
+            ItalicText(dl, font, mid, ImVec2(fx1 - 20 * u, y), kYellow, ">");
+          }
+        }
+        if (!v.note.empty())
+          ItalicText(dl, font, small_sz * 0.9f, ImVec2(lx0 + 30 * u, bottom - small_sz * 1.45f - 4 * u), kWhite, v.note,
+                     lx1 - lx0 - 60 * u);
+
+        // Right: the heading strip, the picture, the source and three lines, the player, the note.
+        if (v.panel_show) {
+          const float hy0 = top + 8 * u, hy1 = top + 62 * u;
+          dl->AddRectFilled(ImVec2(rx0 + 8 * u, hy0), ImVec2(rx1 - 8 * u, hy1), kYellow, 7 * u);
+          for (float hx = rx1 - 190 * u; hx < rx1 - 30 * u; hx += 28 * u)  // the strip's hazard end
+            dl->AddQuadFilled(ImVec2(hx + 14 * u, hy0 + 6 * u), ImVec2(hx + 26 * u, hy0 + 6 * u), ImVec2(hx + 12 * u, hy1 - 6 * u),
+                              ImVec2(hx, hy1 - 6 * u), kCardInk);
+          ItalicText(dl, font, big * 0.9f, ImVec2(rx0 + 28 * u, hy0 + (hy1 - hy0 - big * 0.9f) * 0.5f), kCardInk, v.panel_heading);
+          const float cs = std::min(205 * u, (rx1 - rx0) * 0.42f);
+          const ImVec2 ca(rx0 + 26 * u, hy1 + 22 * u), cb(ca.x + cs, ca.y + cs);
+          ArtTexture* art = nullptr;
+          if (v.art_key)
+            for (auto& a : s.art)
+              if (a.key == v.art_key) art = &a;
+          if (art && art->tex) {
+            art->used = now;
+            dl->AddRectFilled(ImVec2(ca.x - 4 * u, ca.y - 4 * u), ImVec2(cb.x + 4 * u, cb.y + 4 * u), IM_COL32(235, 235, 235, 255), 6 * u);
+            dl->AddImage(reinterpret_cast<ImTextureID>(art->tex.get()), ca, cb);
+            if (v.art_badge) {  // the small EA badge at the cover's bottom left (the game's own songs only)
+              const float bd = cs * 0.27f;
+              ea_disc(ImVec2(ca.x + 5 * u, cb.y - bd - 5 * u), bd);
+            }
+          } else {  // no picture: the standalone EA placeholder (concept 05), not a claim that the song is the game's
+            dl->AddRectFilled(ca, cb, IM_COL32(20, 18, 12, 230), 8 * u);
+            dl->AddRect(ca, cb, kYellowDim, 8 * u, 0, 2.0f * u);
+            const float d = cs * 0.78f;
+            ea_disc(ImVec2(ca.x + (cs - d) * 0.5f, ca.y + (cs - d) * 0.5f), d);
+          }
+          const float tx = cb.x + 30 * u, tw = rx1 - 24 * u - tx;
+          dl->AddLine(ImVec2(tx - 14 * u, ca.y + 6 * u), ImVec2(tx - 14 * u, cb.y - 6 * u), IM_COL32(246, 186, 18, 160), 2.0f * u);
+          float ty = ca.y + 4 * u;
+          if (!v.panel_source.empty()) {
+            ItalicText(dl, font, small_sz, ImVec2(tx, ty), kWhite, v.panel_source, tw);
+            dl->AddLine(ImVec2(tx, ty + small_sz + 3 * u), ImVec2(tx + TextW(font, small_sz, v.panel_source) + 6 * u, ty + small_sz + 3 * u), kWhite, 1.5f * u);
+            ty += small_sz * 1.6f;
+          }
+          const float l0 = mid * 1.3f;
+          ItalicText(dl, font, l0, ImVec2(tx, ty), kYellow, Upper(v.panel_line[0]), tw - l0 * kShear);
+          ty += l0 * 1.15f;
+          ItalicText(dl, font, mid, ImVec2(tx, ty), kWhite, Upper(v.panel_line[1]), tw - mid * kShear);
+          ty += mid * 1.25f;
+          ItalicText(dl, font, mid, ImVec2(tx, ty), kYellow, Upper(v.panel_line[2]), tw - mid * kShear);
+          // The player: play / pause mark, the bar when the length is known, the time.
+          if (v.player_show) {
+            const float py0 = cb.y + 26 * u, bh = 16 * u, mx0 = rx0 + 26 * u, mx1 = rx1 - 24 * u;
+            uint32_t elapsed = v.elapsed_ms;
+            if (!v.player_paused && v.elapsed_ms > 0) elapsed += uint32_t(std::clamp(now - v.read_time, 0.0, 1.0) * 1000.0);
+            if (v.duration_ms) elapsed = std::min(elapsed, v.duration_ms);
+            if (v.player_paused) {
+              dl->AddRectFilled(ImVec2(mx0, py0 - 3 * u), ImVec2(mx0 + 7 * u, py0 + bh + 3 * u), kYellow);
+              dl->AddRectFilled(ImVec2(mx0 + 12 * u, py0 - 3 * u), ImVec2(mx0 + 19 * u, py0 + bh + 3 * u), kYellow);
+            } else {
+              dl->AddTriangleFilled(ImVec2(mx0, py0 - 4 * u), ImVec2(mx0, py0 + bh + 4 * u), ImVec2(mx0 + 20 * u, py0 + bh * 0.5f), kYellow);
+            }
+            const std::string time = v.duration_ms ? Clock(elapsed) + " / " + Clock(v.duration_ms) : Clock(elapsed);
+            const float time_w = TextW(font, small_sz, v.duration_ms ? "00:00 / 00:00" : "00:00") + 8 * u;
+            const float bx0 = mx0 + 36 * u, bx1 = std::max(bx0 + 40 * u, mx1 - time_w - 14 * u);
+            if (v.duration_ms) {
+              dl->AddRectFilled(ImVec2(bx0, py0), ImVec2(bx1, py0 + bh), IM_COL32(0, 0, 0, 200));
+              dl->AddRect(ImVec2(bx0, py0), ImVec2(bx1, py0 + bh), kYellow, 0.0f, 0, 2.0f * u);
+              const float t = float(elapsed) / float(v.duration_ms);
+              dl->AddRectFilled(ImVec2(bx0 + 3 * u, py0 + 3 * u), ImVec2(bx0 + 3 * u + (bx1 - bx0 - 6 * u) * t, py0 + bh - 3 * u), kYellow);
+              ItalicText(dl, font, small_sz, ImVec2(bx1 + 14 * u, py0 + bh * 0.5f - small_sz * 0.55f), kWhite, time);
+            } else {
+              ItalicText(dl, font, small_sz, ImVec2(bx0, py0 + bh * 0.5f - small_sz * 0.55f), kWhite, time);
+            }
+            ItalicText(dl, font, small_sz, ImVec2(mx0, py0 + bh + 14 * u), kWhite, v.player_state, mx1 - mx0);
+          }
+          if (!v.panel_note.empty())
+            ItalicText(dl, font, small_sz * 0.9f, ImVec2(rx0 + 26 * u, cb.y + 26 * u + 16 * u + 14 * u + small_sz * 1.4f),
+                       kGrey, v.panel_note, rx1 - rx0 - 52 * u);
+          // The panel's hazard corner (bottom right), as the concept's.
+          for (int k = 0; k < 5; ++k) {
+            const float hx = rx1 - 40 * u - float(k) * 30 * u, hy = bottom - 10 * u;
+            dl->AddQuadFilled(ImVec2(hx + 30 * u - float(4 - k) * 0 * u, hy - 60 * u + float(k) * 10 * u), ImVec2(hx + 44 * u, hy - 60 * u + float(k) * 10 * u),
+                              ImVec2(hx + 14 * u, hy), ImVec2(hx, hy), IM_COL32(246, 186, 18, 120));
+          }
+        }
+      } else {
       // The header line.
       ItalicText(dl, font, mid, ImVec2(x0 + 20 * u, list_top), kYellow, v.heading_text);
       ItalicText(dl, font, mid, ImVec2(x1 - 330 * u, list_top), kYellow, v.heading_tag);
@@ -772,6 +1099,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
             bx += Prompt(dl, font, bsz, ImVec2(bx, card_y + card_h - bsz * 1.5f), v.player_button[n].c_str(),
                          v.player_action[n].c_str(), v.player_dim[n] ? kGrey : kWhite);
       }
+      }  // (0.5.1 layout)
     }
   } else if (s.page == Page::kAchievements) {
     // ---- ACHIEVEMENTS: the game's own list on two tabs ----
@@ -959,24 +1287,127 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       ItalicText(dl, font, small_sz * 0.85f, ImVec2(x0, list_bottom + 6 * u), kGrey,
                  "This port has no online service: these cannot be earned here. Unlocks already in the profile are kept.",
                  x1 - x0);  // the whole list's width: the prompts are a line lower
+  } else if (s.page == Page::kConfig) {
+    // ---- 0.5.2: CONFIGURATION (concept 04): the game menu's Settings rows that apply here, and FPS COUNTER ----
+    blur::GameMenuDialog* menu = blur::GameMenuDialog::Instance();
+    std::vector<blur::GameMenuDialog::Setting>* all = menu ? menu->ConfigRows() : nullptr;
+    const int rows = all ? int(s.cfg.size()) : 0;
+    if (open) {
+      if (Pressed(back, ImGuiKey_Escape, false)) {
+        if (menu) menu->ConfigEnd();  // the heavy ones taken, the player's file written (changed keys only)
+        s.phase = State::Phase::kClosing;
+      } else if (rows) {
+        if (Pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_UpArrow) || Pressed(ImGuiKey_GamepadLStickUp)) s.row = (s.row + rows - 1) % rows;
+        if (Pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_DownArrow) || Pressed(ImGuiKey_GamepadLStickDown)) s.row = (s.row + 1) % rows;
+        s.row = std::clamp(s.row, 0, rows - 1);
+        int step = 0;
+        if (Pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_RightArrow) || Pressed(confirm, ImGuiKey_Enter, false)) step = 1;
+        else if (Pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow)) step = -1;
+        if (step) {
+          const size_t at = s.cfg[size_t(s.row)];
+          menu->ConfigChange(at, step);
+          const auto& st = (*all)[at];
+          REXLOG_INFO("[pages] CONFIGURATION: {} = {}", st.key,
+                      st.value >= 0 ? st.choices[size_t(st.value)].raw : st.custom);
+        }
+      }
+    }
+    const float top = 112 * u, bottom = H - 96 * u;
+    const float lx0 = 48 * u, lx1 = W * 0.655f, rx0 = W * 0.672f, rx1 = W - 48 * u;
+    dl->AddRectFilled(ImVec2(lx0, top), ImVec2(lx1, bottom), IM_COL32(8, 8, 8, 170), 10 * u);
+    dl->AddRect(ImVec2(lx0, top), ImVec2(lx1, bottom), IM_COL32(200, 200, 200, 120), 10 * u, 0, 2.0f * u);
+    dl->AddRectFilled(ImVec2(rx0, top), ImVec2(rx1, bottom), IM_COL32(8, 8, 8, 185), 10 * u);
+    dl->AddRect(ImVec2(rx0, top), ImVec2(rx1, bottom), kYellow, 10 * u, 0, 2.5f * u);
+    if (!rows)
+      ItalicText(dl, font, mid, ImVec2(lx0 + 30 * u, top + 20 * u), kGrey, "THE SETTINGS ARE NOT AVAILABLE");
+    const float crow = std::min(mid * 1.62f, (bottom - top - 24 * u) / float(std::max(1, std::min(rows, 11))));
+    const int visible = std::max(1, int((bottom - top - 24 * u) / crow));
+    if (s.row < s.cfg_scroll) s.cfg_scroll = s.row;
+    if (s.row >= s.cfg_scroll + visible) s.cfg_scroll = s.row - visible + 1;
+    s.cfg_scroll = std::clamp(s.cfg_scroll, 0, std::max(0, rows - visible));
+    const float val_c = lx0 + (lx1 - lx0) * 0.78f;  // the values' centre
+    bool restart_rows = false;
+    for (int i = s.cfg_scroll; i < std::min(rows, s.cfg_scroll + visible); ++i) {
+      const auto& st = (*all)[s.cfg[size_t(i)]];
+      const float y = top + 12 * u + float(i - s.cfg_scroll) * crow;
+      const bool chosen = i == s.row;
+      if (chosen)
+        dl->AddQuadFilled(ImVec2(lx0 + 10 * u, y + 2 * u), ImVec2(lx1 - 2 * u, y), ImVec2(lx1 - 14 * u, y + crow - 4 * u),
+                          ImVec2(lx0 + 6 * u, y + crow - 2 * u), kYellow);
+      else
+        dl->AddLine(ImVec2(lx0 + 20 * u, y + crow - 2 * u), ImVec2(lx1 - 20 * u, y + crow - 2 * u), IM_COL32(246, 186, 18, 90), 1.0f * u);
+      const ImU32 col = chosen ? kCardInk : kWhite;
+      const float ty = y + (crow - mid) * 0.45f;
+      ItalicText(dl, font, mid, ImVec2(lx0 + 34 * u, ty), col, ConfigLabel(st.key, Upper(st.label)), val_c - lx0 - 160 * u);
+      std::string value = st.value >= 0 && st.value < int(st.choices.size()) ? Upper(st.choices[size_t(st.value)].label)
+                                                                           : Upper(st.custom);
+      const bool pending = st.restart && st.value != st.running;
+      restart_rows |= st.restart;
+      if (pending) value += " *";
+      const float vw = TextW(font, mid, value);
+      ItalicText(dl, font, mid, ImVec2(val_c - vw * 0.5f, ty), chosen ? kCardInk : pending ? kYellow : kWhite, value);
+      ItalicText(dl, font, mid, ImVec2(val_c - 130 * u, ty), chosen ? kCardInk : kYellow, "<");
+      ItalicText(dl, font, mid, ImVec2(val_c + 116 * u, ty), chosen ? kCardInk : kYellow, ">");
+    }
+    if (rows > visible) {
+      const float b0 = top + 12 * u, b1 = top + 12 * u + float(visible) * crow;
+      dl->AddRectFilled(ImVec2(lx1 - 10 * u, b0), ImVec2(lx1 - 5 * u, b1), IM_COL32(0, 0, 0, 160));
+      const float t0 = float(s.cfg_scroll) / float(rows), t1 = float(s.cfg_scroll + visible) / float(rows);
+      dl->AddRectFilled(ImVec2(lx1 - 10 * u, b0 + (b1 - b0) * t0), ImVec2(lx1 - 5 * u, b0 + (b1 - b0) * t1), kYellow);
+    }
+    // The description of the chosen row.
+    if (rows) {
+      const auto& st = (*all)[s.cfg[size_t(s.row)]];
+      const float hx = rx0 + 28 * u;
+      float hy = top + 22 * u;
+      ItalicText(dl, font, big * 0.95f, ImVec2(hx, hy), kWhite, ConfigLabel(st.key, Upper(st.label)), rx1 - hx - 30 * u);
+      hy += big * 0.95f + 8 * u;
+      dl->AddQuadFilled(ImVec2(hx, hy), ImVec2(rx1 - 26 * u, hy - 2 * u), ImVec2(rx1 - 28 * u, hy + 3 * u), ImVec2(hx, hy + 5 * u), kYellow);
+      hy += 20 * u;
+      const float ts = small_sz * 0.95f;
+      for (const auto& line : WrapLines(font, ts, st.help, rx1 - hx - 40 * u, 9)) {
+        dl->AddText(font, ts, ImVec2(hx, hy), kWhite, line.c_str());
+        hy += ts * 1.3f;
+      }
+      if (st.restart) {
+        hy += ts * 0.6f;
+        ItalicText(dl, font, ts, ImVec2(hx, hy), kYellow,
+                   st.value != st.running ? "CHANGED: TAKES EFFECT AT THE NEXT START" : "TAKES EFFECT AT THE NEXT START",
+                   rx1 - hx - 30 * u);
+      }
+    }
+    // The footer: the restart rule, then B (the prompts below).
+    if (restart_rows) {
+      const float fy = bottom + 22 * u;
+      dl->AddQuadFilled(ImVec2(lx0 + 12 * u, fy), ImVec2(lx0 + 32 * u, fy), ImVec2(lx0 + 20 * u, fy + small_sz), ImVec2(lx0, fy + small_sz), kYellow);
+      ItalicText(dl, font, small_sz, ImVec2(lx0 + 44 * u, fy), kWhite,
+                 "Language and 4-core mode require a game restart to take effect.", W * 0.62f);
+    }
   } else {
-    // ---- MODS ----
+    // ---- MODS (0.5.2, concept 02): the list on the left, the chosen mod's state and description on the right ----
     const int rows = int(s.mods.size());
     auto rules = [&]() {
       std::vector<rex::filesystem::ModRule> r;
       for (const auto& m : s.mods) r.push_back({m.id, m.name, m.needs, m.enabled});
       return r;
     };
+    // Whether the mod has a page of options now (a plugin that runs and registered one).
+    const auto has_page = [&](const std::string& id) {
+      std::lock_guard<std::mutex> lock(g_pages_mutex);
+      for (const auto& p : g_pages)
+        if (p.plugin == id) return true;
+      return false;
+    };
     if (open) {
+      const ImGuiKey y_key = ImGuiKey_GamepadFaceUp;  // the top button, as the game's own Y
       if (Pressed(back, ImGuiKey_Escape, false)) {
         s.phase = State::Phase::kClosing;
       } else if (rows) {
-        if (Pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_UpArrow)) s.row = (s.row + rows - 1) % rows;
-        if (Pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_DownArrow)) s.row = (s.row + 1) % rows;
+        if (Pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_UpArrow) || Pressed(ImGuiKey_GamepadLStickUp)) s.row = (s.row + rows - 1) % rows;
+        if (Pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_DownArrow) || Pressed(ImGuiKey_GamepadLStickDown)) s.row = (s.row + 1) % rows;
         s.row = std::clamp(s.row, 0, rows - 1);
-        if (Pressed(confirm, ImGuiKey_Enter, false) || Pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_RightArrow) ||
-            Pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow)) {
-          auto& m = s.mods[size_t(s.row)];
+        auto& m = s.mods[size_t(s.row)];
+        if (Pressed(y_key, ImGuiKey_Space, false)) {  // Y: on or off for the next start
           std::string why;
           if (!rex::filesystem::CanSwitchMod(rules(), size_t(s.row), !m.enabled, &why)) {
             s.message = why;
@@ -989,42 +1420,109 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
                         saved ? "" : " (NOT SAVED)");
           }
           s.message_time = now;
+        } else if (Pressed(confirm, ImGuiKey_Enter, false)) {  // A: the mod's options (never switches it on)
+          if (has_page(m.id)) {
+            REXLOG_INFO("[pages] MODS: {} options", m.id);
+            s.mods_return_row = s.row;
+            s.plugin_from_mods = true;
+            s.page = Page::kPlugin;
+            s.plugin = m.id;
+            s.title = "[" + Upper(m.name) + "]";
+            {
+              std::lock_guard<std::mutex> lock(g_pages_mutex);
+              for (const auto& p : g_pages)
+                if (p.plugin == m.id && p.page.title) s.title = p.page.title;
+            }
+            s.view = {};
+            s.view_time = -10.0;
+            s.announce_open = true;
+            s.last_highlight = -1;
+            s.row = 0;
+            s.scroll = 0;
+            s.phase = State::Phase::kOpening;  // the A up before the page takes presses
+            ImGui::End();
+            return;
+          }
+          s.message = m.plugin && !m.running
+                          ? (m.enabled ? "Not loaded at this start: its options are there after a restart."
+                                       : "Switched off: press Y to enable it, then restart the game to use its options.")
+                          : "This mod has no options.";
+          if (m.plugin && !m.problem.empty()) s.message = "Not loaded at this start: " + m.problem;
+          s.message_time = now;
         }
       }
     }
-    ItalicText(dl, font, mid, ImVec2(x0 + 20 * u, list_top), kYellow, "MOD");
-    ItalicText(dl, font, mid, ImVec2(x1 - 470 * u, list_top), kYellow, "NOW");
-    ItalicText(dl, font, mid, ImVec2(x1 - 230 * u, list_top), kYellow, "NEXT BOOT");
-    ScratchedRule(dl, x0, x1, list_top + mid + 8 * u, 21);
-    const float list_y = list_top + mid + 16 * u;
+    const float lx0 = 90 * u, lx1 = W * 0.665f, rx0 = W * 0.69f, rx1 = W - 50 * u;
+    const float mrow = mid * 1.7f;
+    ItalicText(dl, font, mid, ImVec2(lx0 + 20 * u, list_top), kYellow, "MOD");
+    const float list_y = list_top + mid + 14 * u;
     if (!rows) {
-      ItalicText(dl, font, mid, ImVec2(x0 + 20 * u, list_y + 6 * u), kGrey,
-                 "NO MODS INSTALLED: put mod folders in " + rex::path_to_utf8(rex::filesystem::ModsRoot()));
+      ItalicText(dl, font, mid, ImVec2(lx0 + 20 * u, list_y + 6 * u), kGrey, "NO MODS INSTALLED");
+      ItalicText(dl, font, small_sz, ImVec2(lx0 + 20 * u, list_y + mid + 16 * u), kWhite,
+                 "Put mod folders in " + rex::path_to_utf8(rex::filesystem::ModsRoot()), lx1 - lx0 - 40 * u);
     }
+    const int visible = std::max(1, int((H - 150 * u - list_y) / mrow));
+    if (s.row < s.scroll) s.scroll = s.row;
+    if (s.row >= s.scroll + visible) s.scroll = s.row - visible + 1;
+    s.scroll = std::clamp(s.scroll, 0, std::max(0, rows - visible));
     bool pending = false;
-    for (int i = 0; i < rows; ++i) {
+    for (const auto& m : s.mods) pending |= m.enabled != m.running;
+    for (int i = s.scroll; i < std::min(rows, s.scroll + visible); ++i) {
       const auto& m = s.mods[size_t(i)];
-      const float y = list_y + float(i) * row_h * 1.6f;
+      const float y = list_y + float(i - s.scroll) * mrow;
       const bool chosen = i == s.row;
-      if (chosen) BrushStrip(dl, ImVec2(x0, y - 4 * u), ImVec2(x1, y + row_h * 1.6f - 8 * u), kBlack, uint32_t(i) + 40);
-      ScratchedRule(dl, x0, x1, y + row_h * 1.6f - 6 * u, uint32_t(i) + 60);
+      if (chosen) {
+        dl->AddRectFilled(ImVec2(lx0, y), ImVec2(lx1, y + mrow - 8 * u), IM_COL32(70, 52, 6, 220));
+        dl->AddRect(ImVec2(lx0, y), ImVec2(lx1, y + mrow - 8 * u), kYellow, 0.0f, 0, 3.0f * u);
+        dl->AddTriangleFilled(ImVec2(lx0 + 16 * u, y + mrow * 0.22f), ImVec2(lx0 + 16 * u, y + mrow * 0.68f),
+                              ImVec2(lx0 + 34 * u, y + mrow * 0.45f), kYellow);
+      }
       std::string name = Upper(m.name) + (m.version.empty() ? "" : "  " + m.version);
-      ItalicText(dl, font, mid, ImVec2(x0 + 20 * u, y), chosen ? kWhite : kYellow, name, x1 - x0 - 520 * u);
-      const std::string now_state = m.running ? "LOADED" : !m.problem.empty() ? "NOT LOADED" : "OFF";
-      ItalicText(dl, font, mid, ImVec2(x1 - 470 * u, y), m.running ? kWhite : kGrey, now_state);
-      ItalicText(dl, font, mid, ImVec2(x1 - 230 * u, y), chosen ? kWhite : kYellow, m.enabled ? "ENABLED" : "DISABLED");
-      std::string sub = m.description;
-      if (!m.problem.empty()) sub = "Not loaded at this start: " + m.problem;
-      ItalicText(dl, font, small_sz * 0.9f, ImVec2(x0 + 30 * u, y + mid + 2 * u), kGrey, sub, x1 - x0 - 60 * u);
-      pending |= m.enabled != m.running;
-    }
-    float y = list_y + float(rows) * row_h * 1.6f + 16 * u;
-    if (pending) {
-      ItalicText(dl, font, mid, ImVec2(x0, y), kWhite, "RESTART REQUIRED - CHANGES APPLY NEXT BOOT");
-      y += mid * 1.4f;
+      ItalicText(dl, font, mid * 1.1f, ImVec2(lx0 + 50 * u, y + (mrow - 8 * u - mid * 1.1f) * 0.5f),
+                 chosen ? kWhite : m.running ? kYellow : kGrey, name, lx1 - lx0 - 80 * u);
     }
     if (!s.message.empty() && now - s.message_time < 6.0)
-      ItalicText(dl, font, small_sz, ImVec2(x0, y), kYellow, s.message, W - 2.0f * x0);
+      ItalicText(dl, font, small_sz, ImVec2(lx0 + 20 * u, list_y + float(std::min(rows, visible)) * mrow + 10 * u), kYellow,
+                 s.message, lx1 - lx0 - 40 * u);
+    // The panel: STATUS (now / next boot) and DESCRIPTION of the chosen mod.
+    if (rows) {
+      const auto& m = s.mods[size_t(std::clamp(s.row, 0, rows - 1))];
+      const float py0 = list_top - 10 * u, py1 = H - 150 * u;
+      dl->AddRectFilled(ImVec2(rx0, py0), ImVec2(rx1, py1), IM_COL32(12, 12, 12, 200), 6 * u);
+      dl->AddLine(ImVec2(rx0, py0 - 10 * u), ImVec2(rx0, py1 + 20 * u), kYellow, 2.5f * u);
+      const float hx = rx0 + 26 * u, hw = rx1 - hx - 20 * u;
+      float hy = py0 + 14 * u;
+      const auto heading = [&](const char* text) {
+        ItalicText(dl, font, mid, ImVec2(hx, hy), kYellow, text);
+        const float tw = TextW(font, mid, text) + 18 * u;
+        dl->AddLine(ImVec2(hx + tw, hy + mid * 0.75f), ImVec2(rx1 - 18 * u, hy + mid * 0.75f), kYellow, 2.0f * u);
+        hy += mid * 1.5f;
+      };
+      heading("STATUS");
+      const std::string now_state = m.running ? "LOADED" : !m.problem.empty() ? "NOT LOADED" : "OFF";
+      const float lw = std::max(TextW(font, small_sz, "NOW:"), TextW(font, small_sz, "NEXT BOOT:")) + 16 * u;
+      ItalicText(dl, font, small_sz, ImVec2(hx, hy + (mid - small_sz) * 0.5f), kYellow, "NOW:");
+      ItalicText(dl, font, mid, ImVec2(hx + lw, hy), m.running ? kWhite : kGrey, now_state);
+      hy += mid * 1.35f;
+      ItalicText(dl, font, small_sz, ImVec2(hx, hy + (mid - small_sz) * 0.5f), kYellow, "NEXT BOOT:");
+      ItalicText(dl, font, mid, ImVec2(hx + lw, hy), kWhite, m.enabled ? "ENABLED" : "DISABLED");
+      hy += mid * 1.4f;
+      const bool this_pending = m.enabled != m.running;
+      ItalicText(dl, font, small_sz * 0.9f, ImVec2(hx, hy), this_pending || pending ? kYellow : kWhite,
+                 this_pending ? "Restart required: the change applies at the next start." : "Changes apply next boot.", hw);
+      hy += small_sz * 1.6f;
+      dl->AddLine(ImVec2(hx, hy), ImVec2(rx1 - 18 * u, hy), IM_COL32(200, 200, 200, 90), 1.0f * u);
+      hy += 14 * u;
+      heading("DESCRIPTION");
+      std::string desc = m.description.empty() ? "No description." : m.description;
+      if (!m.problem.empty()) desc = "Not loaded at this start: " + m.problem + "  " + desc;
+      const float ds = small_sz;
+      const size_t max_lines = size_t(std::max(1.0f, (py1 - hy - 10 * u) / (ds * 1.3f)));
+      for (const auto& line : WrapLines(font, ds, desc, hw - ds * kShear, max_lines)) {
+        ItalicText(dl, font, ds, ImVec2(hx, hy), kWhite, line, hw - ds * kShear);
+        hy += ds * 1.3f;
+      }
+    }
   }
 
   // ---- The prompts (bottom right, as the game's): measured off screen, then drawn right-aligned ----
@@ -1032,8 +1530,10 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
   struct P {
     const char* button;
     const char* action;
+    bool dim = false;
   };
   std::vector<P> prompts;
+  const bool panel_page = s.page == Page::kPlugin && s.view.layout == BNX_PAGE_LAYOUT_PANEL;
   if (s.page == Page::kAchievements) {
     prompts.push_back({IconName({"LB", "L1", "L"}), ""});
     prompts.push_back({IconName({"RB", "R1", "R"}), "CATEGORY"});
@@ -1043,16 +1543,44 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
           prompts.push_back({n, "SCROLL"});
           break;
         }
+  } else if (s.page == Page::kMods) {
+    prompts.push_back({"A", "MOD OPTIONS"});
+    prompts.push_back({"Y", "ENABLE / DISABLE"});
+  } else if (s.page == Page::kConfig) {
+    prompts.push_back({"A", "CHANGE"});
+  } else if (panel_page) {
+    prompts.push_back({"A", s.view.row_action.empty() ? "CHANGE" : s.view.row_action.c_str()});
+    if (s.view.player_show)
+      for (int k = 0; k < 3; ++k)
+        if (!s.view.player_button[k].empty())
+          prompts.push_back({s.view.player_button[k].c_str(), s.view.player_action[k].c_str(), s.view.player_dim[k]});
+    if (!s.view.alt_button.empty()) prompts.push_back({s.view.alt_button.c_str(), s.view.alt_action.c_str()});
   } else {
     prompts.push_back({"A", "CHANGE"});
   }
-  if (s.page == Page::kPlugin && !s.view.shortcut_button.empty() && !s.view.shortcut_action.empty())
+  if (s.page == Page::kPlugin && !panel_page && !s.view.shortcut_button.empty() && !s.view.shortcut_action.empty())
     prompts.push_back({s.view.shortcut_button.c_str(), s.view.shortcut_action.c_str()});
   prompts.push_back({"B", "BACK"});
   float total = 0.0f;
-  for (const P& p : prompts) total += PromptWidth(font, mid, p.button, p.action);
-  float px = std::max(20 * u, W - 60 * u - total);
-  for (const P& p : prompts) px += Prompt(dl, font, mid, ImVec2(px, py), p.button, p.action);
+  const float psz = panel_page ? small_sz * 1.05f : mid;
+  for (const P& p : prompts) total += PromptWidth(font, psz, p.button, p.action);
+  if (panel_page) {
+    // 0.5.2: the bar under both frames (concept 03), the prompts centred in it.
+    const float by0 = H - 112 * u, by1 = H - 44 * u, bx0 = 26 * u, bx1 = W - 26 * u;
+    dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), IM_COL32(8, 8, 8, 175), 10 * u);
+    dl->AddRect(ImVec2(bx0, by0), ImVec2(bx1, by1), kYellow, 10 * u, 0, 2.5f * u);
+    for (int k = 0; k < 2; ++k) {
+      const float ex = k ? bx1 - 70 * u : bx0 + 14 * u;
+      dl->AddQuadFilled(ImVec2(ex + 22 * u, by0 + 10 * u), ImVec2(ex + 40 * u, by0 + 10 * u), ImVec2(ex + 18 * u, by1 - 10 * u),
+                        ImVec2(ex, by1 - 10 * u), kYellow);
+    }
+    float px = std::max(bx0 + 70 * u, (W - total) * 0.5f);
+    const float pyy = (by0 + by1) * 0.5f - psz * 0.55f;
+    for (const P& p : prompts) px += Prompt(dl, font, psz, ImVec2(px, pyy), p.button, p.action, p.dim ? kGrey : kWhite);
+  } else {
+    float px = std::max(20 * u, W - 60 * u - total);
+    for (const P& p : prompts) px += Prompt(dl, font, mid, ImVec2(px, py), p.button, p.action, p.dim ? kGrey : kWhite);
+  }
   ImGui::End();
 }
 

@@ -24,7 +24,8 @@ namespace burnout::mod_pages {
 
 // Where a page was opened from: the line over its title (PAUSED, DRIVER DETAILS).
 enum class From { kPause = 0, kDriverDetails = 1, kOverlay = 2 };
-enum class Page { kNone = 0, kPlugin = 1, kMods = 2, kAchievements = 3 };
+// 0.5.2: kConfig, the CONFIGURATION page (the game menu's Settings rows that apply to this game, and FPS COUNTER).
+enum class Page { kNone = 0, kPlugin = 1, kMods = 2, kAchievements = 3, kConfig = 4 };
 
 // Any thread: opens the MODS page at the next frame (the game's input is held for the page while it is open).
 void Open(Page page, From from = From::kPause);
