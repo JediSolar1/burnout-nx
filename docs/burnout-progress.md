@@ -521,3 +521,151 @@ Read from the owner's files (copies); nothing was deployed or driven by me.
   the two. Next: one more run without the port's pages, the time of a freeze noted; if it falls on a 2-minute
   mark again, a recording build that writes only at HOME and exit.
 - **Shader samples:** docs/shader-variant-predictor-burnout.md, "Two console samples".
+## 2026-12-03 (early morning): PGO cycle 3 on 0.5.1, the optimised build, machine-copy batch 1 started
+
+- **Second recording run** (owner's OLED, docked, CPU 1785 MHz by the owner's overclock, GPU and memory stock,
+  about 21 minutes: menus, two city Eliminator events, a replay, a two-lap mountain race). No freeze; 11 profile
+  writes. Not covered: Road Rage, Traffic Attack, Crash, split screen, handheld, the port's pages.
+- **The stream is the recording build's own and complete:** 533 objects, the same 533 the ELF registers; every
+  object stamp equals the first run's stream; the profile's code size fits only the recording ELF.
+- **Optimised build** `app/out/switch-pgo-use` (`BANJO_PGO=use`, LTO, copies in place, the recording build's other
+  options), source `269025e0` unchanged: 65 minutes, 0 errors. Packed locally as `beta-0.5.1-pgo`
+  (NRO SHA-256 `EDAD665C...`, 56,491,648 bytes). The unstripped ELF and link map of each 0.5.1 build are kept
+  locally so a profile keeps its matching ELF.
+- **Mismatch check.** The use build silences these warnings, so every profiled unit was compiled again into a
+  scratch folder with `-Wcoverage-mismatch -Wmissing-profile`: 636 units, 1 mismatch (`banjo_pgo.cpp`, which is a
+  different file in a use build by design), 0 missing-profile warnings. 104 units have no profile: they are not
+  among the recording NRO's 533 objects.
+- **No emulator run of the optimised NRO:** `tools/run_ryujinx.ps1` takes guard builds only, by design. **No
+  console run and no speed result yet.** The comparison (regular 0.5.1 against the optimised one, stock clocks,
+  one session, ABBA, the same Road Rage event) waits for the owner's go-ahead.
+- **Leads from the recording build's own profile (an instrumented build at a raised clock: leads, not findings):**
+  the main thread and the render thread each fill a core, the audio mixer about two thirds of one. Main thread:
+  copies 43 %, the port's draw recording 33 %, generated code without a copy 25 %.
+- **Where it was slow** (the owner's stock docked session of the guard build, against its video): Road Rage on the
+  mountain track 19 to 36 fps at 1,100 to 1,650 draws, while a solo lap ran 55 to 60 fps at 1,100 to 1,300 draws.
+  So the cars' cost on the main thread, not the draw count. A guard build: a lead only.
+- **Machine-copy batch 1:** the console profile merged into `localized_bulk.txt` with the recording build's ELF
+  (242 to 876 functions; 5 inside the Direct3D library kept out with `# out:` lines). Full post-codegen, guard
+  and PC verification follow. A copy-list change makes the cycle 3 profile stale for those functions: a new
+  recording build and training are needed before the next optimised build.
+- **Console run, the first stock-clock comparison (the owner's V1 test console, driven by me over the control
+  link with the owner's word; docked, CPU 1020 / GPU 768 / memory 1600 MHz in every report, stack sampling off,
+  shader cache warm).** World Tour, Sunshine Keys, Traffic Attack forwards, the default car, the throttle held and
+  nothing else: the event lasts 107 s and repeats almost window for window. Two passes per launch, launch order
+  regular, optimised, optimised, regular. Mean frame rate over a pass: regular `beta-0.5.1` 41.3, 41.4, 41.0,
+  40.5; optimised `beta-0.5.1-pgo` 49.1, 49.9, 49.0, 48.8. Slowest 10 s window 29 against 38. Regular: render
+  thread about 87 % of a core, main thread about 85 %. Optimised: render 67 %, main 92 %: the main thread is now
+  the limit. One event, docked, 10 s averages; handheld, Road Rage and split screen not measured.
+- The game runs on three cores on the console (`process cores 0x7`): four-core mode needs a forwarder program id,
+  which this title's build does not set. Read in the log and the source; not tried.
+- **Console profile at stock clocks** (the same event, the optimised build with stack sampling on, 20 windows of
+  the event; it ran at the same 50 fps). Main thread 94 % of a core and the limit: machine copies 44.9 %, the
+  port's Direct3D hooks 15.2 % (SetStreamSource `sub_8237D790` 5.4 %, SetVertexShaderConstantF `sub_8237A088`
+  3.3 %, SetIndices `sub_8237D890` 2.9 %), the port's draw recording 17.9 % (CaptureDelta 9.0 %, SetTexture and
+  BurnoutTextureHeader 2.2 % each, QueueDraw 1.7 %), generated code without a copy 18.0 % (14.5 % of the thread is
+  in batch 1's list). Game code is flat: no function above 4 %. Render thread 68 %: FastDrawLocked 22.7 %,
+  WholeGeometryTry 9.6 %. Audio mixer 37 % of a core: `sub_8256D640` 46 % of it. In the two bind hooks the samples
+  sit on three loads: the shadow table's entry, the shadow header's mark word, and the reference word read in
+  BindSwap, then the slot's exclusive exchange.
+- **Batch 1 checks so far.** Guard build: 0 errors, NRO 58.4 to 74.7 MB (guard forms; the in-place size is not
+  known yet). Emulator, guard 4000 / 64, menus only: 223 of 875 reached, 1.6 million calls compared, 0
+  differences. Emulator, the same with a scripted event (throttle held): 708 of 875 reached, 2.4 million calls
+  compared, 0 differences, 19 that differed once and not when repeated. 167 copies not reached by any check yet.
+- **Batch 1 on the console (guard build on the V1, guard 4000 / 64; correctness, not speed).** Traffic Attack and
+  its replay: 710 of 875 reached, 3.2 million calls compared, 0 differences. Then a Crash event and a Race with
+  crashes: 719 reached, 3.7 million compared, 0 differences. A run with `banjo_hot_bulk_lines` names them: 164 of
+  the list were not reached in it, 78 of them entries of the old list and 86 new ones. PC verify run (every call):
+  94.7 million calls compared, 0 differences, menus only (235 reached). **The copies no check has reached are
+  candidates, not verified:** before a release they are reached or marked `# out:`.
+- **PGO cycle 4 (batch 1's source), recording build and training.** `app/out/switch-pgo-gen` rebuilt with the 876
+  copies in place: 84 minutes, 0 errors, NRO 83.6 MB (77.7 before). Training on the V1, docked, stock clocks,
+  driven by me over the control link: 30 minutes, 20 of them in events (two city time trials, Traffic Attack
+  twice with a replay, a Race with crashes, a Crash event). Not in it: Road Rage, Eliminator, split screen,
+  handheld, the port's pages. Stream 6.6 MB, 533 objects, merged into `pgo-inplace/`; cycle 3's profile kept
+  beside it as `pgo-inplace.cycle3-1203/`.
+- **A race with rivals, console, one pass, sampling on** (Motor City, Race Short Reverse, the optimised build of
+  cycle 3, docked, stock clocks, throttle held, crashes included): 53 to 62 fps per window, mostly 58 to 60; main
+  thread 69 to 86 %, render 42 to 63 %, audio about 60 %. Not a comparison. The traffic event is the hard case.
+- **PGO cycle 4, the optimised build** (6:26 AM, exit 0, NRO 60.0 MB against 56.5 MB): batch 1's 876 copies with the
+  profile trained on the V1. The mismatch check read 637 units: none without a profile, one mismatch (the profile
+  writer's own `Stop()`, expected, as in cycle 3).
+- **Console comparison of batch 1** (V1, docked, stock clocks, sampling off, warm cache, Sunshine Keys Traffic Attack,
+  throttle held, two passes a launch, order A B B A; A is the cycle 3 optimised build, B is cycle 4 with batch 1).
+  Mean of the 10 s windows inside the event: A 48.7 and 49.0 fps, B 49.3 and 49.2 fps; medians 47.5 / 48.8 against
+  48.3 / 48.3; slowest window 37.7 / 38.9 against 38.4 / 38.8. The difference (0.4 fps) is the size of the spread
+  between two runs of one build, so **no gain is shown**. The main thread is still at about 93 % in the slow windows.
+  Verdict: **batch 1 is not kept** (no measured gain, 86 copies not reached, 3.5 MB larger). The list is saved outside
+  the tree for a later try; the source list goes back to 242 entries and the profile folder back to cycle 3's.
+- **Thread layout, a settings key only** (`switch_thread_cores = "Main XThread=0x4,Audio Worker=0x1,XMA Decoder=0x1"`:
+  the game thread alone on core 2, the render thread on core 1 as before, the audio threads on core 0). Same build
+  (cycle 3 optimised), same conditions, order B A A B: with the key 50.8 and 50.9 fps (slowest window 40.6 and 42.0),
+  without 49.0 and 49.0 (38.7 and 37.7). The game thread's share of its core goes from 92 to 95 %. The audio counters
+  (requests without data) are the same in the four runs. **Kept** (about 1.9 fps, 3.8 %; one event, docked).
+- **What the game thread sleeps for** (a diagnostic build, `switch_yield_sleep_census`, one run of the same event): the
+  console profile showed one polling run a frame on the game thread (17 yields, then about nine 100 us sleeps: 4 % of
+  its time). Every counted sleep came from `KeAcquireSpinLockAtRaisedIrql`, called from the XAudio library
+  (0x8256xxxx to 0x8257xxxx; 62 % from `sub_82567FC8`, the rest mostly from the mixer's own functions): the game
+  thread waits for the audio library's lock while the mixer thread holds it.
+- **The lock's waiters woken at the release** (`switch_spinlock_wake`, off by default; timing only): a thread that
+  finds a guest spin lock taken sleeps on the lock word and the release wakes it, in place of MaybeYield's 100 us
+  polling sleeps. On the everyday build (no PGO; the thread layout on in both arms; order B A A B) the game thread's
+  short sleeps went from 183 to 26 a second and its yields from 999 to 0, and the frame rate did not move: 43.1 and
+  43.2 fps with the key, 43.1 and 43.2 without. That build is limited by the render thread (92 %), not the game
+  thread (88 %), so it cannot show a game-thread gain; the comparison that counts is on the optimised build.
+  One thing to watch: the audio line's "requests without data" in the first window of the event read 2 and 5 with
+  the key, 1 and 1 without (0 in every run of the optimised build so far).
+- **The same change on an optimised build** (PGO and LTO from cycle 3's profile, the thread layout as the build's
+  default, the key on or off by toml; order B A A B): 51.0 and 51.3 fps with the key, 50.9 and 50.9 without; slowest
+  window 41.1 and 42.5 against 41.2 and 42.0. The game thread's short sleeps fall from 323 to 153 a second, but the
+  time it waits is the time the mixer holds the lock, which the wake does not shorten. **No gain shown; the change
+  is out of the source** (kept as a local patch). The mismatch check of that build (637 units) reports stale profile
+  data for the four SDK files edited today and nothing else new, so it is a test build, not a release candidate.
+- **State left**: the source keeps the thread layout as the default of `switch_thread_cores` and the diagnostic
+  `switch_yield_sleep_census` (off). The test console runs the cycle 3 optimised build with the layout key in its
+  toml. PGO cycle 5 (recording build, training, optimised build) was started for a clean build of this source.
+- **PGO cycle 5** (the retained source: the layout default and the diagnostic). Recording build 9:30 to 10:40, exit 0.
+  Training on the test console 10:42 to 11:07 (docked, stock clocks; about 14 minutes inside events): Sunshine Keys
+  Traffic Attack twice, Motor City Race - Short Reverse to the end with crashes and 35 s of its replay, Sunshine Keys
+  Burning Lap for 95 s, the Motor City crash event once. Not trained: Road Rage, Eliminator, split screen, handheld.
+  One stream (5.8 MB) merged into 533 profile files. Optimised build started 11:09.
+- **A trap in the optimised build**: ninja does not track the profile files, so after a new training cycle a build in
+  the old folder compiles only the units whose source changed and links the rest with the profile they were compiled
+  with before (the 11:09 build had 4 steps). Stopped and restarted from scratch at 11:26 (`ninja -t clean` in the
+  build folder, then the build). What this means for the earlier builds of the day: cycle 4's optimised build
+  compiled 104 steps (the generated files and the new copies, which is what its comparison was about) and kept cycle
+  3's profile for the unchanged units; the 8:54 build kept cycle 3's profile everywhere except the edited SDK files.
+  Both comparisons hold (each was two settings or two lists on units compiled with a matching profile), but neither
+  build was a full cycle of its own.
+- **PGO cycle 5, built from scratch** (11:26 to 12:24, 1,119 steps) on the retained source: the thread layout as the
+  default, the yield census (off), no machine-copy batch, no spin-lock wake. Profile: one 5.8 MB stream from a
+  two-event Traffic Attack training run, 533 counter files. Mismatch check over every unit with the warnings on: 1
+  unit with a mismatch (`banjo_pgo.cpp`, its own `Stop()`), 0 without a profile file. Kept as `beta-0.5.1-pgo5`.
+- **Cycle 5 against the cycle-3 build with the layout key**, console, docked, stock clocks, same event, B A A B:
+  50.6 and 50.5 fps (windows 40.3 to 58.8) against 50.6 and 51.0. Level, as expected (the same source apart from the
+  layout becoming the default). Cycle 5 is the build that matches the tree, so it is the one kept.
+- **Package `definitive-release`** (local, not published): the `beta-0.5.1-pgo5` playable package plus the shader
+  cache from the console (the 532-variant union as it had grown, with its index and pipeline list) and, in this
+  package only, the Jukebox mod's `mod.ini` with `default = off`, the name "Jukebox mod (prototype)" and the row
+  label "JUKEBOX (PROTOTYPE)". Seen on the console with that file in place: the MODS page shows "JUKEBOX MOD
+  (PROTOTYPE)", the Settings row shows "JUKEBOX PROTOTYPE" (the loader keeps letters, digits and spaces only, since
+  the menu font has no brackets), and the Jukebox page's own heading is unchanged. The off default was read in the
+  loader, not run: the console's mod list already names the mod, and a default only applies to a folder not yet
+  listed. The console's own `mod.ini` was put back afterwards (renames only).
+- A trap in the console scripts: after a controller detach the first d-pad press can be lost, so a "right, A" on the
+  HOME row started the game's own tile instead of the launcher. Check the screen before the A.
+- **Broken sound with the layout as the default** (owner's console, afternoon): the definitive package started from
+  the HOME tile (four cores: `process cores 0xF, system core 3`) with custom songs playing had broken game audio in
+  one run; its log shows the XMA worker falling behind (7,956 to 23,556 fallbacks of the kick thread in 10 s, 0 to 11
+  in the morning's launcher runs) and 37 to 40 fps. A later run with the same settings was fine. Not reproduced on
+  the test console (its use was paused). Emulator, guard build, same input script, back to back: layout on 500 to
+  6,367 fallbacks in 10 s and 1 to 6 fps; `switch_thread_cores = ""` 0 to 45 and 17 to 22 fps. The emulator's
+  scheduling is not the console's, and nobody listened to it: the counter is the evidence. PC run of the same
+  script: 60 fps, no fallbacks (no Switch layout there).
+- **The default is empty again** (`sdk/src/core/threading_switch.cpp`). Guard build, then the emulator with no key
+  in the TOML: 0 to 297 fallbacks in 10 s (under 1 % of the contexts). Optimised build: one unit and the
+  whole-program link (41 minutes), kept as `beta-0.5.1-pgo6`; the layout string is no longer in the binary. Package
+  `definitive-release` made again from it (cache and Jukebox prototype settings as before); the earlier one kept as
+  `definitive-release-pgo5-layout-1203`. **pgo6 has not run on a console yet.** What went wrong in the morning's
+  test: the layout was measured only in launcher starts (three cores) with the stock soundtrack, and the HOME-tile
+  start and custom songs were not covered before it became the default.

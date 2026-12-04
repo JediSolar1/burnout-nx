@@ -579,3 +579,46 @@ one session cannot be told apart either. Both 0.5.0 NROs carry the same source s
 the source, not which of the two packages ran. No speed claim follows from this, in either direction. A claim
 needs one session with a control in it (the same event, A/B inside the run or ABBA across restarts), at a clock
 the owner states.
+
+## Where the time goes in a traffic-heavy event at stock clocks (console, 2026-12-03)
+
+Measured on a V1 console, docked, CPU 1020 / GPU 768 / memory 1600 MHz, with the PGO and LTO build of 0.5.1
+(cycle 3) and stack sampling on; World Tour, Sunshine Keys, Traffic Attack forwards, the throttle held (the event
+then repeats almost window for window, which makes it a usable benchmark: 107 s, two passes a launch).
+
+- **The game's main thread is the limit**: 92 to 94 % of a core at 49 to 50 fps, while the render thread is at
+  about 68 % and the audio mixer thread at 37 %. On the build without PGO the render thread (87 %) and the main
+  thread (85 %) were both near a full core at 41 fps.
+- Main thread, by kind: machine copies 44.9 %, generated code without a copy 18.0 %, the port's Direct3D hooks
+  15.2 %, the port's draw recording 17.9 %, other host code 4.0 %. So a third of the limiting thread is the
+  port's own per-draw work, and the game's code is flat (no function above 4 %).
+- In the bind hooks (SetStreamSource, SetIndices) the samples sit on three loads and one exchange: the shadow
+  table's entry (`g_shadow_cache`, 64 KB, hashed), the shadow header's mark word (+60), the reference word (+4)
+  read by BindSwap, and the bind slot's `ldaxr` / `stlxr` pair. These are cache misses and an exclusive pair, not
+  instruction count. CaptureDelta's samples are spread over 177 addresses of its compare loop.
+- The process has three cores (`process cores 0x7`): four-core mode needs `banjo_forwarder_program_id`, empty in
+  this title's build. The three busy threads add up to about two cores, so a fourth core is not the first lever.
+- A race with rivals (Motor City, Short Reverse) ran 53 to 62 fps on the same build: the traffic events are the
+  hard case, not every race.
+
+What follows for the work (leads, each needs its own console comparison):
+
+| Candidate | Evidence | State |
+| --- | --- | --- |
+| PGO and LTO build of 0.5.1 (cycle 3) | console ABBA, stock clocks: 41.0 to 49.2 fps mean, slowest window 29 to 38 | kept as the baseline |
+| Machine copies, batch 1 (242 to 876 functions) | the profile above: 14.5 % of the main thread is generated code now in the list | console ABBA with its own PGO profile (cycle 4): 48.9 against 49.3 fps mean, inside the run-to-run spread; **reverted**, no gain shown. Moving generated code into copies does not help when PGO and LTO already optimise it |
+| Thread layout (`switch_thread_cores`: the game thread alone on core 2, audio threads on core 0) | the profile: the game thread at 0x3B moved between cores by the audio threads at 0x2B | console B A A B: 50.8 and 50.9 against 49.0 and 49.0 fps, slowest window 41 against 38; audio counters the same (a launcher start: three cores, stock soundtrack). **Reverted as the default the same day**: a console run from the HOME tile (four cores, custom songs) had the XMA decoder falling behind 8,000 to 23,000 times in 10 s with broken sound, a second run with the same settings was fine, and the emulator showed it in every run with the layout (500 to 6,367 fallbacks in 10 s against 0 to 45 without). The key stays for tests |
+| Waiters of a guest spin lock woken at the release | `switch_yield_sleep_census`: every backoff sleep of the game thread is `KeAcquireSpinLockAtRaisedIrql` from the XAudio library (62 % from `sub_82567FC8`), the mixer holding the lock | console B A A B on an optimised build: 51.0 and 51.3 against 50.9 and 50.9 fps. **Reverted**: the wait is the mixer's hold time, not the polling |
+| The bind hooks' shadow lookups | the three loads above, 8.3 % of the main thread for the two hooks | not started; needs a design that keeps the fence and reference semantics |
+| Draw recording (CaptureDelta, QueueDraw) | 9.0 % and 1.7 % of the main thread | not started; already tuned twice from console profiles |
+| The audio mixer `sub_8256D640` | 46 % of the mixer thread, which is 37 % of a core | not started; the mixer thread does not limit the frame rate here, so no gain is expected from it alone |
+
+What this says about the target: in the hard case (the traffic event) the optimised build runs about 49 fps mean
+without the thread layout (38 to 57 in 10 s windows) and 51 with it (41 to 57; not shipped, see the table), with the game thread at 95 to 97 % of its core. Nothing measured so far moves
+that thread by more than a few percent, because its time is spread thin: about half is the game's own code in
+machine copies, a third is the port's per-draw work (2,900 draws a frame), and the rest is generated code. Reaching
+55 to 60 fps in the slowest windows needs about a third less work on that thread per frame, which is a design change
+(the per-draw recording done with less work per draw, or part of it moved to another core), not a tuning pass. The
+audio library's lock is the one place where the game thread waits on another thread (up to 4 % of its time); the
+wait ends only when the mixer's hold gets shorter, so the mixer function `sub_8256D640` is a candidate for that
+reason and not for its own CPU share.

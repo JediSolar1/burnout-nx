@@ -217,6 +217,8 @@ REXCVAR_DEFINE_INT32(switch_yield_spin_first, 4, "Kernel",
 // blur-nx (2026-11-13, #60): set by RexSwitchApplyNamedPriority (threading_switch.cpp) for a thread named in
 // switch_yield_backoff_exempt.
 extern "C" thread_local bool g_rex_yield_backoff_exempt;
+// burnout-nx (2026-12-03): sdk/src/system/xthread.cpp (switch_yield_sleep_census).
+extern "C" void RexYieldSleepNote(void* host_caller);
 // blur-nx (2026-11-13, #34 of Blur's docs/cpu-near-exact-50-1113.md; timing only, the guest sees the same results):
 // the backoff's sleep as a wait on the progress word (RexProgressBump), the same timeout. The title bumps it where
 // waiting threads can go on (Blur: a job finished, a job pushed: app/src/blur_job_wake.cpp), so a polling thread
@@ -416,6 +418,7 @@ void MaybeYield() {
         }
         seen = g_rex_progress.load(std::memory_order_acquire);
       } else {
+        RexYieldSleepNote(__builtin_return_address(0));  // burnout-nx (switch_yield_sleep_census): one load when off
         const timespec rest = {0, rest_us * 1000L};
         nanosleep(&rest, nullptr);
       }

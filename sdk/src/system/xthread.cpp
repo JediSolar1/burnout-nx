@@ -178,6 +178,44 @@ static thread_local bool t_guest_wait_hook_ok = false;
 // one it waits for.
 extern "C" void rex_spin_hint(void) { rex::thread::MaybeYield(); }
 
+// burnout-nx (2026-12-03, switch_yield_sleep_census): who sleeps in MaybeYield's backoff. The console profile of a
+// traffic event showed the game thread in one polling run a frame (17 yields, then about nine 100 us sleeps: 4 % of
+// its time) with no sample that names the caller. Called from the backoff's sleep only (a few hundred times a
+// second), so the count costs nothing where it matters. The key is the guest return address of the thread's context
+// and the host caller of MaybeYield as an offset from rex_spin_hint (read both with the build's map). A lost count
+// in a race does not matter. Off: one load.
+REXCVAR_DEFINE_BOOL(switch_yield_sleep_census, false, "Kernel",
+                    "Switch (diagnostic): logs, every 2048 backoff sleeps of MaybeYield, the callers that slept most "
+                    "(guest return address and host caller). false: nothing");
+extern "C" void RexYieldSleepNote(void* host_caller) {
+  if (!REXCVAR_GET(switch_yield_sleep_census)) return;
+  static std::atomic<uint64_t> keys[64];
+  static std::atomic<uint32_t> counts[64];
+  static std::atomic<uint32_t> total{0};
+  auto* state = rex::runtime::ThreadState::Get();
+  const uint32_t guest_lr = state && state->context() ? uint32_t(state->context()->lr) : 0;
+  const uint32_t host = uint32_t(int32_t(intptr_t(host_caller) - intptr_t(&rex_spin_hint)));
+  const uint64_t key = (uint64_t(guest_lr) << 32 | host) | (uint64_t(1) << 63);  // never 0 (guest code is above 2 GB)
+  for (uint32_t i = 0, slot = uint32_t((key * 0x9E3779B97F4A7C15ull) >> 58); i < 64; ++i, slot = (slot + 1) & 63) {
+    uint64_t have = keys[slot].load(std::memory_order_relaxed);
+    if (have == 0 && keys[slot].compare_exchange_strong(have, key, std::memory_order_relaxed)) have = key;
+    if (have == key) {
+      counts[slot].fetch_add(1, std::memory_order_relaxed);
+      break;
+    }
+  }
+  if ((total.fetch_add(1, std::memory_order_relaxed) + 1) % 2048 == 0) {
+    std::string line;
+    for (uint32_t i = 0; i < 64; ++i) {
+      const uint32_t n = counts[i].load(std::memory_order_relaxed);
+      if (n >= 16)
+        line += fmt::format(" [guest lr {:08X} host {:+d}: {}]", uint32_t(keys[i].load(std::memory_order_relaxed) >> 32),
+                            int32_t(uint32_t(keys[i].load(std::memory_order_relaxed))), n);
+    }
+    REXLOG_INFO("[yield census] backoff sleeps so far, by caller:{}", line);
+  }
+}
+
 // Port 424 (2026-11-30; Theft4-NX's guest thread start hook, its U20 commit 0216cef0): the app sees each XThread once,
 // on that thread, before its guest code runs (XThread::Execute): entry and context are the start address and parameter
 // as the guest created the thread, base the guest memory, name the XThread's name so far, game_cpu the hardware thread

@@ -95,6 +95,11 @@ REXCVAR_DEFINE_STRING(switch_thread_priorities, "", "Threading",
                       "threads at 0x2A-0x2D). Example: \"Game Master=0x3A,JQ Worker 0=0x3A\". Empty: no change")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // blur-nx (2026-11-12, CPU batch 3; codegen-ideas-3 CG-02): see RexSwitchApplyNamedPriority.
+// burnout-nx (2026-12-03): the default stays empty. This title's layout ("Main XThread=0x4,Audio Worker=0x1,XMA
+// Decoder=0x1": the game thread alone on core 2, the audio threads on core 0) measured 50.8 and 50.9 fps against 49.0
+// and 49.0 on the console in a launcher start (three cores), but as the default it gave a console run from the HOME
+// tile (four cores, custom songs) whose XMA decoder fell behind thousands of times in 10 s, and the same in the
+// emulator in every run with it. A key for a measurement, not a default.
 REXCVAR_DEFINE_STRING(switch_thread_cores, "", "Threading",
                       "Host core masks for named threads, set when a thread takes its name: a comma-separated list of "
                       "NAME_PREFIX=MASK (bits 0-3 = cores 0-3, within the process's cores; the lowest core preferred). "
