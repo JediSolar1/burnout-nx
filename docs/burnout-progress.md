@@ -669,3 +669,51 @@ Read from the owner's files (copies); nothing was deployed or driven by me.
   `definitive-release-pgo5-layout-1203`. **pgo6 has not run on a console yet.** What went wrong in the morning's
   test: the layout was measured only in launcher starts (three cores) with the stock soundtrack, and the HOME-tile
   start and custom songs were not covered before it became the default.
+
+## 2026-12-04: release-candidate-0.5.2 (menus, FPS counter, Jukebox panel), PGO cycle 6
+
+- **Commits** on `claude/rc-052` (worktree `bnx-050`, not pushed): `d9f00866` adds MODS, CONFIGURATION with the FPS
+  counter, CONTROLS, the Jukebox panel page and plugin ABI 1 extended (menu patch version 8). `a15d2dcd` adds the
+  console fixes: Switch Y reaches the pages as F24, names are fitted, the MODS message is cleared, and CONTROLS
+  shows the P1 to P4 tabs only.
+- **Console, test console, docked, the everyday 0.5.2 build** (reproduced on this revision):
+  - Driver Details > Settings and Pause > Options show the new rows without clipping. There is no Jukebox row.
+  - CONFIGURATION: the FPS counter goes off and on live and is saved.
+  - MODS and the Jukebox panel: A plays, Y turns a song on and off, and the EA placeholder shows. B goes back to
+    the row it came from.
+  - ACHIEVEMENTS reads the real backend (3/36). CONTROLS opens on P1, and R goes to P2.
+  - The Jukebox's X PAUSE / PLAY after the F24 fix was not checked on the console.
+- **The owner's race stutter** (HOME-tile start, everyday build, log `renut_088`):
+  - The deko3d command stage runs on system core 3. In the first race it was busy about 7.1 s in every 10 s, and
+    the game held 60 fps.
+  - From 06:17 console time it was busy about 9.4 s in 10 s. The render thread then waited 4 to 13 s per 10 s,
+    and the game ran at 4 to 28 fps.
+  - Two things together: the everyday build (no PGO, no LTO) replaced a PGO build, and the stage saturates the core
+    the system shares with Wi-Fi and sys-botbase.
+  - **Not yet changed in code:** the placement (core 3 in four-core mode) needs a stock-clock comparison of the
+    HOME-tile start against the launcher start first.
+- **PGO cycle 6:**
+  - Recording build 2:39 to 3:48 AM.
+  - sphaira's launcher returns at once with this NRO, so it was started from hbmenu (three cores).
+  - In events the console's network degrades to 300 to 1,500 ms ping and then drops for 15 to 60 minutes. That
+    happens in three-core starts too. Remote driving works only intermittently. Holding ZR through sys-botbase
+    before the start keeps the car driving after the network drops.
+  - Trained: Sunshine Keys Burning Lap (little input), a Lone Peak race and its replay, Eternal City Crashbreaker
+    Road Rage Short Forwards (39 s), and about 9 minutes of Eternal City Crashbreaker Grand Prix 8. No Crash event.
+- **Interim optimised build:**
+  - 0.5.2 with the cycle-5 profile, 1,120 steps, 5:38 to 6:32 AM. The pgo6 outputs were copied to
+    `out\rc052\pgo6_buildout_1203`, and `.ninja_log` was renamed so every unit compiled again (nothing deleted).
+  - Mismatch check over 637 units: 7 with a mismatch (the 0.5.2 menu, page, FPS and input files and
+    `banjo_pgo.cpp`), 3 without a profile.
+  - Package `out\releases\release-candidate-0.5.2-pgo5profile` (NRO `12F0A502...`). Not yet run on a console.
+  - On the console (11:10 AM CST), as the active NRO, from the HOME tile: it reached the title screen and Driver
+    Details at 60 fps. No race was run.
+- **The console's network** was down from about 4:50 to 11:05 AM CST while the recording build ran. Log `renut_089`
+  covers about 4:43 to 11:03 AM in 9 parts. The game is running in every outage seen so far.
+- **Cycle-6 optimised build:**
+  - Profile: one stream (`banjo_pgo_5.stream`, the recording build's whole session) merged into a new `pgo-inplace`
+    (533 files). The cycle-5 profile was renamed to `pgo-inplace.cycle5-1204`.
+  - Full rebuild of 1,119 steps, 11:09 AM to 12:04 PM, exit 0. `.ninja_log` was renamed to `.ninja_log.cycle5-1204`.
+  - Mismatch check over 637 units: 1 with a mismatch (`banjo_pgo.cpp`, `Stop()`), 0 without a profile.
+  - Package `out\releases\release-candidate-0.5.2`, NRO SHA-256 `ED96A5CC2744...`, 56,422,016 bytes, with the
+    console's shader cache. Not yet run on a console. A stock-clock ABBA against cycle 5 is still to do.
