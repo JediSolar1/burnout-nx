@@ -18,7 +18,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>  // port 699
 #include <malloc.h>
+#include <memory>  // port 699
 #include <unistd.h>
 
 #include <uam_api.h>
@@ -676,7 +678,7 @@ namespace plume {
     }
 
     Deko3DBuffer::~Deko3DBuffer() {
-        Deko3DBeforeDestroy();  // banjo-nx (2026-11-21, the core-3 command stage)
+        Deko3DBeforeDestroy(1);  // banjo-nx (2026-11-21, the core-3 command stage)
         if (block) {
             {
                 std::lock_guard<std::mutex> lock(device->bufferMutex);
@@ -785,7 +787,7 @@ namespace plume {
             flags |= DkImageFlags_UsageRender;
             // Colour targets compressed; depth too with Deko3DOptions::depthCompression (SwitchWakerHD's defaults left it
             // off as not verified).
-            if (!depth || g_deko3dOptions.depthCompression) {
+            if ((!depth || g_deko3dOptions.depthCompression) && !(desc.flags & RenderTextureFlag::NO_COMPRESSION)) {
                 flags |= DkImageFlags_HwCompression;
                 compressed = true;  // sasrt-nx (2026-10-21): Deko3DOptions::depthResolve
             }
@@ -830,7 +832,7 @@ namespace plume {
     }
 
     Deko3DTexture::~Deko3DTexture() {
-        Deko3DBeforeDestroy();  // banjo-nx (2026-11-21, the core-3 command stage)
+        Deko3DBeforeDestroy(2);  // banjo-nx (2026-11-21, the core-3 command stage)
         if (valid && ownsMemory) {
             g_deko3dStats.imageBytes -= alloc.size;
             if (g_imagePoolMb.load(std::memory_order_relaxed) && alloc.chunk >= 0 && poolKey[0])
@@ -1124,7 +1126,7 @@ namespace plume {
     }
 
     Deko3DDescriptorSet::~Deko3DDescriptorSet() {
-        Deko3DBeforeDestroy();  // banjo-nx (2026-11-21, the core-3 command stage)
+        Deko3DBeforeDestroy(3);  // banjo-nx (2026-11-21, the core-3 command stage)
         if (imageBlock)
             device->retire({}, imageBlock);
         if (samplerBlock)
@@ -1162,7 +1164,7 @@ namespace plume {
     // renut-ultimate (2026-11-10, port 59, from LostOdysseyRecomp ff013164; Deko3DOptions::relaxedDescriptorCounters): the
     // count and the epoch of a descriptor write. Relaxed, nothing waits for the uncached descriptor store to drain.
     static Deko3DImageTrackHook g_deko3dImageTrackHook = nullptr;  // banjo-nx (2026-11-21): Deko3DSetImageTrackHook
-    void (*g_deko3dBeforeDestroyHook)() = nullptr;  // banjo-nx (2026-11-21): plume_deko3d.h
+    void (*g_deko3dBeforeDestroyHook)(int) = nullptr;  // banjo-nx (2026-11-21): plume_deko3d.h
 
     static void noteDescriptorWrite(Deko3DDevice *device) {
         if (g_deko3dOptions.relaxedDescriptorCounters) {
@@ -1457,7 +1459,7 @@ namespace plume {
     }
 
     Deko3DQueryPool::~Deko3DQueryPool() {
-        Deko3DBeforeDestroy();  // banjo-nx (2026-11-21, the core-3 command stage)
+        Deko3DBeforeDestroy(4);  // banjo-nx (2026-11-21, the core-3 command stage)
         if (block)
             device->retire({}, block);
     }
@@ -1575,6 +1577,61 @@ namespace plume {
         return d->releaseEmptyChunksLocked();
     }
 
+    // Port 699 (Street12-NX v0.91.0, 2026-12-05, GPL-3.0; the match start's stutter: ~30 dedicated target blocks made in its
+    // first frames, 20-80 ms each and 3.6 and 15.5 s once, on the render thread with the image heap's lock held). Off until the
+    // application asks (Deko3DTrackTargetPeak): the peak is then noted at each dedicated block, and the blocks of a recorded
+    // peak are made ahead at the next start (Deko3DPreloadTargetBlocks).
+    static std::atomic<bool> g_trackTargetPeak{false};
+    void Deko3DTrackTargetPeak(bool on) { g_trackTargetPeak.store(on, std::memory_order_relaxed); }
+
+    bool Deko3DTargetPeakSizes(std::vector<uint32_t> &sizes, uint64_t &bytes) {
+        Deko3DDevice *d = g_imageDevice;
+        if (!d)
+            return false;
+        std::lock_guard<std::mutex> heap(d->heapMutex);
+        if (!d->targetPeakNew)
+            return false;
+        d->targetPeakNew = false;
+        sizes = d->targetPeak;
+        bytes = d->targetPeakBytes;
+        return true;
+    }
+
+    struct TargetPreload {
+        Deko3DDevice *device;
+        std::vector<uint32_t> sizes;
+        uint64_t maxBytes;
+    };
+    static void *targetPreloadEntry(void *arg) {
+        std::unique_ptr<TargetPreload> p(static_cast<TargetPreload *>(arg));
+        p->device->preloadTargets(std::move(p->sizes), p->maxBytes);
+        return nullptr;
+    }
+
+    bool Deko3DPreloadTargetBlocks(std::vector<uint32_t> &sizes, uint64_t maxBytes) {
+        Deko3DDevice *d = g_imageDevice;
+        if (!d)
+            return false;
+        if (sizes.empty() || !maxBytes || !g_targetCacheCap.load(std::memory_order_relaxed)) {
+            logf("render targets: none made ahead (%zu listed, the cache's cap %" PRIu64 " MB)", sizes.size(),
+                 g_targetCacheCap.load(std::memory_order_relaxed) >> 20);
+            return true;
+        }
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 128u << 10);
+        pthread_t thread;
+        auto *p = new TargetPreload{d, std::move(sizes), maxBytes};
+        if (pthread_create(&thread, &attr, targetPreloadEntry, p) == 0)
+            pthread_detach(thread);
+        else {
+            delete p;
+            logf("render targets: the preload thread did not start");
+        }
+        pthread_attr_destroy(&attr);
+        return true;
+    }
+
     static void *compileThreadEntry(void *arg) {
         static_cast<Deko3DDevice *>(arg)->compileWorker();
         return nullptr;
@@ -1616,8 +1673,11 @@ namespace plume {
         // need some), variants maybe more: 64 KB a warp (about 8 MB for the GPU's warps).
         // fable2-nx (2026-11-11): 128 KB; Fable 2's biggest mesh vertex shader (vs_C6F41EDC5FB1189C) needed 96,256
         // bytes and was not loaded ("needs 96256 bytes of scratch a warp, the queue has 65536").
-        qm.perWarpScratchMemorySize = 128u << 10;
+        // Port 558 (watchdogs-nx; Deko3DOptions::warpScratchKB, banjo_deko3d_warp_scratch_kb): 128 KB by default.
+        qm.perWarpScratchMemorySize = std::clamp<uint32_t>(g_deko3dOptions.warpScratchKB, 32u, 1024u) << 10;
         perWarpScratch = qm.perWarpScratchMemorySize;
+        if (g_deko3dOptions.maxComputeJobs)  // port 750
+            qm.maxConcurrentComputeJobs = std::clamp<uint32_t>(g_deko3dOptions.maxComputeJobs, 128u, 4096u);
         queue = dkQueueCreate(&qm);
         if (!queue) {
             logf("dkQueueCreate failed");
@@ -2111,6 +2171,49 @@ namespace plume {
         spareDone.notify_all();
     }
 
+    // Port 699 (Deko3DPreloadTargetBlocks): the uam thread's place and priority (below the game's threads), the biggest
+    // blocks first, each made outside every lock and kept as an emptied target's block is.
+    void Deko3DDevice::preloadTargets(std::vector<uint32_t> sizes, uint64_t maxBytes) {
+        if (g_deko3dOptions.placeCompileThread)
+            g_deko3dOptions.placeCompileThread();
+        else if (g_deko3dOptions.compileCore >= 0)
+            svcSetThreadCoreMask(CUR_THREAD_HANDLE, g_deko3dOptions.compileCore, 1u << g_deko3dOptions.compileCore);
+        if (g_deko3dOptions.compilePriority > 0)
+            svcSetThreadPriority(CUR_THREAD_HANDLE, u32(std::min<s32>(g_deko3dOptions.compilePriority, 63)));
+        std::sort(sizes.begin(), sizes.end(), std::greater<uint32_t>());
+        const uint64_t t0 = armGetSystemTick();
+        uint64_t made = 0, bytes = 0;
+        const char *stopped = "";
+        for (uint32_t listed : sizes) {
+            const uint32_t size = alignUp(listed, DK_MEMBLOCK_ALIGNMENT);  // a hand-edited list may hold any number
+            if (size < listed)  // wrapped past 4 GB
+                continue;
+            if (heapRoomShort()) {
+                stopped = "; stopped: the heap's room is short";
+                break;
+            }
+            {
+                std::lock_guard<std::mutex> heap(heapMutex);
+                const uint64_t cap = std::min(maxBytes, g_targetCacheCap.load(std::memory_order_relaxed));
+                if (targetCacheBytes + size > cap || bytes + size > maxBytes)
+                    continue;
+            }
+            t_inImageAlloc = true;  // no empty chunks given back for these
+            DkMemBlock block = makeBlock(size, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, "render target (ahead)");
+            t_inImageAlloc = false;
+            if (!block) {
+                stopped = "; stopped: a block not made";
+                break;
+            }
+            std::lock_guard<std::mutex> heap(heapMutex);
+            cacheTargetBlockLocked(block, size);
+            ++made;
+            bytes += size;
+        }
+        logf("render targets: %" PRIu64 " of %zu blocks made ahead, %" PRIu64 " MB, in %.1f ms (Deko3DPreloadTargetBlocks)%s",
+             made, sizes.size(), bytes >> 20, double(armTicksToNs(armGetSystemTick() - t0)) / 1e6, stopped);
+    }
+
     bool Deko3DDevice::imageAlloc(uint32_t size, uint32_t alignment, Deko3DImageAlloc &out, bool dedicated) {
         size = alignUp(size, 256);
         alignment = std::max<uint32_t>(alignment, 256);
@@ -2149,6 +2252,20 @@ namespace plume {
                 c.freeList.clear();
                 if (size < own)
                     c.freeList.push_back({size, own - size});
+                if (g_trackTargetPeak.load(std::memory_order_relaxed)) {  // port 699 (Deko3DTargetPeakSizes)
+                    uint64_t live = 0;
+                    for (const Chunk &k : chunks)
+                        if (k.dedicated && k.block)
+                            live += k.size;
+                    if (live > targetPeakBytes) {
+                        targetPeakBytes = live;
+                        targetPeak.clear();
+                        for (const Chunk &k : chunks)
+                            if (k.dedicated && k.block)
+                                targetPeak.push_back(k.size);
+                        targetPeakNew = true;
+                    }
+                }
                 out.block = block;
                 out.offset = 0;
                 out.size = size;
@@ -2320,7 +2437,15 @@ namespace plume {
         DkFence &fence = serialFences[serial % SerialFences];
         if (serialFenceValue[serial % SerialFences] != 0) {
             // The ring wrapped: that older submission must be finished before its fence is reused.
-            dkFenceWait(&fence, -1);
+            // Port 685 (prototype-nx, 2026-11-28, the GPU-0% freeze): waited 2 s at a time, each timeout logged with the
+            // queue's error state, so a GPU that stops leaves a line in the log. It still waits until done.
+            for (uint32_t waits = 0; dkFenceWait(&fence, 2'000'000'000ll) != DkResult_Success; ++waits) {
+                if (waits < 8 || (waits % 30) == 0)
+                    logf("GPU stall: submission %llu not finished after %u s (queue %s), waiting at the ring of "
+                         "submission %llu", (unsigned long long)serialFenceValue[serial % SerialFences],
+                         2 * (waits + 1), dkQueueIsInErrorState(queue) ? "IN ERROR" : "not in error",
+                         (unsigned long long)serial);
+            }
             completedSerial.store(std::max(completedSerial.load(), serialFenceValue[serial % SerialFences]));
         }
         dkQueueSignalFence(queue, &fence, false);
@@ -2775,6 +2900,38 @@ namespace plume {
                 }
                 job->ownDksh.clear();  // gone from the file (a failed write): compiled as any other
             }
+            // Port 564 (fnv-nx, compileRecheck): a variant another job has stored meanwhile (the same cache miss queued
+            // twice before either was done: a draw and the prebuild, or a blocking and a background job) is read, not
+            // compiled again. A background job keeps its own flags (its cap's count); it is finished as a read.
+            if ((job->async ? !job->cached : job->keyed) && g_deko3dOptions.compileRecheck && g_cacheContains &&
+                g_cacheLookup && g_cacheContains(job->request.key)) {
+                std::vector<uint8_t> cached;
+                if (g_cacheLookup(job->request.key, cached) && !cached.empty()) {
+                    g_deko3dStats.shaderCacheHits++;
+                    g_deko3dStats.compileRecheckHits++;
+                    static std::atomic<uint32_t> told{0};
+                    if (told.fetch_add(1, std::memory_order_relaxed) < 8)
+                        logf("uam: %s variant %016" PRIx64 " was compiled for another job meanwhile: read from the cache, "
+                             "not compiled again (banjo_deko3d_compile_recheck)", job->async ? "background" : "blocking",
+                             job->request.key);
+                    if (job->async) {
+                        job->ok = true;
+                        job->ownDksh = std::move(cached);
+                        finishAsync(job);  // its store finds the key there and adds nothing
+                        delete job;
+                        continue;
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(compileMutex);
+                        *job->dksh = std::move(cached);
+                        job->log->clear();
+                        job->ok = true;
+                        job->done = true;
+                    }
+                    compileDone.notify_all();
+                    continue;
+                }
+            }
             // banjo-nx (2026-10-21): a background job's text, made now from the shared one (one at a time).
             if (job->async) {
                 // banjo-nx (2026-11-01): unpacked now (Deko3DGlslSource); none: an empty text, which fails to compile.
@@ -2846,10 +3003,22 @@ namespace plume {
             }
             // port 56 (mk9-nx, fastFirstCompile): one pass for a compile a drawing thread waits for.
             const bool fast = !job->async && job->drawWaits && g_deko3dOptions.fastFirstCompile;
-            uam::Result r = fast ? uam::compileFast(stages[std::min<uint32_t>(job->stage, 5)], job->source->c_str())
-                                 : uam::compile(stages[std::min<uint32_t>(job->stage, 5)], job->source->c_str());
-            if (fast)
-                g_deko3dStats.fastCompiles++;
+            uam::Result r;
+            // Port 558 (watchdogs-nx; Deko3DOptions::uamMaxGlslKB, 0 = no limit): a text that large refused, not compiled.
+            const uint64_t max_glsl = uint64_t(g_deko3dOptions.uamMaxGlslKB) << 10;
+            if (max_glsl && job->source->size() > max_glsl) {
+                static std::atomic<uint32_t> refused{0};
+                if (refused.fetch_add(1, std::memory_order_relaxed) < 16)
+                    logf("uam: a run-time compile of %zu bytes of GLSL refused (over %u KiB, banjo_deko3d_uam_max_glsl_kb): "
+                         "precompile it into the DKSH cache", job->source->size(), g_deko3dOptions.uamMaxGlslKB);
+                r.ok = false;
+                r.log = "refused: GLSL over banjo_deko3d_uam_max_glsl_kb";
+            } else {
+                r = fast ? uam::compileFast(stages[std::min<uint32_t>(job->stage, 5)], job->source->c_str())
+                         : uam::compile(stages[std::min<uint32_t>(job->stage, 5)], job->source->c_str());
+                if (fast)
+                    g_deko3dStats.fastCompiles++;
+            }
             g_deko3dStats.shaderCompileNs += armTicksToNs(armGetSystemTick()) - t0;
             g_deko3dStats.shaderCompiles++;
             // banjo-nx (2026-11-20, the user: at most backgroundCompileShare % of the core for every compile): this
@@ -2878,6 +3047,10 @@ namespace plume {
                 // the rest: 86 compiles in 10 minutes took 26 % of core 3 on the console.
                 continue;
             }
+            // Port 564 (compileRecheck): stored before the waiting thread wakes, so the same miss queued again behind it
+            // finds it (above). loadVariant then stores nothing.
+            if (job->keyed && g_deko3dOptions.compileRecheck && r.ok && !r.dksh.empty() && g_cacheStore)
+                g_cacheStore(job->request.key, r.dksh);
             {
                 std::lock_guard<std::mutex> lock(compileMutex);
                 job->ok = r.ok;
@@ -2938,8 +3111,15 @@ namespace plume {
     }
 
     bool Deko3DDevice::compile(DkStage stage, const std::string &source, std::vector<uint8_t> &dksh, std::string &log) {
+        return compile(stage, 0, source, dksh, log);
+    }
+
+    bool Deko3DDevice::compile(DkStage stage, uint64_t key, const std::string &source, std::vector<uint8_t> &dksh,
+                               std::string &log) {
         CompileJob job;
         job.stage = stage;
+        job.request.key = key;  // port 564: 0 (the overload above): no recheck, no store on the uam thread
+        job.keyed = key != 0;
         job.source = &source;
         job.dksh = &dksh;
         job.log = &log;
@@ -2948,8 +3128,10 @@ namespace plume {
         job.urgent = t_urgentVariants;  // banjo-nx (2026-11-20): no compile rest (see the uam loop)
         // banjo-nx (2026-10-18): the waiting thread's priority, lent to the uam thread while it waits (the render
         // thread must not wait behind the game's threads for a low-priority compile).
+        // Port 591 (Theft4-NX U45): a background waiter (the prebuild worker) lends nothing (compileLendDrawOnly).
         s32 waiterPriority = 0;
-        bool lend = g_deko3dOptions.compilePriority > 0 && R_SUCCEEDED(svcGetThreadPriority(&waiterPriority, CUR_THREAD_HANDLE));
+        bool lend = (job.drawWaits || !g_deko3dOptions.compileLendDrawOnly) && g_deko3dOptions.compilePriority > 0 &&
+                    R_SUCCEEDED(svcGetThreadPriority(&waiterPriority, CUR_THREAD_HANDLE));
         const uint64_t waitStart = armTicksToNs(armGetSystemTick());
         {
             std::lock_guard<std::mutex> lock(compileMutex);
@@ -3128,7 +3310,7 @@ namespace plume {
     Deko3DGraphicsPipeline::Deko3DGraphicsPipeline() { g_graphicsPipelines.fetch_add(1, std::memory_order_relaxed); }
 
     Deko3DGraphicsPipeline::~Deko3DGraphicsPipeline() {
-        Deko3DBeforeDestroy();  // banjo-nx (2026-11-21, the core-3 command stage)
+        Deko3DBeforeDestroy(5);  // banjo-nx (2026-11-21, the core-3 command stage)
         g_graphicsPipelines.fetch_sub(1, std::memory_order_relaxed);
         if (provisional.load(std::memory_order_relaxed))
             g_deko3dProvisionalPipelines.fetch_sub(1, std::memory_order_relaxed);
@@ -3137,8 +3319,9 @@ namespace plume {
     bool Deko3DRefreshPipelineSlow(RenderPipeline *pipeline) {
         auto *p = static_cast<Deko3DGraphicsPipeline *>(pipeline);
         bool changed = false;
-        if (p->device)
-            p->device->refreshPipeline(p, changed);
+        g_deko3dStats.provisionalBinds++;  // sasrt-nx (2026-12-03)
+        if (p->device && p->device->refreshPipeline(p, changed))
+            g_deko3dStats.provisionalWaiting++;
         return changed;
     }
 
@@ -3190,7 +3373,8 @@ namespace plume {
             if (uint64_t(programsOff) + 24 <= dksh.size())
                 memcpy(&scratch, dksh.data() + programsOff + 20, 4);
             if (scratch > perWarpScratch) {
-                logf("shader %s needs %u bytes of scratch a warp, the queue has %u: not loaded", what, scratch, perWarpScratch);
+                logf("shader %s needs %u bytes of scratch a warp, the queue has %u: not loaded (banjo_deko3d_warp_scratch_kb)",
+                     what, scratch, perWarpScratch);
                 return false;
             }
         }
@@ -3484,7 +3668,9 @@ namespace plume {
                 return nullptr;  // banjo-nx (2026-10-23): the caller does without it
             if (!have) {
                 std::string log;
-                if (!compile(shader->stage, source, dksh, log)) {
+                // Port 564 (compileRecheck): with its key; the uam thread stores it (or read it from the cache).
+                const bool recheck = g_deko3dOptions.compileRecheck && key != 0;
+                if (!compile(shader->stage, recheck ? key : 0, source, dksh, log)) {
                     g_deko3dStats.shaderCompileFailures++;
                     static std::atomic<uint32_t> logged{0};
                     if (logged.fetch_add(1) < 32)
@@ -3492,7 +3678,7 @@ namespace plume {
                 }
                 else {
                     have = true;
-                    if (g_cacheStore)
+                    if (g_cacheStore && !recheck)
                         g_cacheStore(key, dksh);
                 }
             }
@@ -3837,9 +4023,19 @@ namespace plume {
         p->dynamicStencilReference = desc.dynamicStencilReferenceEnabled;
 
         // Vertex input: the vertex shader's attribute i reads the element at its original location vin[i]
-        // (tools/deko3d_glsl.py renumbered them to fit uam's 16).
+        // (tools/deko3d_glsl.py renumbered them to fit uam's 16; 32 since port 551).
         const std::vector<uint32_t> &vin = stages[0] ? stages[0]->usage.vertexInputs : std::vector<uint32_t>();
-        p->attribCount = uint32_t(vin.size());
+        // Port 551 (uam patch 12, vivapinata-nx): up to 32 inputs now (was 16). The banjo-dk line's vin map is the
+        // shader's word; more entries than attribs[] (32, deko3d's DK_MAX_VERTEX_ATTRIBS) are dropped, said once,
+        // rather than written past the array (and fetchedAttribs' shift past bit 31).
+        p->attribCount = uint32_t(std::min<size_t>(vin.size(), std::size(p->attribs)));
+        if (vin.size() > std::size(p->attribs)) {
+            static bool said = false;
+            if (!said) {
+                said = true;
+                logf("vertex shader with %zu inputs: only the first %zu bound", vin.size(), std::size(p->attribs));
+            }
+        }
         for (uint32_t a = 0; a < p->attribCount; a++) {
             DkVtxAttribState &st = p->attribs[a];
             memset(&st, 0, sizeof(st));

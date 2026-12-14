@@ -53,6 +53,12 @@ bool ResolveInFolder(const std::filesystem::path& folder, const std::string& rel
 int CompareVersions(const std::string& a, const std::string& b);
 
 // What the game lends its plugins. Every member may be empty.
+// MP-B 0.1.0: one mod folder, for mods_list.
+struct ModEntry {
+  std::string folder, id, name, version;
+  bool enabled = false, plugin = false, running = false;
+};
+
 struct GameServices {
   // A line for the game's log (already prefixed with the plugin's id).
   std::function<void(int level, const std::string& text)> log;
@@ -80,6 +86,16 @@ struct GameServices {
   std::function<bool(const std::string& mod_id, std::string* version)> mod_present;
   // A plugin's init failed after it registered things: forget its chooser and pages.
   std::function<void(const std::string& plugin_id)> drop;
+  // MP-B 0.1.0. text_input: 1 accepted (out set), 0 cancelled, 2 no keyboard here.
+  std::function<uint32_t(const std::string& header, const std::string& guide, const std::string& initial,
+                         uint32_t max_chars, std::string* out)>
+      text_input;
+  // The online provider; `owner` is the plugin's BnxHost (NULL online: cleared, if this owner holds it).
+  std::function<bool(const void* owner, const BnxOnline* online)> online_set;
+  std::function<bool(std::string* name)> player_name;
+  std::function<bool(std::vector<ModEntry>* mods)> mods_list;
+  std::function<bool(const std::string& plugin_id)> page_open;
+  std::function<void(const std::string& plugin_id)> page_close;
 };
 
 struct PluginStatus {

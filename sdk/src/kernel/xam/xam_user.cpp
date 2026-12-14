@@ -25,6 +25,7 @@
 #include <rex/input/input.h>
 #include <rex/input/input_system.h>
 #include <rex/runtime.h>
+#include <rex/kernel/xam/online_provider.h>
 #include <rex/kernel/xam/private.h>
 #include <rex/logging.h>
 #include <rex/math.h>
@@ -194,6 +195,32 @@ uint64_t GuestXuid(uint32_t user_index) {
   return REX_KERNEL_STATE()->user_profile()->xuid() ^ (uint64_t(user_index) << 54);
 }
 
+// burnout-nx MP-B (console run 4, 2026-12-06): the XUID the title is told while online play is active. Every
+// install has the same profile XUID, and two players with one XUID are one player to the title's peer link (its
+// connection name is made of the two XUIDs): a console and a PC joined one match on the lobby and neither took the
+// other's datagrams. As Xerenge does, the low 32 bits are made of the online name and this machine's address. Only
+// what the title is told changes: the profile's own XUID, which names its content and settings, is untouched, and
+// offline the answer is the profile's as before.
+uint64_t OnlineXuid(uint64_t xuid) {
+  const auto* provider = ActiveOnlineProvider();
+  if (!provider) return xuid;
+  char name[16] = {};
+  provider->online_name(provider->user, name, sizeof(name));
+  uint32_t hash = 2166136261u;
+  for (const char* c = name; *c; ++c) hash = (hash ^ uint8_t(*c)) * 16777619u;
+  // MP-B 0.2.0: the installation's own number when the provider has one (the same on any network, and different
+  // for two installations that use one name); else the local address as before.
+  const uint64_t identity = provider->identity ? provider->identity(provider->user) : 0;
+  if (identity) {
+    hash ^= uint32_t(identity) ^ uint32_t(identity >> 32) * 0x9E3779B1u;
+  } else {
+    const uint32_t local = provider->local_address(provider->user);  // network order; any stable mix will do
+    hash ^= (local << 7) | (local >> 25);
+  }
+  hash = (hash ^ (hash >> 15)) * 2246822519u;
+  return (xuid & ~0xFFFFFFFFull) | hash;
+}
+
 // "Name(1)", as the console names guests; at most 15 characters. ilomilo-nx (xam_guest_profiles): "Player 2".
 std::string GuestName(uint32_t user_index) {
   if (REXCVAR_GET(xam_guest_profiles)) return "Player " + std::to_string(user_index + 1);
@@ -313,6 +340,7 @@ i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, mapped_u64 xuid_ptr) {
   } else {
     result = X_E_INVALIDARG;
   }
+  if (result == X_E_SUCCESS) xuid = OnlineXuid(xuid);
   *xuid_ptr = xuid;
   TraceUser("XamUserGetXUID", user_index, result, xuid);
   return result;
@@ -324,10 +352,15 @@ u32 XamUserGetSigninState_entry(u32 user_index) {
     if (user_index == 0) {
       const auto& user_profile = REX_KERNEL_STATE()->user_profile();
       signin_state = user_profile->signin_state();
+      if (ActiveOnlineProvider()) signin_state = 2;  // burnout-nx MP-B: signed in to Live while online is active
     } else {
       AutoSignInGuests();  // hexic2-nx: xam_guest_signin_on_connect
       if (IsGuest(user_index)) {
         signin_state = 1;  // signed in locally
+        // burnout-nx MP-B (console run 2026-12-06): the player who pressed START was on the second controller, so
+        // the title asked about user 1, got "local" and went to its gamertag selection instead of the lobby. While
+        // online play is active, a signed-in guest is on Live as well.
+        if (ActiveOnlineProvider()) signin_state = 2;
       }
     }
   }
@@ -363,13 +396,24 @@ i32 XamUserGetSigninInfo_entry(u32 user_index, u32 flags, ppc_ptr_t<X_USER_SIGNI
   std::memset(info, 0, sizeof(X_USER_SIGNIN_INFO));
   if (user_index >= 1 && user_index < 4) AutoSignInGuests();  // ilomilo-nx: its per-frame sign-in poll
   if (IsGuest(user_index)) {
-    info->xuid = GuestXuid(user_index);
+    info->xuid = OnlineXuid(GuestXuid(user_index));
     const bool profile = REXCVAR_GET(xam_guest_profiles);  // ilomilo-nx: a local profile of its own, not a guest
     info->unk08 = profile ? 0 : 2;  // dwInfoFlags: XUSER_INFO_FLAG_GUEST
     info->signin_state = 1;
     info->unk10 = profile ? 0 : static_cast<uint32_t>(user_index);  // dwGuestNumber
     info->unk14 = 0;                                  // dwSponsorUserIndex
     rex::string::copy_truncating(info->name, GuestName(user_index), rex::countof(info->name));
+    // burnout-nx MP-B: while online play is active, this player is on Live under the online name (see
+    // XamUserGetSigninState), as a profile, not as a guest of player 0.
+    if (const auto* provider = ActiveOnlineProvider()) {
+      info->signin_state = 2;
+      info->unk08 = 0;
+      info->unk10 = 0;
+      char online[16] = {};
+      if (provider->online_name(provider->user, online, sizeof(online))) {
+        rex::string::copy_truncating(info->name, online, rex::countof(info->name));
+      }
+    }
     TraceUser("XamUserGetSigninInfo", user_index, X_E_SUCCESS, flags);
     return X_E_SUCCESS;
   }
@@ -379,9 +423,17 @@ i32 XamUserGetSigninInfo_entry(u32 user_index, u32 flags, ppc_ptr_t<X_USER_SIGNI
   }
 
   const auto& user_profile = REX_KERNEL_STATE()->user_profile();
-  info->xuid = user_profile->xuid();
+  info->xuid = OnlineXuid(user_profile->xuid());
   info->signin_state = user_profile->signin_state();
   rex::string::copy_truncating(info->name, user_profile->name(), rex::countof(info->name));
+  // burnout-nx MP-B: while online play is active, player 0 is signed in to Live under the online name.
+  if (const auto* provider = ActiveOnlineProvider()) {
+    info->signin_state = 2;
+    char online[16] = {};
+    if (provider->online_name(provider->user, online, sizeof(online))) {
+      rex::string::copy_truncating(info->name, online, rex::countof(info->name));
+    }
+  }
   return X_E_SUCCESS;
 }
 
@@ -392,6 +444,12 @@ u32 XamUserGetName_entry(u32 user_index, mapped_string buffer, u32 buffer_len) {
 
   if (IsGuest(user_index)) {
     rex::string::copy_truncating(buffer, GuestName(user_index), std::min(buffer_len, uint32_t(16)));
+    if (const auto* provider = ActiveOnlineProvider()) {  // burnout-nx MP-B: the online name, as for player 0
+      char online[16] = {};
+      if (provider->online_name(provider->user, online, sizeof(online))) {
+        rex::string::copy_truncating(buffer, online, std::min(buffer_len, uint32_t(16)));
+      }
+    }
     return X_E_SUCCESS;
   }
   if (user_index) {
@@ -407,6 +465,14 @@ u32 XamUserGetName_entry(u32 user_index, mapped_string buffer, u32 buffer_len) {
     return X_E_NO_SUCH_USER;
   }
 
+  // burnout-nx MP-B: while online play is active, player 0's gamertag is the online name (the player file's name).
+  if (const auto* provider = ActiveOnlineProvider()) {
+    char online[16] = {};
+    if (provider->online_name(provider->user, online, sizeof(online))) {
+      rex::string::copy_truncating(buffer, online, std::min(buffer_len, uint32_t(16)));
+      return X_E_SUCCESS;
+    }
+  }
   const auto& user_profile = REX_KERNEL_STATE()->user_profile();
   const auto& user_name = user_profile->name();
   rex::string::copy_truncating(buffer, user_name, std::min(buffer_len, uint32_t(16)));
@@ -734,7 +800,8 @@ u32 XamUserCheckPrivilege_entry(u32 user_index, u32 mask, mapped_u32 out_value) 
   }
 
   // If we deny everything, games should hopefully not try to do stuff.
-  *out_value = 0;
+  // burnout-nx MP-B: while online play is active the privileges are granted (the title refuses matches otherwise).
+  *out_value = ActiveOnlineProvider() ? 1 : 0;
   TraceUser("XamUserCheckPrivilege", user_index == 0xFF ? 1 : user_index, X_ERROR_SUCCESS, mask);
   return X_ERROR_SUCCESS;
 }
@@ -1181,7 +1248,10 @@ REX_EXPORT(__imp__XamUserCreateStatsEnumerator, rex::kernel::xam::XamUserCreateS
 REX_EXPORT_STUB(__imp__XamUserCreateTitlesPlayedEnumerator);
 REX_EXPORT_STUB(__imp__XamUserFlushLogonQueue);
 REX_EXPORT_STUB(__imp__XamUserGetAge);
-REX_EXPORT_STUB(__imp__XamUserGetAgeGroup);
+// Port 582 (xam_offline_answers, upstream v0.13.0 2f9f23e): an offline console's answer.
+REXCVAR_DECLARE(bool, xam_offline_answers);
+// 0x65B: X_ERROR_FUNCTION_FAILED (its macro names X_RESULT, in namespace rex, not here).
+REX_EXPORT_STUB_RETURN_IF(__imp__XamUserGetAgeGroup, REXCVAR_GET(xam_offline_answers), 0x0000065Bu);
 REX_EXPORT_STUB(__imp__XamUserGetCachedUserFlags);
 REX_EXPORT_STUB(__imp__XamUserGetDeviceId);
 REX_EXPORT_STUB(__imp__XamUserGetIndexFromXUID);

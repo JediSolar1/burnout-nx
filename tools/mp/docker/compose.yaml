@@ -1,0 +1,19 @@
+# burnout-nx MP-B: the lobby server as one service. From the repository root, after writing the source copy:
+#   docker compose -f tools/mp/docker/compose.yaml up --build
+# Stop it with Ctrl+C, or `docker compose -f tools/mp/docker/compose.yaml down`.
+# Players on the same network use this PC's address. For players on the internet, set ADVERTISE to the public
+# address or name they will type, and forward the three ports on the router yourself.
+services:
+  ealobby:
+    build:
+      context: ../../../out/ealobby/src
+      dockerfile: ../../../tools/mp/docker/Dockerfile
+    image: bnx-ealobby
+    restart: unless-stopped
+    ports:
+      - "${DIRECTORY_PORT:-31860}:31860/tcp"
+      - "${DIRECTORY_PORT:-31860}:31860/udp"
+      - "${LOBBY_PORT:-31861}:${LOBBY_PORT:-31861}/tcp"
+    # In a container the server cannot see the address players reached it at, so it must be told.
+    command: ["--host", "0.0.0.0", "--locker-port", "0", "--lobby-port", "${LOBBY_PORT:-31861}",
+              "--advertise", "${ADVERTISE:?set ADVERTISE to the address players will use}"]

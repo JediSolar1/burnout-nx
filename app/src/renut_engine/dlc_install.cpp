@@ -127,6 +127,10 @@ void SetUserDataRoot(const fs::path &root) {
     g_user_data_root = root;
 }
 
+const fs::path &UserDataRoot() {
+    return g_user_data_root;
+}
+
 void InstallPackages(rex::Runtime *runtime) {
     if (!runtime || !runtime->kernel_state())
         return;

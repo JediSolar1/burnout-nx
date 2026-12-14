@@ -31,8 +31,17 @@ extern "C" void RexSwitchSampleCoreIdle(void);
 // Passive counters: the audio thread neither writes reports nor pauses the game.
 extern "C" void RexSwitchPerfAdd(unsigned id, u64 value);
 extern "C" void RexSwitchPerfMax(unsigned id, u64 value);
+extern "C" bool RexSwitchPerfAddOn(void);  // port 542: switch_perf.cpp, whether the counters are read by a report
 
 REXCVAR_DEFINE_BOOL(audio_mute, false, "Audio", "Mute audio output");
+// Port 542 (wwe2k14-nx v1.0.1, its 0906b13f; hardened).
+REXCVAR_DEFINE_BOOL(audio_gap_counter, true, "Audio",
+                    "Counts, for the profiler's audio line, the silent gaps (up to 256 ms) between sound in the game's "
+                    "own mix: a voice that starves (a movie's audio not fed in time) shows there while 'requests "
+                    "without data' stays 0. Counting only, the sound is not touched; it scans the mixed frames only "
+                    "while the profiler writes its report (log_level not off, or stack sampling). false = not "
+                    "counted; read when the audio is opened")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(audio_switch_pump, true, "Audio",
                     "Ask the game for one frame every 5.333 ms (187.5 Hz pump, like "
                     "MarathonRecomp-NX) instead of 4 in a row when each audout buffer is consumed, which "
@@ -210,6 +219,11 @@ struct SwitchAudioSystem::Output {
   std::array<AudioOutBuffer, kBufferCount> buffers{};
   std::array<s16*, kBufferCount> samples{};
   std::array<float, kBufferSamples * 2> mix{};
+  // Port 542 (perf ids 33/34): guest-side dropouts, counting only. A run of frames the game did deliver but that are
+  // exact digital silence, between frames with sound; audio_gap_counter, read when the audio is opened.
+  bool gap_counter = true;
+  bool last_frame_sounding = false;
+  uint32_t gap_frames = 0;
   // blur-nx (2026-11-23, the boot crash of 17:32:19): audout refused three appends (0x1099) in a row, as nvservices
   // refused a GPU block. A buffer that failed to append was out of the rotation for good (only released buffers are
   // appended), so after three the output went silent for the rest of the session. The refused ones (bits by index) are
@@ -264,6 +278,7 @@ void SwitchAudioSystem::DestroyDriver(AudioDriver* driver) {
 bool SwitchAudioSystem::StartOutput() {
   auto output = std::make_unique<Output>();
   output->pump = REXCVAR_GET(audio_switch_pump);
+  output->gap_counter = REXCVAR_GET(audio_gap_counter);  // port 542
   output->fail_inject = static_cast<uint32_t>(std::max(REXCVAR_GET(blur_audout_fail_inject), 0));
   output->frames_per_tick = REXCVAR_GET(audio_switch_pump_pairs) ? 2 : 1;  // blur-nx (2026-11-13, M-43)
   if (const int32_t n = REXCVAR_GET(audio_switch_pump_frames); n >= 1) {  // blur-nx (2026-11-16, #196)
@@ -361,6 +376,37 @@ void SwitchAudioSystem::StopOutput() {
   output_.reset();
 }
 
+// Port 542 (wwe2k14-nx v1.0.1, its 0906b13f; hardened): a run of exact-silence frames between frames with sound,
+// up to 48 frames (256 ms; longer is taken as intended silence), counted in perf ids 33 (frames) and 34 (gaps). A host
+// underrun (already counted as a request without data) or no client at all is not a guest-side gap and ends the run.
+static void NoteGuestGap(bool& last_frame_sounding, uint32_t& gap_frames, const float* frame, bool not_the_guest) {
+  if (not_the_guest) {
+    last_frame_sounding = false;
+    gap_frames = 0;
+    return;
+  }
+  bool sounding = false;
+  for (size_t i = 0; i < SwitchAudioDriver::kChannelSamples * 2; ++i) {
+    if (frame[i] != 0.0f) {
+      sounding = true;
+      break;
+    }
+  }
+  if (sounding) {
+    if (gap_frames > 0 && gap_frames <= 48) {
+      RexSwitchPerfAdd(33, gap_frames);
+      RexSwitchPerfAdd(34, 1);
+    }
+    gap_frames = 0;
+    last_frame_sounding = true;
+  } else if (last_frame_sounding || gap_frames > 0) {
+    last_frame_sounding = false;
+    if (++gap_frames > 48) {
+      gap_frames = 0;  // intended silence: stop tracking until sound returns
+    }
+  }
+}
+
 void SwitchAudioSystem::FillAndAppend(size_t buffer_index) {
   Output& output = *output_;
   output.mix.fill(0.0f);
@@ -369,10 +415,17 @@ void SwitchAudioSystem::FillAndAppend(size_t buffer_index) {
   const float gain = GetOutputGain();
   uint32_t frames_mixed = 0;
   uint32_t frames_missing = 0;
+  // Port 542: one relaxed load per buffer; nothing below is done when no report reads the counters.
+  const bool track_gaps = output.gap_counter && RexSwitchPerfAddOn();
+  if (!track_gaps) {
+    output.last_frame_sounding = false;
+    output.gap_frames = 0;
+  }
   {
     std::lock_guard<std::mutex> guard(drivers_mutex_);
     for (uint32_t frame = 0; frame < kFramesPerBuffer; ++frame) {
       float* out = output.mix.data() + frame * SwitchAudioDriver::kChannelSamples * 2;
+      bool frame_missing = false;
       for (SwitchAudioDriver* driver : drivers_) {
         // A client with nothing queued contributes silence and gets no
         // release, exactly as the SDL driver does on underrun.
@@ -380,8 +433,10 @@ void SwitchAudioSystem::FillAndAppend(size_t buffer_index) {
           ++frames_mixed;
         } else {
           ++frames_missing;
+          frame_missing = true;
         }
       }
+      if (track_gaps) NoteGuestGap(output.last_frame_sounding, output.gap_frames, out, frame_missing || drivers_.empty());
     }
   }
   s16* samples = output.samples[buffer_index];

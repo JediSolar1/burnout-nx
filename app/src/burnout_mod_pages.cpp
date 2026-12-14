@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <mutex>
@@ -39,6 +40,8 @@
 #include "burnout_achievement_categories.h"
 #include "burnout_menu_patch.h"
 #include "game_menu.h"
+#include "mp/mp_online.h"
+#include <rex/kernel/xam/online_provider.h>
 
 REXCVAR_DEFINE_STRING(mod_pages_test_keys, "", "Burnout/Mods",
                       "Test runs only: keys pressed on an open JUKEBOX or MODS page, one every 0.8 s, from the page's "
@@ -73,6 +76,7 @@ std::string g_request_plugin, g_request_label;  // (g_pages_mutex)
 struct PluginRow {
   std::string text, tag, value;
   uint32_t flags = 0;
+  std::string sub, extra;  // MP-B 0.3.1 (styled pages)
 };
 struct PluginView {
   std::string heading_text, heading_tag, heading_value, empty_text, note, shortcut_button, shortcut_action;
@@ -87,6 +91,8 @@ struct PluginView {
   uint32_t elapsed_ms = 0, duration_ms = 0;
   double read_time = 0.0;  // when elapsed_ms was read (the time runs on between two readings)
   std::string player_state, player_button[3], player_action[3];
+  bool back_event = false;      // MP-B 0.1.0: B goes to the page (BNX_PAGE_BACK)
+  uint32_t select_serial = 0;   // the page's last cursor request
   // 0.5.2: the panel layout (BnxPageView.layout and what follows it)
   uint32_t layout = 0;
   std::string row_action, alt_button, alt_action;
@@ -94,6 +100,12 @@ struct PluginView {
   std::string panel_heading, panel_source, panel_line[3], panel_note;
   uint64_t art_key = 0;
   bool art_badge = false;
+  // MP-B 0.3.1: the online menus' own layouts (BnxPageView.style and what follows it)
+  uint32_t style = 0;
+  std::string title, subtitle, help, panel_extra[2];
+  bool credits = false;
+  uint32_t action_serial = 0;
+  bool action_primed = false;  // the serial of this opening's first reading is taken without acting on it
 };
 
 // 0.5.2: a page's pictures (the Jukebox's album covers), made once per key and kept; six at most, the oldest unused
@@ -111,6 +123,12 @@ constexpr uint32_t kArtMaxSide = 512;
 const char* const kConfigKeys[] = {"language", "frame_cap", "banjo_renut_render_height_handheld",
                                    "banjo_renut_dynamic_resolution_handheld", "banjo_renut_render_height_docked",
                                    "banjo_renut_dynamic_resolution_docked", "ssasr_brightness", "banjo_renut_smaa",
+                                   // MP-B 0.3.4 (owner, 2026-12-11: "the new settings options from this new base like
+                                   // LSFG"): the rows ports 728-731 gave the game menu's Settings: anti-aliasing per
+                                   // console mode (Off / SMAA / FXAA, in place of the SMAA row), the upscale filter
+                                   // (Nearest / Bilinear / FSR Full / FSR Lite), frame generation and its network.
+                                   "renut_aa_handheld", "renut_aa_docked", "banjo_renut_upscale_filter",
+                                   "renut_lsfg_mode", "renut_lsfg_performance",
                                    "msaa_level", "four_core_mode", "banjo_show_fps"};
 // The concept's names for them (upper case, as the game's menus).
 const char* ConfigLabel(const std::string& key, const std::string& fallback) {
@@ -121,6 +139,9 @@ const char* ConfigLabel(const std::string& key, const std::string& fallback) {
       {"banjo_renut_render_height_docked", "FIXED DOCKED RESOLUTION"},
       {"banjo_renut_dynamic_resolution_docked", "DOCKED DYNAMIC RESOLUTION"}, {"ssasr_brightness", "BRIGHTNESS"},
       {"banjo_renut_smaa", "SMAA"}, {"msaa_level", "MSAA"}, {"four_core_mode", "4-CORE MODE"},
+      {"renut_aa_handheld", "HANDHELD ANTI-ALIASING"}, {"renut_aa_docked", "DOCKED ANTI-ALIASING"},
+      {"banjo_renut_upscale_filter", "UPSCALE FILTER"}, {"renut_lsfg_mode", "FRAME GENERATION (LSFG)"},
+      {"renut_lsfg_performance", "FRAME GENERATION MODEL"},
       {"banjo_show_fps", "FPS COUNTER"}};
   for (const auto& [k, n] : kNames)
     if (key == k) return n;
@@ -339,16 +360,479 @@ const char* IconName(std::initializer_list<const char*> names) {
   return last;
 }
 
+// ---- MP-B 0.3.1: the online menus' own layouts (BnxPageView.style; the owner's four concepts, 2026-12-09) ----------
+// BROWSER: "Online Play" (sections of servers and local games on the left, DETAILS on the right, a bar of buttons
+// and help at the bottom). MENU: the game's own centred menu (the online main menu). TABLE: "Available Games".
+// OPTIONS: "Online Settings". The plugin describes rows as for any page; only the drawing differs. Everything is
+// laid out in 720ths of the height, so handheld (720p) and docked (1080p) show the same picture.
+struct StyledArgs {
+  ImDrawList* dl;
+  ImFont* font;
+  float size, W, H, u;
+  const PluginView* v;
+  int row;
+  int* scroll;
+  ImTextureID art, plate;
+  std::string title;  // the opener's, when the page names none
+};
+
+ImU32 StatusColour(uint32_t flags, ImU32 none) {
+  return (flags & BNX_ROW_GOOD) ? IM_COL32(120, 214, 60, 255) : (flags & BNX_ROW_WARN) ? IM_COL32(250, 190, 40, 255)
+         : (flags & BNX_ROW_BAD) ? IM_COL32(232, 62, 52, 255) : none;
+}
+bool RowChoosable(const PluginRow& r) { return !(r.flags & (BNX_ROW_HEADING | BNX_ROW_INFO)); }
+
+// A black brush band (the concepts' row backgrounds).
+void DarkBand(ImDrawList* dl, ImVec2 a, ImVec2 b, uint32_t seed, int alpha = 215) {
+  BrushStrip(dl, a, b, IM_COL32(8, 8, 8, alpha), seed);
+}
+
+// The title block at the top left: the hazard strip, the title, the yellow line under it.
+void StyledTitle(const StyledArgs& a, float y) {
+  const float u = a.u, big = a.size * 1.7f, mid = a.size * 1.05f;
+  const std::string title = a.v->title.empty() ? a.title : a.v->title;
+  Chevrons(a.dl, ImVec2(0, y + 8 * u), ImVec2(196 * u, y + 36 * u));
+  const float tw = TextW(a.font, big, title);
+  DarkBand(a.dl, ImVec2(196 * u, y - 4 * u), ImVec2(230 * u + tw + 70 * u, y + big + 8 * u), 3, 170);
+  ItalicText(a.dl, a.font, big, ImVec2(212 * u, y), kWhite, title);
+  for (int k = 0; k < 2; ++k) {  // the two slashes after the title
+    const float sx = 232 * u + tw + float(k) * 18 * u;
+    a.dl->AddQuadFilled(ImVec2(sx + 14 * u, y + 6 * u), ImVec2(sx + 24 * u, y + 6 * u), ImVec2(sx + 10 * u, y + big),
+                        ImVec2(sx, y + big), kYellow);
+  }
+  if (!a.v->subtitle.empty()) ItalicText(a.dl, a.font, mid, ImVec2(222 * u, y + big + 4 * u), kYellow, a.v->subtitle);
+}
+
+// The buttons at the bottom right, in the game's order (the least used first, Select last), and the help strip.
+void StyledButtons(const StyledArgs& a, bool bar) {
+  const PluginView& v = *a.v;
+  const float u = a.u, W = a.W, H = a.H, psz = a.size * 0.95f;
+  struct P {
+    const char* button;
+    std::string action;
+  };
+  std::vector<P> prompts;
+  if (bar) {  // BROWSER: Select first, as its concept
+    prompts.push_back({"A", v.row_action.empty() ? "SELECT" : v.row_action});
+    prompts.push_back({"B", "BACK"});
+    if (!v.alt_button.empty()) prompts.push_back({v.alt_button.c_str(), v.alt_action});
+    if (!v.shortcut_button.empty()) prompts.push_back({v.shortcut_button.c_str(), v.shortcut_action});
+  } else {
+    prompts.push_back({"B", "BACK"});
+    if (!v.shortcut_button.empty()) prompts.push_back({v.shortcut_button.c_str(), v.shortcut_action});
+    if (!v.alt_button.empty()) prompts.push_back({v.alt_button.c_str(), v.alt_action});
+    prompts.push_back({"A", v.row_action.empty() ? "SELECT" : v.row_action});
+  }
+  float total = 0.0f;
+  for (const P& p : prompts) total += PromptWidth(a.font, psz, p.button, p.action.c_str());
+  if (bar) {
+    const float by0 = H - 62 * u, by1 = H - 18 * u;
+    a.dl->AddRectFilled(ImVec2(0, by0), ImVec2(W, by1), IM_COL32(6, 6, 6, 205));
+    float px = 110 * u;
+    const float py = (by0 + by1) * 0.5f - psz * 0.55f;
+    for (const P& p : prompts) px += Prompt(a.dl, a.font, psz, ImVec2(px, py), p.button, p.action.c_str());
+    if (!v.help.empty()) {  // one line, or two smaller ones
+      const float hx = std::max(px + 10 * u, W * 0.52f), hw = W - 36 * u - hx;
+      a.dl->AddLine(ImVec2(hx - 16 * u, by0 + 7 * u), ImVec2(hx - 16 * u, by1 - 7 * u), kYellow, 2.0f * u);
+      const float one = psz * 0.9f;
+      if (TextW(a.font, one, v.help) <= hw) {
+        ItalicText(a.dl, a.font, one, ImVec2(hx, py + 1 * u), kWhite, v.help, hw);
+      } else {
+        const float two = psz * 0.68f;
+        const std::vector<std::string> lines = WrapLines(a.font, two, v.help, hw, 2);
+        float ly = (by0 + by1) * 0.5f - two * 1.12f;
+        for (const std::string& line : lines) {
+          ItalicText(a.dl, a.font, two, ImVec2(hx, ly), kWhite, line, hw);
+          ly += two * 1.15f;
+        }
+      }
+    }
+    return;
+  }
+  if (!v.help.empty()) {  // the game's help strip: a worn yellow band, the line in white
+    const float room = W - 340 * u;
+    float hs = a.size * 0.92f;
+    std::vector<std::string> lines = WrapLines(a.font, hs, v.help, room, 2);
+    if (lines.size() > 1) {  // two lines: a little smaller, the strip a little taller
+      hs = a.size * 0.76f;
+      lines = WrapLines(a.font, hs, v.help, room, 2);
+    }
+    const float lh = hs * 1.15f, th = lh * float(lines.size());
+    const float hy1 = H - 136 * u, hy0 = hy1 - std::max(38 * u, th + 12 * u);
+    BrushStrip(a.dl, ImVec2(150 * u, hy0), ImVec2(W - 150 * u, hy1), IM_COL32(214, 170, 40, 150), 21);
+    float ly = hy0 + (hy1 - hy0 - th) * 0.5f;
+    for (const std::string& line : lines) {
+      const float hw = std::min(TextW(a.font, hs, line), room);
+      ItalicText(a.dl, a.font, hs, ImVec2((W - hw) * 0.5f + 1.5f * u, ly + 1.5f * u), IM_COL32(0, 0, 0, 200), line, room);
+      ItalicText(a.dl, a.font, hs, ImVec2((W - hw) * 0.5f, ly), kWhite, line, room);
+      ly += lh;
+    }
+  }
+  float px = std::max(20 * u, W - 70 * u - total);
+  const float py = H - 108 * u;
+  for (const P& p : prompts) px += Prompt(a.dl, a.font, psz, ImVec2(px, py), p.button, p.action.c_str());
+}
+
+// Keeps the chosen row in view: the first row drawn.
+int StyledScroll(int* scroll, int row, int rows, int visible) {
+  if (row < *scroll) *scroll = row;
+  if (row >= *scroll + visible) *scroll = row - visible + 1;
+  // A heading just above the first row shown stays in view with it.
+  *scroll = std::clamp(*scroll, 0, std::max(0, rows - visible));
+  return *scroll;
+}
+
+void DrawBrowser(const StyledArgs& a) {
+  const PluginView& v = *a.v;
+  ImDrawList* dl = a.dl;
+  ImFont* font = a.font;
+  const float u = a.u, W = a.W, H = a.H, mid = a.size * 1.02f, small_sz = a.size * 0.82f;
+  StyledTitle(a, 26 * u);
+  // Left: the sections.
+  const float lx0 = 150 * u, lx1 = W * 0.625f, top = 112 * u, bottom = H - 76 * u;
+  const float row_h = 38 * u;
+  const float tag_x = lx0 + (lx1 - lx0) * 0.60f, val_x = lx0 + (lx1 - lx0) * 0.84f;
+  const int rows = int(v.rows.size());
+  const int visible = std::max(1, int((bottom - top) / row_h));
+  int first = StyledScroll(a.scroll, a.row, rows, visible);
+  if (first > 0 && first < rows && (v.rows[size_t(first - 1)].flags & BNX_ROW_HEADING) && a.row < first + visible - 1) --first;
+  float y = top;
+  for (int i = first; i < rows && i < first + visible; ++i, y += row_h) {
+    const PluginRow& r = v.rows[size_t(i)];
+    const bool chosen = i == a.row;
+    const ImVec2 ra(lx0, y + 2 * u), rb(lx1, y + row_h - 2 * u);
+    if (r.flags & BNX_ROW_HEADING) {
+      DarkBand(dl, ImVec2(lx0 - 16 * u, y + 1 * u), ImVec2(lx1 + 10 * u, y + row_h - 1 * u), uint32_t(i) + 50, 225);
+      ItalicText(dl, font, mid * 1.12f, ImVec2(lx0 + 20 * u, y + (row_h - mid * 1.12f) * 0.5f), kYellow, r.text, tag_x - lx0 - 40 * u);
+      ItalicText(dl, font, small_sz, ImVec2(tag_x, y + (row_h - small_sz) * 0.5f), kWhite, r.tag);
+      ItalicText(dl, font, small_sz, ImVec2(val_x, y + (row_h - small_sz) * 0.5f), kWhite, r.value);
+      dl->AddLine(ImVec2(lx0, y + row_h - 1 * u), ImVec2(lx1, y + row_h - 1 * u), IM_COL32(246, 186, 18, 110), 1.5f * u);
+      continue;
+    }
+    if (r.flags & BNX_ROW_INFO) {
+      ItalicText(dl, font, small_sz, ImVec2(lx0 + 44 * u, y + (row_h - small_sz) * 0.5f), kGrey, r.text, lx1 - lx0 - 60 * u);
+      continue;
+    }
+    if (chosen) BrushStrip(dl, ra, rb, kYellow, uint32_t(i) + 9);
+    else DarkBand(dl, ra, rb, uint32_t(i) + 9, 190);
+    const bool dim = (r.flags & BNX_ROW_DIM) != 0;
+    const ImU32 ink = chosen ? kCardInk : dim ? kGrey : kWhite;
+    const float ty = y + (row_h - mid) * 0.5f;
+    if (chosen) ItalicText(dl, font, mid, ImVec2(lx0 + 14 * u, ty), kCardInk, ">");
+    ItalicText(dl, font, mid, ImVec2(lx0 + 44 * u, ty), ink, r.text, tag_x - lx0 - 60 * u);
+    if (!r.tag.empty()) {
+      float tx = tag_x;
+      if (const ImU32 dot = StatusColour(r.flags, 0)) {
+        const ImVec2 c(tag_x + 7 * u, y + row_h * 0.5f);
+        dl->AddCircleFilled(c, 7 * u, IM_COL32(10, 10, 10, 255));
+        dl->AddCircleFilled(c, 5 * u, dot);
+        tx += 22 * u;
+      }
+      ItalicText(dl, font, small_sz * 1.05f, ImVec2(tx, y + (row_h - small_sz * 1.05f) * 0.5f), ink, r.tag, val_x - tx - 8 * u);
+    }
+    if (!r.value.empty())
+      ItalicText(dl, font, small_sz * 1.05f, ImVec2(val_x, y + (row_h - small_sz * 1.05f) * 0.5f), ink, r.value, lx1 - val_x - 6 * u);
+  }
+  // Right: DETAILS.
+  if (v.panel_show) {
+    const float rx0 = W * 0.658f, rx1 = W - 44 * u, py0 = 104 * u, py1 = H - 84 * u;
+    dl->AddRectFilled(ImVec2(rx0, py0), ImVec2(rx1, py1), IM_COL32(8, 8, 8, 215), 8 * u);
+    dl->AddRect(ImVec2(rx0, py0), ImVec2(rx1, py1), IM_COL32(214, 196, 150, 200), 8 * u, 0, 2.5f * u);
+    ItalicText(dl, font, mid * 1.2f, ImVec2(rx0 + 22 * u, py0 + 10 * u), kYellow, v.panel_heading.empty() ? "DETAILS" : v.panel_heading);
+    const float ry = py0 + 14 * u + mid * 1.2f + 6 * u;
+    ScratchedRule(dl, rx0 + 10 * u, rx1 - 10 * u, ry, 31);
+    const float cs = std::min(128 * u, (rx1 - rx0) * 0.34f);
+    const ImVec2 ca(rx0 + 22 * u, ry + 14 * u), cb(ca.x + cs, ca.y + cs);
+    if (a.art) {
+      dl->AddRectFilled(ImVec2(ca.x - 3 * u, ca.y - 3 * u), ImVec2(cb.x + 3 * u, cb.y + 3 * u), IM_COL32(235, 235, 235, 255), 4 * u);
+      dl->AddImage(a.art, ca, cb);
+    } else {
+      dl->AddRectFilled(ca, cb, IM_COL32(20, 18, 12, 230), 6 * u);
+      dl->AddRect(ca, cb, kYellowDim, 6 * u, 0, 2.0f * u);
+      const float d = cs * 0.8f;
+      const ImVec2 da(ca.x + (cs - d) * 0.5f, ca.y + (cs - d) * 0.5f);
+      if (a.plate) {
+        dl->AddImage(a.plate, da, ImVec2(da.x + d, da.y + d), ImVec2(2 / 256.0f, 13 / 128.0f), ImVec2(104 / 256.0f, 115 / 128.0f));
+      } else {
+        const ImVec2 c(da.x + d * 0.5f, da.y + d * 0.5f);
+        dl->AddCircleFilled(c, d * 0.5f, IM_COL32(222, 176, 60, 255));
+        const float es = d * 0.42f;
+        ItalicText(dl, font, es, ImVec2(c.x - TextW(font, es, "EA") * 0.5f, c.y - es * 0.55f), kCardInk, "EA");
+      }
+    }
+    const float tx = cb.x + 18 * u, tw = rx1 - 16 * u - tx;
+    float ty = ca.y;
+    {  // the name, made smaller to fit
+      float ns = mid * 1.25f;
+      const float nw = TextW(font, ns, v.panel_source);
+      if (nw > tw && nw > 0) ns = std::max(mid * 0.7f, ns * tw / nw);
+      ItalicText(dl, font, ns, ImVec2(tx, ty), kWhite, v.panel_source, tw);
+      ty += mid * 1.25f + 8 * u;
+    }
+    const std::string* lines[5] = {&v.panel_line[0], &v.panel_line[1], &v.panel_line[2], &v.panel_extra[0], &v.panel_extra[1]};
+    for (int k = 0; k < 5; ++k) {
+      if (lines[k]->empty()) continue;
+      if (k == 3) {  // the lines under the picture start a new block
+        ty = std::max(ty, cb.y + 12 * u);
+        ScratchedRule(dl, rx0 + 10 * u, rx1 - 10 * u, ty, 37);
+        ty += 12 * u;
+      }
+      const float lx = k >= 3 ? rx0 + 24 * u : tx;
+      ItalicText(dl, font, small_sz * 1.05f, ImVec2(lx, ty), k >= 3 ? kWhite : IM_COL32(225, 225, 225, 255), *lines[k], rx1 - 16 * u - lx);
+      ty += small_sz * 1.45f;
+    }
+    if (!v.panel_note.empty()) {
+      ty = std::max(ty, cb.y + 12 * u) + 6 * u;
+      const float ns = small_sz * 0.92f;
+      const size_t room = size_t(std::max(1.0f, (py1 - 10 * u - ty) / (ns * 1.3f)));
+      for (const std::string& line : WrapLines(font, ns, v.panel_note, rx1 - rx0 - 48 * u, room)) {
+        ItalicText(dl, font, ns, ImVec2(rx0 + 24 * u, ty), kYellow, line, rx1 - rx0 - 44 * u);
+        ty += ns * 1.3f;
+      }
+    }
+  }
+  StyledButtons(a, true);
+}
+
+void DrawMenu(const StyledArgs& a) {
+  const PluginView& v = *a.v;
+  ImDrawList* dl = a.dl;
+  ImFont* font = a.font;
+  const float u = a.u, W = a.W, H = a.H, big = a.size * 1.5f, mid = a.size * 1.02f;
+  StyledTitle(a, 48 * u);
+  const int rows = int(v.rows.size());
+  const float top = 176 * u, room = H - 190 * u - top;
+  const float row_h = std::min(50 * u, room / float(std::max(1, rows)));
+  float y = top;
+  for (int i = 0; i < rows; ++i, y += row_h) {
+    const PluginRow& r = v.rows[size_t(i)];
+    const bool chosen = i == a.row, dim = (r.flags & BNX_ROW_DIM) != 0;
+    const float ts = chosen ? std::min(big, row_h * 0.82f) : mid;
+    const float tw = TextW(font, ts, r.text);
+    if (chosen) {
+      const float half = std::max(190 * u, tw * 0.5f + 60 * u);
+      DarkBand(dl, ImVec2(W * 0.5f - half, y + 2 * u), ImVec2(W * 0.5f + half, y + row_h - 2 * u), uint32_t(i) + 70, 150);
+      ScratchedRule(dl, W * 0.5f - half, W * 0.5f + half, y + 3 * u, uint32_t(i) + 71);
+      ScratchedRule(dl, W * 0.5f - half, W * 0.5f + half, y + row_h - 3 * u, uint32_t(i) + 72);
+    } else {
+      dl->AddLine(ImVec2(W * 0.5f - 170 * u, y + row_h - 2 * u), ImVec2(W * 0.5f + 170 * u, y + row_h - 2 * u), IM_COL32(0, 0, 0, 170),
+                  2.0f * u);
+    }
+    const ImVec2 at((W - tw) * 0.5f - ts * kShear * 0.5f, y + (row_h - ts) * 0.5f);
+    ItalicText(dl, font, ts, ImVec2(at.x + 2 * u, at.y + 2 * u), IM_COL32(0, 0, 0, 190), r.text);
+    ItalicText(dl, font, ts, at, dim ? kGrey : chosen ? kWhite : kYellow, r.text);
+    if (!r.value.empty()) {  // a small word beside the row ("NOT AVAILABLE")
+      const float vs = a.size * 0.7f;
+      ItalicText(dl, font, vs, ImVec2((W + tw) * 0.5f + 18 * u, y + (row_h - vs) * 0.5f), kGrey, r.value);
+    }
+  }
+  StyledButtons(a, false);
+}
+
+void DrawTable(const StyledArgs& a) {
+  const PluginView& v = *a.v;
+  ImDrawList* dl = a.dl;
+  ImFont* font = a.font;
+  const float u = a.u, W = a.W, H = a.H, big = a.size * 1.4f, mid = a.size * 1.02f, small_sz = a.size * 0.78f;
+  StyledTitle(a, 40 * u);
+  // The table's own heading, centred between two rules.
+  const float hy = 132 * u;
+  if (!v.heading_text.empty()) {
+    const float hw = TextW(font, big, v.heading_text), half = hw * 0.5f + 60 * u;
+    DarkBand(dl, ImVec2(W * 0.5f - half, hy - 2 * u), ImVec2(W * 0.5f + half, hy + big + 6 * u), 81, 150);
+    ScratchedRule(dl, W * 0.5f - half, W * 0.5f + half, hy - 1 * u, 82);
+    ScratchedRule(dl, W * 0.5f - half, W * 0.5f + half, hy + big + 5 * u, 83);
+    ItalicText(dl, font, big, ImVec2((W - hw) * 0.5f, hy + 1 * u), kWhite, v.heading_text);
+  }
+  const float x0 = 110 * u, x1 = W - 110 * u, top = hy + big + 20 * u, bottom = H - 182 * u;
+  const float c1 = x0 + (x1 - x0) * 0.54f, c2 = x0 + (x1 - x0) * 0.70f, c3 = x0 + (x1 - x0) * 0.86f;  // column centres
+  const float row_h = 54 * u, head_h = 30 * u;
+  const int rows = int(v.rows.size());
+  const auto centred = [&](const std::string& t, float cx, float y, float sz, ImU32 col) {
+    ItalicText(dl, font, sz, ImVec2(cx - TextW(font, sz, t) * 0.5f, y), col, t);
+  };
+  // Row heights differ: the first row shown is found by walking back from the chosen one.
+  const auto height = [&](int i) { return (v.rows[size_t(i)].flags & (BNX_ROW_HEADING | BNX_ROW_INFO | BNX_ROW_CENTER)) ? (v.rows[size_t(i)].flags & BNX_ROW_CENTER ? 40 * u : head_h) : row_h; };
+  int first = std::clamp(*a.scroll, 0, std::max(0, rows - 1));
+  if (a.row < first) first = a.row;
+  for (;;) {
+    float used = 0.0f;
+    for (int i = first; i <= a.row && i < rows; ++i) used += height(i);
+    if (used <= bottom - top || first >= a.row) break;
+    ++first;
+  }
+  if (first == 1 && rows && (v.rows[0].flags & BNX_ROW_HEADING)) {
+    float used = 0.0f;
+    for (int i = 0; i <= a.row && i < rows; ++i) used += height(i);
+    if (used <= bottom - top) first = 0;
+  }
+  *a.scroll = first;
+  float y = top;
+  for (int i = first; i < rows; ++i) {
+    const PluginRow& r = v.rows[size_t(i)];
+    const float h = height(i);
+    if (y + h > bottom + 1.0f) break;
+    const bool chosen = i == a.row;
+    if (r.flags & BNX_ROW_HEADING) {
+      const float ty = y + (h - small_sz) * 0.5f;
+      ItalicText(dl, font, small_sz, ImVec2(x0 + 34 * u, ty), kYellow, r.text);
+      centred(r.tag, c1, ty, small_sz, kYellow);
+      centred(r.value, c2, ty, small_sz, kYellow);
+      centred(r.extra, c3, ty, small_sz, kYellow);
+    } else if (r.flags & BNX_ROW_INFO) {
+      centred(r.text, W * 0.5f, y + (h - small_sz * 1.1f) * 0.5f, small_sz * 1.1f, kGrey);
+    } else if (r.flags & BNX_ROW_CENTER) {
+      if (chosen) {
+        const float half = TextW(font, mid, r.text) * 0.5f + 70 * u;
+        BrushStrip(dl, ImVec2(W * 0.5f - half, y + 3 * u), ImVec2(W * 0.5f + half, y + h - 3 * u), IM_COL32(8, 8, 8, 200), uint32_t(i) + 90);
+        ScratchedRule(dl, W * 0.5f - half, W * 0.5f + half, y + 3 * u, uint32_t(i) + 91);
+        ScratchedRule(dl, W * 0.5f - half, W * 0.5f + half, y + h - 3 * u, uint32_t(i) + 92);
+      }
+      centred(r.text, W * 0.5f, y + (h - mid) * 0.5f, mid, (r.flags & BNX_ROW_DIM) ? kGrey : chosen ? kWhite : kYellow);
+    } else {
+      const ImVec2 ra(x0, y + 3 * u), rb(x1, y + h - 3 * u);
+      DarkBand(dl, ra, rb, uint32_t(i) + 100, chosen ? 225 : 170);
+      if (chosen) dl->AddRect(ImVec2(ra.x - 2 * u, ra.y - 1 * u), ImVec2(rb.x + 2 * u, rb.y + 1 * u), kYellow, 9 * u, 0, 3.0f * u);
+      const bool dim = (r.flags & BNX_ROW_DIM) != 0;
+      const ImU32 ink = dim ? IM_COL32(200, 200, 200, 255) : kWhite;
+      const float name_w = c1 - 70 * u - (x0 + 34 * u);
+      if (r.sub.empty()) {
+        ItalicText(dl, font, mid, ImVec2(x0 + 34 * u, y + (h - mid) * 0.5f), ink, r.text, name_w);
+      } else {
+        ItalicText(dl, font, mid, ImVec2(x0 + 34 * u, y + 7 * u), ink, r.text, name_w);
+        ItalicText(dl, font, small_sz, ImVec2(x0 + 44 * u, y + 9 * u + mid), IM_COL32(225, 225, 225, 255), r.sub, name_w);
+      }
+      const float cy = y + (h - mid) * 0.5f;
+      centred(r.tag, c1, cy, mid, ink);
+      centred(r.value.empty() ? std::string("-") : r.value, c2, cy, mid, ink);
+      if (!r.extra.empty()) {  // the status, as a badge
+        const ImU32 col = StatusColour(r.flags, kGrey);
+        const float bs = small_sz * 0.98f, bw = TextW(font, bs, r.extra) + 26 * u, bh = bs + 12 * u;
+        const ImVec2 ba(c3 - bw * 0.5f, y + (h - bh) * 0.5f), bb(c3 + bw * 0.5f, y + (h + bh) * 0.5f);
+        dl->AddRectFilled(ba, bb, IM_COL32(12, 12, 12, 235), 4 * u);
+        dl->AddRect(ba, bb, col, 4 * u, 0, 2.0f * u);
+        ItalicText(dl, font, bs, ImVec2(ba.x + 12 * u, ba.y + 6 * u), col, r.extra);
+      }
+    }
+    y += h;
+  }
+  StyledButtons(a, false);
+}
+
+void DrawOptions(const StyledArgs& a) {
+  const PluginView& v = *a.v;
+  ImDrawList* dl = a.dl;
+  ImFont* font = a.font;
+  const float u = a.u, W = a.W, H = a.H, mid = a.size * 1.05f, small_sz = a.size * 0.8f;
+  StyledTitle(a, 34 * u);
+  const float x0 = 128 * u, x1 = W - 128 * u, top = 132 * u, bottom = H - (v.help.empty() ? 122 * u : 184 * u);
+  const int rows = int(v.rows.size());
+  // Every row on one screen where they fit at 30 units or more (the settings' thirteen do: emulator run emu_mpb031_f
+  // showed seven and scrolled), else scrolled.
+  const float row_h = std::clamp((bottom - top) / float(std::max(1, rows)), 30 * u, 41 * u);
+  const float val_c = x0 + (x1 - x0) * 0.76f;
+  const int visible = std::max(1, int((bottom - top) / row_h));
+  int first = StyledScroll(a.scroll, a.row, rows, visible);
+  if (first > 0 && (v.rows[size_t(first - 1)].flags & BNX_ROW_HEADING) && a.row < first + visible - 1) --first;
+  float y = top;
+  for (int i = first; i < rows && i < first + visible; ++i, y += row_h) {
+    const PluginRow& r = v.rows[size_t(i)];
+    const bool chosen = i == a.row, dim = (r.flags & BNX_ROW_DIM) != 0;
+    if (r.flags & BNX_ROW_HEADING) {
+      ItalicText(dl, font, mid * 1.05f, ImVec2(x0 + 14 * u, y + row_h - mid * 1.05f - 8 * u), kYellow, r.text);
+      ScratchedRule(dl, x0, x1, y + row_h - 3 * u, uint32_t(i) + 120);
+      continue;
+    }
+    if (r.flags & BNX_ROW_INFO) {
+      const float ty = y + (row_h - small_sz) * 0.5f;
+      if (r.value.empty()) {  // MP-B 0.3.2: a note alone (a result, a problem): centred, in yellow
+        const float tw = std::min(TextW(font, small_sz, r.text), x1 - x0);
+        ItalicText(dl, font, small_sz, ImVec2((x0 + x1 - tw) * 0.5f, ty), kYellow, r.text, x1 - x0);
+        continue;
+      }
+      ItalicText(dl, font, small_sz, ImVec2(x0 + (x1 - x0) * 0.20f, ty), kGrey, r.text);
+      ItalicText(dl, font, small_sz, ImVec2(val_c - TextW(font, small_sz, r.value) * 0.5f, ty), kGrey, r.value);
+      continue;
+    }
+    const ImVec2 ra(x0, y + 3 * u), rb(x1, y + row_h - 3 * u);
+    // MP-B 0.3.2 (owner): a button row (GAME OPTIONS) is the framed band whether chosen or not; a plain centred row
+    // (BACK) is its text alone until it is chosen.
+    const bool button = (r.flags & BNX_ROW_BUTTON) != 0, centre = (r.flags & BNX_ROW_CENTER) != 0;
+    if (!centre || button || chosen) DarkBand(dl, ra, rb, uint32_t(i) + 130, chosen ? 225 : 185);
+    if (chosen || button) {
+      ScratchedRule(dl, x0 - 6 * u, x1 + 6 * u, y + 2 * u, uint32_t(i) + 131);
+      ScratchedRule(dl, x0 - 6 * u, x1 + 6 * u, y + row_h - 2 * u, uint32_t(i) + 132);
+      dl->AddLine(ImVec2(x0 - 6 * u, y + row_h - 2 * u), ImVec2(x0 + 12 * u, y + 2 * u), kYellow, 2.5f * u);
+    }
+    const float ty = y + (row_h - mid) * 0.5f;
+    if (r.flags & BNX_ROW_CENTER) {
+      const float tw = TextW(font, mid, r.text);
+      ItalicText(dl, font, mid, ImVec2((x0 + x1 - tw) * 0.5f, ty), dim ? kGrey : chosen ? kWhite : kYellow, r.text);
+      continue;
+    }
+    ItalicText(dl, font, mid, ImVec2(x0 + 60 * u, ty), dim ? kGrey : kWhite, r.text, val_c - 150 * u - (x0 + 60 * u));
+    if (!r.value.empty()) {
+      float vs = mid;
+      float vw = TextW(font, vs, r.value);
+      const float room = 2.0f * (x1 - 60 * u - val_c);
+      if (vw > room && vw > 0) {
+        vs = std::max(mid * 0.6f, vs * room / vw);
+        vw = TextW(font, vs, r.value);
+      }
+      const ImU32 col = StatusColour(r.flags, dim ? kGrey : kWhite);
+      ItalicText(dl, font, vs, ImVec2(val_c - vw * 0.5f, y + (row_h - vs) * 0.5f), col, r.value, room);
+      if (r.flags & BNX_ROW_SELECTOR) {
+        const ImU32 arrow = chosen ? kYellow : kGrey;
+        const float ax = std::max(vw * 0.5f + 26 * u, 96 * u), ah = 9 * u, cy = y + row_h * 0.5f;
+        dl->AddTriangleFilled(ImVec2(val_c - ax - 9 * u, cy), ImVec2(val_c - ax, cy - ah), ImVec2(val_c - ax, cy + ah), arrow);
+        dl->AddTriangleFilled(ImVec2(val_c + ax + 9 * u, cy), ImVec2(val_c + ax, cy - ah), ImVec2(val_c + ax, cy + ah), arrow);
+      }
+    }
+  }
+  StyledButtons(a, false);
+}
+
+void DrawStyledPage(const StyledArgs& a) {
+  switch (a.v->style) {
+    case BNX_PAGE_STYLE_BROWSER: DrawBrowser(a); break;
+    case BNX_PAGE_STYLE_MENU: DrawMenu(a); break;
+    case BNX_PAGE_STYLE_TABLE: DrawTable(a); break;
+    default: DrawOptions(a); break;
+  }
+}
+
+// The cursor's next row in a styled page: headings and information lines are passed over.
+int StyledStep(const PluginView& v, int row, int dir) {
+  const int rows = int(v.rows.size());
+  for (int n = 0; n < rows; ++n) {
+    row = (row + dir + rows) % rows;
+    if (RowChoosable(v.rows[size_t(row)])) return row;
+  }
+  return row;
+}
+
 }  // namespace
 
 void Open(Page page, From from) {
   g_request_from.store(int(from));
   g_request.store(int(page));
 }
+std::string g_notice_title, g_notice_text;  // (g_pages_mutex)
+void ShowNotice(const std::string& title, const std::string& text) {
+  {
+    std::lock_guard<std::mutex> lock(g_pages_mutex);
+    g_notice_title = title;
+    g_notice_text = text;
+  }
+  Open(Page::kNotice, From::kOverlay);
+}
+
 void OpenAchievements(From from) {
   g_request_from.store(int(from));
   g_request.store(int(Page::kAchievements));
 }
+std::string g_close_plugin;  // MP-B 0.1.0: a plugin asked to close its page (g_pages_mutex)
+
 void OpenPlugin(const std::string& plugin_id, const std::string& menu_label, From from) {
   g_request_from.store(int(from));
   {
@@ -371,6 +855,16 @@ void DropPluginPages(const std::string& plugin_id) {
   std::erase_if(g_pages, [&](const PluginPage& p) { return p.plugin == plugin_id; });
 }
 bool IsOpen() { return g_open.load() || g_request.load() != 0; }
+void ClosePlugin(const std::string& plugin_id) {
+  std::lock_guard<std::mutex> lock(g_pages_mutex);
+  g_close_plugin = plugin_id;
+}
+bool HasPluginPage(const std::string& plugin_id) {
+  std::lock_guard<std::mutex> lock(g_pages_mutex);
+  for (const auto& p : g_pages)
+    if (p.plugin == plugin_id) return true;
+  return false;
+}
 bool Covering() { return g_covering.load(); }
 Page TakeClosed() { return Page(g_closed.exchange(0)); }
 
@@ -420,6 +914,20 @@ struct ModPagesDialog::State {
   // 0.5.2: CONFIGURATION: indexes into the game menu's Settings rows
   std::vector<size_t> cfg;
   int cfg_scroll = 0;
+  // MP-B 0.3.1
+  bool inject_back = false;         // the page closed for the game's own Back: pressed for the game once it is closed
+  // MP-B 0.3.2: the online main menu is the port's whenever the game's is up, the login is done and the game shows
+  // no message box of its own; after an item was handed to the game it waits until hold_until_ms (the game's time to
+  // change its screen or raise its box).
+  int64_t hold_until_ms = 0, popup_ms = 0;
+  // The OPTIONS menu (Page::kOptions): opened by the online menus, B comes back to them.
+  bool hub = false, hub_online = false, hub_return = false;
+  int hub_row = 0;
+  uint32_t hub_mode = 3;  // the multiplayer page to come back to: 2 the online main menu, 3 the online settings
+  int openings = 0;  // pages opened so far (mod_pages_test_keys' parts)  // ... when, and the player's last press since (steady clock)
+  bool config_return = false;       // CONFIGURATION was opened from the online settings: B goes back to them
+  bool main_menu_reached = false;   // the credits line's rule (see OnDraw)
+  uint32_t last_screen = ~0u;
 };
 
 ModPagesDialog::ModPagesDialog(rex::ui::ImGuiDrawer* drawer,
@@ -433,6 +941,13 @@ ModPagesDialog::~ModPagesDialog() = default;
 
 bool ModPagesDialog::WantsFrame() const {
   if (s_->phase != State::Phase::kClosed || g_request.load() != 0) return true;
+  // MP-B 0.3.0: the port credits line in the front end, and the X prompt on the Burnout Clips screens.
+  // MP-B 0.3.1: the line is shown only until the main menu is reached (and on the online menus' pages); the online
+  // main menu opens by itself when the game's own comes up.
+  if ((burnout::menu_patch::FrontEndShown() && !s_->main_menu_reached) || burnout::mp::ClipsScreenUp() ||
+      burnout::mp::OnlineMenuReady())
+    return true;
+  if (burnout::menu_patch::CurrentScreen() != s_->last_screen) return true;  // (one frame: the screen's change is noted)
   return !s_->test_opened && !REXCVAR_GET(mod_pages_test_open).empty();  // (test runs: until the page was opened)
 }
 
@@ -447,14 +962,20 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     else if (test == "controls") blur::RequestGameMenu(blur::GameMenuPage::kControls);
     else if (!test.empty()) OpenPlugin(test, test, From::kDriverDetails);
   }
+  // MP-B 0.3.1 (emulator run emu_mpb031_b): IsOpen() is the request OR the open flag, and the request was taken
+  // here before the flag was set further down. The game's thread (the online gate, which holds the login while
+  // the page is open) read "not open" in between, took the page for closed and let the login go on offline: the
+  // page then stood over the main menu and CONNECT led nowhere. The flag is set before the request is taken.
+  if (g_request.load() != 0) g_open = true;
   if (const int want = g_request.exchange(0)) {
     s.page = Page(want);
     if (s.page == Page::kPlugin) {
       std::lock_guard<std::mutex> lock(g_pages_mutex);
       s.plugin = g_request_plugin;
       s.title = "[" + Upper(g_request_label) + "]";
-      for (const auto& p : g_pages)
-        if (p.plugin == s.plugin && p.page.title) s.title = p.page.title;
+      for (const auto& p : g_pages)  // MP-B 0.3.0: a label other than the page's own row keeps its own title
+        if (p.plugin == s.plugin && p.page.title && (!p.page.menu_label || Upper(g_request_label) == p.page.menu_label))
+          s.title = p.page.title;
       s.view = {};
       s.announce_open = true;
     }
@@ -465,6 +986,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     s.view_time = -10.0;
     s.opened = ImGui::GetTime();
     s.keys_start = s.opened;
+    ++s.openings;
     s.draws_since_open = 0;
     s.test_key = 0;
     s.plugin_from_mods = false;
@@ -480,6 +1002,8 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
               if ((*rows)[i].key == key) s.cfg.push_back(i);
     }
     s.from = From(g_request_from.load());
+    if (s.page == Page::kOptions) s.row = s.hub_row;
+    else if (s.page == Page::kPlugin && !s.hub_return) s.hub = false;  // a page opened by anything else ends OPTIONS
     if (s.page == Page::kAchievements) {
       s.ach_tab = 0;
       s.ach_row[0] = s.ach_row[1] = s.ach_scroll[0] = s.ach_scroll[1] = 0;
@@ -489,20 +1013,117 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     g_open = true;
     REXLOG_INFO("[pages] {} opened", s.page == Page::kPlugin ? s.title
                                      : s.page == Page::kAchievements ? std::string("ACHIEVEMENTS")
+                                     : s.page == Page::kOptions ? std::string("OPTIONS")
+                                     : s.page == Page::kNotice ? std::string("a notice")
                                      : s.page == Page::kConfig ? "CONFIGURATION (" + std::to_string(s.cfg.size()) + " rows)"
                                                                : std::string("MODS"));
   }
   g_covering.store(s.phase == State::Phase::kOpening || s.phase == State::Phase::kOpen);
+  {
+    // MP-B 0.3.0 (owner, 2026-12-09): "PORT CREDITS:JediSolar1 (Github)" at the top left from the start screen through
+    // the front end and on every page of the port (not in a race), above everything and clear of the game's own
+    // titles; and, on the Burnout Clips screens, X CHANGE CLIP SERVER beside the game's Back prompt.
+    const bool page_up = s.phase != State::Phase::kClosed;
+    const bool clips = !page_up && burnout::mp::ClipsScreenUp();
+    static uint32_t seen_x = 0;
+    if (!clips) seen_x = rex::kernel::xam::FirstControllerXPresses();
+    // MP-B 0.3.1 (owner, 2026-12-09: "the port credits are appearing on every menu"): the line is shown from the start
+    // screen through the loading of the player file, and no longer once the game's main menu (World Tour, Online ...)
+    // has come up; after that only on the four online menus of the port (their pages ask for it, BnxPageView.credits).
+    // The rule reads the game's own screen id, not a clock; going back to the start screen shows the line again.
+    const uint32_t screen = burnout::menu_patch::CurrentScreen();
+    if (screen != s.last_screen) {
+      REXLOG_INFO("[pages] the game's screen is {:#x} (was {:#x})", screen, s.last_screen);
+      s.last_screen = screen;
+      if (screen == burnout::menu_patch::kScreenMainMenu) s.main_menu_reached = true;
+      else if (burnout::menu_patch::IsStartFlowScreen(screen)) s.main_menu_reached = false;
+    }
+    // MP-B 0.3.2 (owner's report on 0.3.1: "a match option opens the old Xbox Live menu; a few seconds later the game
+    // returns to the new Online menu"). 0.3.1 gave the port's menu back 2 s after an item was handed to the game unless
+    // a message box came later than that item's time, which it had set 0.6 s too late: QUICK MATCH's question box
+    // counted as "none", and the menu came back over it (PC run z01_tree). Now the game's own state decides: its
+    // message box object says whether a box is up (burnout::menu_patch::PopupUp), and the port's menu is shown only
+    // while none is, never on a timer over a box the player is still reading.
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (burnout::menu_patch::PopupUp()) s.popup_ms = now_ms;
+    // The online main menu (the owner's concept, AVAILABLE GAMES first) opens over the game's own when that comes up.
+    if (!page_up && g_request.load() == 0 && screen == burnout::menu_patch::kScreenOnlineMain &&
+        now_ms > s.hold_until_ms && now_ms - s.popup_ms > 350 &&
+        burnout::mp::OnlineMenuReady() && HasPluginPage("multiplayer") && burnout::mp::SetPageMode(2)) {
+      REXLOG_INFO("[pages] the game's online main menu is up: the port's online main menu over it");
+      OpenPlugin("multiplayer", "ONLINE", From::kXboxLive);
+    }
+    const bool credit_page = page_up && s.page == Page::kPlugin && s.view.credits;
+    const bool credit_start = !page_up && burnout::menu_patch::FrontEndShown() && !s.main_menu_reached;
+    if (credit_page || credit_start || clips) {
+      float fsize = 0.0f;
+      ImFont* ffont = blur::GameMenuFont(io, &fsize);
+      if (!ffont) {
+        ffont = ImGui::GetFont();
+        fsize = std::max(18.0f, io.DisplaySize.y / 720.0f * 26.0f);
+      }
+      const float fu = io.DisplaySize.y / 720.0f;
+      ImDrawList* fg = ImGui::GetForegroundDrawList();
+      static constexpr char kCredit[] = "PORT CREDITS:JediSolar1 (Github)";
+      const float cs = 15.0f * fu;
+      // Right of the FPS counter's box (renut_engine/Fps.h: at 10,10 in pixels, unscaled; about 60 wide), which is on
+      // by default: on the emulator the line was drawn over it (emu_mpb030_h).
+      const float cx = std::max(8.0f * fu, 82.0f);
+      if (credit_page || credit_start) {
+        fg->AddText(ffont, cs, ImVec2(cx + 1.0f, 5.0f * fu), IM_COL32(0, 0, 0, 200), kCredit);
+        fg->AddText(ffont, cs, ImVec2(cx, 4.0f * fu), IM_COL32(255, 255, 255, 220), kCredit);
+      }
+      if (clips) {
+        const float ps = fsize * 0.8f;
+        const float pw = PromptWidth(ffont, ps, "X", "CHANGE CLIP SERVER");
+        Prompt(fg, ffont, ps, ImVec2(io.DisplaySize.x * 0.60f - pw, io.DisplaySize.y * 0.885f), "X",
+               "CHANGE CLIP SERVER");
+        if (const uint32_t x = rex::kernel::xam::FirstControllerXPresses(); x != seen_x) {
+          seen_x = x;
+          if (HasPluginPage("multiplayer") && burnout::mp::SetPageMode(1)) {
+            REXLOG_INFO("[pages] X on the Burnout Clips screens: the clip server chooser");
+            OpenPlugin("multiplayer", "CLIP SERVER", From::kClips);
+          }
+        }
+      }
+    }
+  }
   if (s.phase == State::Phase::kClosed) return;
   if (s.phase == State::Phase::kClosing) {
     if (!AnyDown()) {  // the game gets its pad back once every button is up (the B that closed the page too)
+      if (s.hub && s.hub_return && g_request.load() == 0) {  // MP-B 0.3.2: one level up: back to OPTIONS, its row chosen
+        s.hub_return = false;
+        s.page = Page::kOptions;
+        s.phase = State::Phase::kOpening;
+        s.row = s.hub_row;
+        s.plugin_from_mods = false;
+        s.keys_start = ImGui::GetTime();  // (mod_pages_test_keys: this counts as an opening)
+        s.test_key = 0;
+        ++s.openings;
+        REXLOG_INFO("[pages] back to OPTIONS (row {})", s.hub_row);
+        return;
+      }
       rex::ui::SetGameInputBlocked(false);
       s.phase = State::Phase::kClosed;
       g_closed = int(s.page);
       g_open = false;
+      if (s.inject_back) {  // MP-B 0.3.1: the online main menu's Back is the game's own Back on its menu under it
+        s.inject_back = false;
+        rex::kernel::xam::InjectFirstControllerButtons(0x2000, 6);
+        REXLOG_INFO("[pages] the game's own Back (B) pressed for it");
+      }
     }
     return;
   }
+  // MP-B 0.3.2 (owner's report: "pressing B can close all menus"; base port 524, taken with ports 513-662). The
+  // block of the game's pad lapses when the menu that set it has not reported a draw for 500 ms, once any menu has
+  // reported one. Only the game menu (CONTROLS, the button-combination menu) reported; from its first opening on,
+  // every page here lost the block half a second after it opened, and a press went to the page AND to the game's
+  // menu under it (a B closed both; an A on the online main menu chose the game's own item too). The pages report
+  // their draws now, and take the block again when the game menu over them gave it up as it closed.
+  rex::ui::SetGameInputBlocked(true);
+  rex::ui::NoteGameInputBlockDrawn();
   if (s.phase == State::Phase::kOpening && !AnyDown()) s.phase = State::Phase::kOpen;
   if (!s.icons_tried) {
     s.icons_tried = true;
@@ -519,7 +1140,14 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
   g_icons = s.icons ? reinterpret_cast<ImTextureID>(s.icons.get()) : ImTextureID{};
   g_test_key = 0;
   {
-    const std::string keys = REXCVAR_GET(mod_pages_test_keys);
+    // MP-B 0.3.1: "abc|def|..." gives each opening of a page its own keys (the last part for every later one).
+    std::string keys = REXCVAR_GET(mod_pages_test_keys);
+    for (int part = 1; part < s.openings; ++part) {
+      const size_t bar = keys.find('|');
+      if (bar == std::string::npos) break;
+      keys.erase(0, bar + 1);
+    }
+    if (const size_t bar = keys.find('|'); bar != std::string::npos) keys.resize(bar);
     if (s.test_key < keys.size() && ImGui::GetTime() - s.keys_start > 0.8 * double(s.test_key + 1)) {
       g_test_key = keys[s.test_key++];
       REXLOG_INFO("[pages] test key {}", g_test_key);
@@ -553,7 +1181,10 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
   // ---- The title: the hazard strip, PAUSED, [JUKEBOX] / [MODS] ----
   const float title_y = 60.0f * u;
   const bool ach_page = s.page == Page::kAchievements;
-  if (s.page == Page::kConfig) {
+  const bool styled = (s.page == Page::kPlugin && s.view.style != BNX_PAGE_STYLE_PLAIN) ||  // MP-B 0.3.1: its own title
+                      s.page == Page::kOptions || s.page == Page::kNotice;
+  if (styled) {
+  } else if (s.page == Page::kConfig) {
     // 0.5.2: CONFIGURATION's own heading (the concept's): a yellow band across the top, the name in black.
     const float by0 = 24 * u, by1 = 84 * u;
     dl->AddQuadFilled(ImVec2(150 * u, by0), ImVec2(W - 150 * u, by0 + 6 * u), ImVec2(W - 170 * u, by1),
@@ -570,7 +1201,8 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
   } else {
   Chevrons(dl, ImVec2(0, title_y + 6 * u), ImVec2(190 * u, title_y + 34 * u));
   ItalicText(dl, font, big, ImVec2(205 * u, title_y), kWhite,
-             s.from == From::kPause ? "PAUSED" : s.from == From::kDriverDetails ? "DRIVER DETAILS" : "BURNOUT REVENGE");
+             s.from == From::kPause ? "PAUSED" : s.from == From::kDriverDetails ? "DRIVER DETAILS"
+             : s.from == From::kXboxLive ? "ONLINE" : s.from == From::kClips ? "BURNOUT CLIPS" : "BURNOUT REVENGE");  // MP-B 0.3.0: "Online", not "Xbox Live"
   ItalicText(dl, font, mid, ImVec2(215 * u, title_y + big + 2 * u), kYellow,
              s.page == Page::kPlugin ? s.title : ach_page ? std::string("[ACHIEVEMENTS]") : std::string("[MODS]"));
   dl->AddLine(ImVec2(205 * u, title_y + big + mid + 10 * u), ImVec2(W * 0.55f, title_y + big + mid + 4 * u),
@@ -585,6 +1217,119 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
   const float x0 = 170 * u, x1 = W - 170 * u, list_top = title_y + big + mid + 30 * u;
   const float row_h = mid * 1.45f;
 
+  if (s.page == Page::kNotice) {
+    // ---- MP-B 0.3.4: a message of the port's own with OK (ShowNotice): A or B closes it ----
+    if (open && (Pressed(confirm, ImGuiKey_Enter, false) || Pressed(back, ImGuiKey_Escape, false))) s.phase = State::Phase::kClosing;
+    PluginView box;
+    box.style = BNX_PAGE_STYLE_MENU;
+    {
+      std::lock_guard<std::mutex> lock(g_pages_mutex);
+      box.title = g_notice_title;
+      box.help = g_notice_text;
+    }
+    box.row_action = "OK";
+    PluginRow ok;
+    ok.text = "OK";
+    box.rows.push_back(ok);
+    StyledArgs args{};
+    args.dl = dl;
+    args.font = font;
+    args.size = size;
+    args.W = W;
+    args.H = H;
+    args.u = u;
+    args.v = &box;
+    args.row = 0;
+    args.scroll = &s.scroll;
+    DrawStyledPage(args);
+    ImGui::End();
+    return;
+  }
+  if (s.page == Page::kOptions) {
+    // ---- MP-B 0.3.2: OPTIONS, opened from the online settings (GAME OPTIONS) and the online main menu (OPTIONS).
+    // The same pages the port's rows open from the game's own Options (Driver Details, a race's pause): the plugins'
+    // pages (JUKEBOX), MODS, CONFIGURATION, ACHIEVEMENTS, CONTROLS. From the online main menu also the game's own
+    // online options and its INFORMATION, each handed to the game's own menu item. B: back to the caller.
+    struct Item {
+      std::string text, help, plugin;
+      int kind;  // 0 plugin page, 1 MODS, 2 CONFIGURATION, 3 ACHIEVEMENTS, 4 CONTROLS, 5 the game's online options, 6 INFORMATION, 7 BACK
+    };
+    std::vector<Item> items;
+    {
+      std::lock_guard<std::mutex> lock(g_pages_mutex);
+      for (const auto& p : g_pages)
+        if (p.plugin != "multiplayer" && p.page.menu_label)
+          items.push_back({Upper(p.page.menu_label), "This mod's own page.", p.plugin, 0});
+    }
+    items.push_back({"MODS", "Turn mods on or off and open their options.", "", 1});
+    items.push_back({"CONFIGURATION", "Resolution, frame rate, brightness, FPS counter and more.", "", 2});
+    items.push_back({"ACHIEVEMENTS", "The game's achievements and which are unlocked.", "", 3});
+    items.push_back({"CONTROLS", "The players' button maps.", "", 4});
+    if (s.hub_online) {
+      items.push_back({"ONLINE OPTIONS", "The game's own online options screen.", "", 5});
+      items.push_back({"INFORMATION", "The game's own online information screen.", "", 6});
+    }
+    items.push_back({"BACK", "", "", 7});
+    const int rows = int(items.size());
+    s.row = std::clamp(s.row, 0, rows - 1);
+    bool leave = false;
+    if (open) {
+      if (Pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_UpArrow) || Pressed(ImGuiKey_GamepadLStickUp)) s.row = (s.row + rows - 1) % rows;
+      if (Pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_DownArrow) || Pressed(ImGuiKey_GamepadLStickDown)) s.row = (s.row + 1) % rows;
+      const bool a = Pressed(confirm, ImGuiKey_Enter, false), b = Pressed(back, ImGuiKey_Escape, false);
+      const Item& it = items[size_t(s.row)];
+      if (b || (a && it.kind == 7)) {
+        leave = true;
+      } else if (a) {
+        s.hub_row = s.row;
+        REXLOG_INFO("[pages] OPTIONS: {}", it.text);
+        if (it.kind == 4) {
+          blur::RequestGameMenu(blur::GameMenuPage::kControls);  // its own menu, over this one; B there closes it alone
+        } else if (it.kind == 5 || it.kind == 6) {
+          s.hub = false;
+          s.hold_until_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch()).count() + 1500;
+          burnout::mp::RequestGameMenu(it.kind == 5 ? 4u : 5u);
+          s.phase = State::Phase::kClosing;
+        } else {
+          s.hub_return = true;
+          if (it.kind == 0) OpenPlugin(it.plugin, it.text, s.from);
+          else if (it.kind == 3) OpenAchievements(s.from);
+          else Open(it.kind == 1 ? Page::kMods : Page::kConfig, s.from);
+        }
+      }
+    }
+    if (leave) {  // back to the online page that opened it, on the row it was opened from
+      s.hub = false;
+      s.hub_return = false;
+      REXLOG_INFO("[pages] OPTIONS: back to the online {}", s.hub_mode == 2 ? "main menu" : "settings");
+      if (HasPluginPage("multiplayer") && burnout::mp::SetPageMode(s.hub_mode)) OpenPlugin("multiplayer", "ONLINE", s.from);
+      else s.phase = State::Phase::kClosing;
+    }
+    PluginView hub;
+    hub.style = BNX_PAGE_STYLE_MENU;
+    hub.title = "OPTIONS";
+    hub.subtitle = s.hub_online ? "[ONLINE]" : "[ONLINE SETTINGS]";
+    hub.help = items[size_t(s.row)].help;
+    for (const Item& it : items) {
+      PluginRow r;
+      r.text = it.text;
+      hub.rows.push_back(r);
+    }
+    StyledArgs args{};
+    args.dl = dl;
+    args.font = font;
+    args.size = size;
+    args.W = W;
+    args.H = H;
+    args.u = u;
+    args.v = &hub;
+    args.row = s.row;
+    args.scroll = &s.scroll;
+    DrawStyledPage(args);
+    ImGui::End();
+    return;
+  }
   if (s.page == Page::kPlugin) {
     // ---- A plugin's page ----
     BnxPage page{};
@@ -677,18 +1422,75 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
             }
           }
         }
+        v.back_event = view.back_event != 0;  // MP-B 0.1.0
+        // MP-B 0.3.1: the online menus' layouts, and what the page asks the host for
+        v.style = view.style;
+        v.title = text(view.title);
+        v.subtitle = text(view.subtitle);
+        v.help = text(view.help);
+        v.credits = view.credits != 0;
+        for (int k = 0; k < 2; ++k) v.panel_extra[k] = text(view.panel_extra[k]);
+        uint32_t action = BNX_ACTION_NONE;
+        if (!v.action_primed) {
+          v.action_primed = true;
+          v.action_serial = view.action_serial;
+        } else if (view.action_serial != v.action_serial) {
+          v.action_serial = view.action_serial;
+          action = view.action;
+        }
+        if (view.select_serial != v.select_serial) {
+          v.select_serial = view.select_serial;
+          s.row = int(view.select_row);  // (clamped to the rows below)
+          s.last_highlight = -1;
+        }
         v.list = int(std::min<uint32_t>(view.rows, 4096));
         v.footers = int(std::min<uint32_t>(view.footers, 6));
         v.rows.assign(size_t(v.list + v.footers), {});
         for (int i = 0; i < v.list + v.footers; ++i) {
           BnxPageRow row{};
           page.row(page.user, uint32_t(i), &row);
-          v.rows[size_t(i)] = {text(row.text), text(row.tag), text(row.value), row.flags};
+          v.rows[size_t(i)] = {text(row.text), text(row.tag), text(row.value), row.flags, text(row.sub), text(row.extra)};
         }
         s.view_time = now;
+        if (action != BNX_ACTION_NONE) {
+          // MP-B 0.3.1: the page hands over to the game (an item of its online main menu, or its Back) or to the
+          // port's CONFIGURATION page. The page is told it closed; the game acts once the pad is its own again.
+          REXLOG_INFO("[pages] {}: action {:#x}", s.plugin, action);
+          page.event(page.user, BNX_PAGE_CLOSED, 0);
+          if (action == BNX_ACTION_CONFIGURATION) {
+            s.config_return = true;
+            Open(Page::kConfig, s.from);
+          } else if ((action & ~0xFFu) == BNX_ACTION_OPTIONS) {
+            // MP-B 0.3.2: the OPTIONS menu; B there comes back to the page that asked (hub_mode).
+            s.hub = true;
+            s.hub_online = (action & 1u) != 0;
+            s.hub_mode = s.hub_online ? 2u : 3u;
+            s.hub_row = 0;
+            s.hub_return = false;
+            Open(Page::kOptions, s.from);
+          } else {
+            s.hold_until_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch()).count() +
+                              (action == BNX_ACTION_GAME_BACK ? 2500 : 1500);
+            if (action == BNX_ACTION_GAME_BACK) s.inject_back = true;
+            else if ((action & ~0xFFu) == BNX_ACTION_GAME_MENU) burnout::mp::RequestGameMenu(action & 0xFFu);
+            s.phase = State::Phase::kClosing;
+          }
+          ImGui::End();
+          return;
+        }
       }
       const PluginView& v = s.view;
       const int songs = v.list, rows = v.list + v.footers;
+      if (rows) s.row = std::clamp(s.row, 0, rows - 1);
+      bool close_asked = false;  // MP-B 0.1.0: the plugin closes its own page (page_close)
+      {
+        std::lock_guard<std::mutex> lock(g_pages_mutex);
+        if (!g_close_plugin.empty()) {
+          close_asked = g_close_plugin == s.plugin;
+          g_close_plugin.clear();
+        }
+      }
       if (open) {
         const ImGuiKey shortcut = ButtonKey(v.shortcut_button);
         int media = -1;  // 0.5.1: a button of the media area, from any row, once per press
@@ -697,7 +1499,12 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
             if (const ImGuiKey key = ButtonKey(v.player_button[k]); key != ImGuiKey_None && Pressed(key, ImGuiKey_None, false))
               media = k;
         const ImGuiKey alt = ButtonKey(v.alt_button);
-        if (Pressed(back, ImGuiKey_Escape, false)) {
+        const bool back_pressed = Pressed(back, ImGuiKey_Escape, false);
+        if (back_pressed && v.back_event && !close_asked) {
+          page.event(page.user, BNX_PAGE_BACK, uint32_t(s.row));  // MP-B 0.1.0: the page goes up a level itself
+          s.view_time = -10.0;
+          REXLOG_INFO("[pages] {}: B (to the page)", s.plugin);
+        } else if (back_pressed || close_asked) {
           page.event(page.user, BNX_PAGE_CLOSED, 0);
           if (s.plugin_from_mods) {  // 0.5.2: back to MODS, its row chosen again (the buttons up first)
             s.page = Page::kMods;
@@ -710,7 +1517,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
           } else {
             s.phase = State::Phase::kClosing;
           }
-        } else if (alt != ImGuiKey_None && s.row < songs && Pressed(alt, ImGuiKey_None, false)) {
+        } else if (alt != ImGuiKey_None && (s.row < songs || v.style != BNX_PAGE_STYLE_PLAIN) && Pressed(alt, ImGuiKey_None, false)) {
           page.event(page.user, BNX_PAGE_ALT, uint32_t(s.row));  // 0.5.2: Y on a list row (ON / OFF)
           s.view_time = -10.0;
           REXLOG_INFO("[pages] {}: {} on row {}", s.plugin, v.alt_button, s.row);
@@ -719,8 +1526,14 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
           s.view_time = -10.0;  // read again next frame
           REXLOG_INFO("[pages] {}: media button {} ({})", s.plugin, media, v.player_action[media]);
         } else if (rows) {
+          if (v.style != BNX_PAGE_STYLE_PLAIN) {  // MP-B 0.3.1: headings and information lines are passed over
+            if (Pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_UpArrow) || Pressed(ImGuiKey_GamepadLStickUp)) s.row = StyledStep(v, s.row, -1);
+            if (Pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_DownArrow) || Pressed(ImGuiKey_GamepadLStickDown)) s.row = StyledStep(v, s.row, 1);
+            if (s.row < rows && !RowChoosable(v.rows[size_t(s.row)])) s.row = StyledStep(v, s.row, 1);
+          } else {
           if (Pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_UpArrow)) s.row = (s.row + rows - 1) % rows;
           if (Pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_DownArrow)) s.row = (s.row + 1) % rows;
+          }
           s.row = std::clamp(s.row, 0, rows - 1);
           const bool a = Pressed(confirm, ImGuiKey_Enter, false);
           const int lr = Pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_RightArrow) ? 1
@@ -744,6 +1557,38 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         }
       }
       if (s.page != Page::kPlugin) {  // went back to MODS: drawn from the next frame
+        ImGui::End();
+        return;
+      }
+      if (v.style != BNX_PAGE_STYLE_PLAIN) {
+        // ---- MP-B 0.3.1: one of the online menus' own layouts, with its own title and buttons ----
+        if (!s.plate_tried) {
+          s.plate_tried = true;
+          const auto* art = burnout::menu_patch::TraxPlate();
+          rex::ui::ImmediateDrawer* idraw = immediate_drawer_ ? immediate_drawer_() : nullptr;
+          if (art && idraw)
+            s.plate = idraw->CreateTexture(art->width, art->height, rex::ui::ImmediateTextureFilter::kLinear, false,
+                                           art->rgba.data());
+        }
+        StyledArgs args{};
+        args.dl = dl;
+        args.font = font;
+        args.size = size;
+        args.W = W;
+        args.H = H;
+        args.u = u;
+        args.v = &v;
+        args.row = s.row;
+        args.scroll = &s.scroll;
+        args.plate = s.plate ? reinterpret_cast<ImTextureID>(s.plate.get()) : ImTextureID{};
+        if (v.art_key)
+          for (auto& art : s.art)
+            if (art.key == v.art_key && art.tex) {
+              art.used = now;
+              args.art = reinterpret_cast<ImTextureID>(art.tex.get());
+            }
+        args.title = s.from == From::kClips ? "BURNOUT CLIPS" : s.from == From::kPause ? "PAUSED" : "ONLINE";
+        DrawStyledPage(args);
         ImGui::End();
         return;
       }
@@ -786,7 +1631,25 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         const float head_y = top + 12 * u;
         ItalicText(dl, font, mid, ImVec2(cx0 + 8 * u, head_y), kYellow, v.heading_text);
         ItalicText(dl, font, mid, ImVec2(tag_x, head_y), kYellow, v.heading_tag);
-        ItalicText(dl, font, mid, ImVec2(val_x, head_y), kYellow, v.heading_value);
+        // MP-B 0.2.1 (console report: names and addresses ran out of the frame): the value column was sized for a
+        // song's length. A wider value starts further left so that it ends inside the frame, is made smaller (to 60 %)
+        // when it would reach what stands left of it, and is cut only then. A value that fits is drawn as before.
+        const auto value_at = [&](const std::string& value, float size, float left_min, float* sz) {
+          const float end = cx1 - size * kShear;
+          *sz = size;
+          float w = TextW(font, size, value);
+          if (val_x + w <= end) return val_x;
+          if (end - w < left_min) {
+            *sz = std::max(size * 0.6f, size * (end - left_min) / w);
+            w = TextW(font, *sz, value);
+          }
+          return std::max(left_min, end - w);
+        };
+        {
+          float hsz = mid;
+          const float hx = value_at(v.heading_value, mid, cx0 + 8 * u + TextW(font, mid, v.heading_text) + 20 * u, &hsz);
+          ItalicText(dl, font, hsz, ImVec2(hx, head_y + (mid - hsz) * 0.6f), kYellow, v.heading_value, cx1 - hx - hsz * kShear);
+        }
         ScratchedRule(dl, cx0, cx1, head_y + mid + 6 * u, 11);
         const float prow = mid * 1.36f;
         const float list_y = head_y + mid + 16 * u;
@@ -819,9 +1682,16 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
             dl->AddTriangleFilled(ImVec2(nx, y + mid * 0.2f), ImVec2(nx, y + mid * 0.85f), ImVec2(nx + mid * 0.5f, y + mid * 0.52f), kWhite);
             nx += mid * 0.75f;
           }
-          ItalicText(dl, font, mid, ImVec2(nx, y), col, t.text, tag_x - nx - 16 * u - mid * kShear);
+          // (0.2.1) the value's place first: it may not start left of the tag's end, or of the row's text (at most
+          // 55 % of the row is kept for that text).
+          const float left_of_value = t.tag.empty()
+                                          ? std::min(nx + TextW(font, mid, t.text), cx0 + (cx1 - cx0) * 0.55f) + 14 * u
+                                          : tag_x + TextW(font, small_sz, t.tag) + 12 * u;
+          float vsz = mid;
+          const float vx = value_at(t.value, mid, left_of_value, &vsz);
+          ItalicText(dl, font, mid, ImVec2(nx, y), col, t.text, std::min(tag_x, vx) - nx - 16 * u - mid * kShear);
           ItalicText(dl, font, small_sz, ImVec2(tag_x, y + (mid - small_sz) * 0.6f), kGrey, t.tag);
-          ItalicText(dl, font, mid, ImVec2(val_x, y), chosen ? kWhite : kYellow, t.value);
+          ItalicText(dl, font, vsz, ImVec2(vx, y + (mid - vsz) * 0.6f), chosen ? kWhite : kYellow, t.value, cx1 - vx - vsz * kShear);
         }
         if (songs > visible) {  // the scroll bar inside the frame's right edge
           const float bar_y0 = list_y, bar_y1 = list_y + float(visible) * prow;
@@ -952,9 +1822,28 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
             }
             ItalicText(dl, font, small_sz, ImVec2(mx0, py0 + bh + 14 * u), kWhite, v.player_state, mx1 - mx0);
           }
-          if (!v.panel_note.empty())
-            ItalicText(dl, font, small_sz * 0.9f, ImVec2(rx0 + 26 * u, cb.y + 26 * u + 16 * u + 14 * u + small_sz * 1.4f),
-                       kGrey, v.panel_note, rx1 - rx0 - 52 * u);
+          if (!v.panel_note.empty()) {
+            // MP-B 0.1.0 (console run 2): the note goes on to further lines at spaces (six at most) instead of being
+            // cut at the panel's edge, so a sentence the player must be able to read whole (the online notice) is;
+            // with no player on the panel it starts right under the plate, and is white there.
+            const float nsz = small_sz * 0.9f, nw = rx1 - rx0 - 52 * u;
+            float ny = v.player_show ? cb.y + 26 * u + 16 * u + 14 * u + small_sz * 1.4f : cb.y + 18 * u;
+            std::string rest = v.panel_note;
+            for (int line = 0; line < 6 && !rest.empty(); ++line) {
+              size_t cut = rest.size();
+              if (line < 5 && TextW(font, nsz, rest) > nw - nsz * kShear) {
+                size_t best = std::string::npos;
+                for (size_t sp = rest.find(' '); sp != std::string::npos; sp = rest.find(' ', sp + 1)) {
+                  if (TextW(font, nsz, rest.substr(0, sp)) > nw - nsz * kShear) break;
+                  best = sp;
+                }
+                if (best != std::string::npos) cut = best;
+              }
+              ItalicText(dl, font, nsz, ImVec2(rx0 + 26 * u, ny), v.player_show ? kGrey : kWhite, rest.substr(0, cut), nw);
+              rest = cut < rest.size() ? rest.substr(cut + 1) : std::string();
+              ny += nsz * 1.25f;
+            }
+          }
           // The panel's hazard corner (bottom right), as the concept's.
           for (int k = 0; k < 5; ++k) {
             const float hx = rx1 - 40 * u - float(k) * 30 * u, hy = bottom - 10 * u;
@@ -1333,6 +2222,10 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       if (Pressed(back, ImGuiKey_Escape, false)) {
         if (menu) menu->ConfigEnd();  // the heavy ones taken, the player's file written (changed keys only)
         s.phase = State::Phase::kClosing;
+        if (s.config_return) {  // MP-B 0.3.1: back to the online settings it was opened from
+          s.config_return = false;
+          if (HasPluginPage("multiplayer") && burnout::mp::SetPageMode(3)) OpenPlugin("multiplayer", "ONLINE", s.from);
+        }
       } else if (rows) {
         if (Pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_UpArrow) || Pressed(ImGuiKey_GamepadLStickUp)) s.row = (s.row + rows - 1) % rows;
         if (Pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_DownArrow) || Pressed(ImGuiKey_GamepadLStickDown)) s.row = (s.row + 1) % rows;

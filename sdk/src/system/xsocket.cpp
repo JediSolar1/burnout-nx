@@ -12,7 +12,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -71,6 +73,62 @@ namespace {
 // Winsock error codes the offline sockets report.
 constexpr uint32_t kWsaEIntr = 10004, kWsaEWouldBlock = 10035, kWsaENetUnreach = 10051;
 constexpr uint32_t kFionbio = 0x8004667E, kFionread = 0x4004667F;
+
+// burnout-nx MP-B: a native sockaddr_in from the guest's logical port and address (host-order values). The old
+// code copied the guest structure's bytes, which is right only where sockaddr_in has a 16-bit family first
+// (Windows); BSD/libnx put sin_len and an 8-bit family there, and SendTo/RecvFrom swapped port and address wrongly.
+constexpr uint16_t AF_INET_GUEST = 2;  // Winsock's AF_INET, as the guest reads it
+
+sockaddr_in NativeIn(uint16_t port, uint32_t address) {
+  sockaddr_in out;
+  std::memset(&out, 0, sizeof(out));
+#if defined(__SWITCH__) || defined(__APPLE__)
+  out.sin_len = sizeof(out);
+#endif
+  out.sin_family = AF_INET;
+  out.sin_port = htons(port);
+  out.sin_addr.s_addr = htonl(address);
+  return out;
+}
+
+// burnout-nx MP-B 0.2.0, PC test runs only: two copies of the game on one PC each need an address of their own,
+// because every player's game ports are the same (1000, 8192, 3075). BNX_LOCAL_ADDRESS (for example 127.0.0.2)
+// makes this copy bind its sockets to that address instead of every address. Host order; 0: not set. Never on
+// the Switch.
+uint32_t TestLocalAddress() {
+#if defined(__SWITCH__)
+  return 0;
+#else
+  static const uint32_t address = [] {
+    const char* text = std::getenv("BNX_LOCAL_ADDRESS");
+    in_addr a{};
+    return (text && *text && inet_pton(AF_INET, text, &a) == 1) ? ntohl(a.s_addr) : 0u;
+  }();
+  return address;
+#endif
+}
+
+// The guest's option names (Winsock numbering) as the host's. false: unknown, passed through unchanged.
+bool NativeOption(uint32_t level, uint32_t optname, int* native_level, int* native_name) {
+  if (level == 0xFFFF) {
+    *native_level = SOL_SOCKET;
+    switch (optname) {
+      case 0x0004: *native_name = SO_REUSEADDR; return true;
+      case 0x0008: *native_name = SO_KEEPALIVE; return true;
+      case 0x0020: *native_name = SO_BROADCAST; return true;
+      case 0x0080: *native_name = SO_LINGER; return true;
+      case 0x1001: *native_name = SO_SNDBUF; return true;
+      case 0x1002: *native_name = SO_RCVBUF; return true;
+      default: return false;
+    }
+  }
+  if (level == 6 && optname == 1) {  // IPPROTO_TCP, TCP_NODELAY
+    *native_level = IPPROTO_TCP;
+    *native_name = 1;
+    return true;
+  }
+  return false;
+}
 
 // Every open offline socket, for the delivery between them.
 std::mutex g_offline_mutex;
@@ -174,9 +232,17 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr, 
     return X_STATUS_SUCCESS;
   }
 
-  int ret = setsockopt(native_handle_, level, optname, (char*)optval_ptr, optlen);
+  int native_level = int(level), native_name = int(optname);
+  int ret;
+  if (NativeOption(level, optname, &native_level, &native_name) && optlen >= 4 && optname != 0x0080) {
+    // An int option: the guest wrote it big-endian.
+    const int value = int(memory::load_and_swap<uint32_t>(static_cast<uint8_t*>(optval_ptr)));
+    ret = setsockopt(native_handle_, native_level, native_name, (const char*)&value, sizeof(value));
+  } else {
+    ret = setsockopt(native_handle_, native_level, native_name, (char*)optval_ptr, optlen);
+  }
   if (ret < 0) {
-    // TODO: WSAGetLastError()
+    last_error_ = rex::net::last_error_wsa();
     return X_STATUS_UNSUCCESSFUL;
   }
 
@@ -203,9 +269,19 @@ X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
     return X_STATUS_SUCCESS;
   }
 
-  int ret = rex::net::socket_ioctl(native_handle_, cmd, arg_ptr);
+  int ret;
+  if (cmd == kFionbio && arg_ptr) {
+    nonblocking_ = memory::load_and_swap<uint32_t>(arg_ptr) != 0;
+    ret = rex::net::socket_set_nonblocking(native_handle_, nonblocking_);
+  } else if (cmd == kFionread && arg_ptr) {
+    const int waiting = rex::net::socket_bytes_waiting(native_handle_);
+    ret = waiting < 0 ? -1 : 0;
+    if (waiting >= 0) memory::store_and_swap<uint32_t>(arg_ptr, uint32_t(waiting));
+  } else {
+    ret = rex::net::socket_ioctl(native_handle_, cmd, arg_ptr);
+  }
   if (ret < 0) {
-    // TODO: Get last error
+    last_error_ = rex::net::last_error_wsa();
     return X_STATUS_UNSUCCESSFUL;
   }
 
@@ -218,13 +294,40 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
     return X_STATUS_UNSUCCESSFUL;
   }
 
-  int ret = connect(native_handle_, (sockaddr*)name, name_len);
+  // sa_data holds the port and the address in network order (the guest's bytes).
+  uint16_t port_be;
+  uint32_t address_be;
+  std::memcpy(&port_be, name->sa_data + 0, 2);
+  std::memcpy(&address_be, name->sa_data + 2, 4);
+  sockaddr_in native = NativeIn(ntohs(port_be), ntohl(address_be));
+  if (const uint32_t local = TestLocalAddress(); local && !bound_) {  // PC test runs: leave from the test address
+    sockaddr_in from = NativeIn(0, local);
+    bind(native_handle_, (sockaddr*)&from, sizeof(from));
+  }
+  int ret = connect(native_handle_, (sockaddr*)&native, sizeof(native));
   if (ret < 0) {
+    last_error_ = rex::net::last_error_wsa();
     return X_STATUS_UNSUCCESSFUL;
   }
 
   return X_STATUS_SUCCESS;
 }
+
+// burnout-nx MP-B (console runs 7 and 8, 2026-12-07): the game's messages between players use UDP port 1000 on every
+// player. The Switch refuses a homebrew program a port below 1024 (bind: EACCES; asking libnx for the system socket
+// service first made no difference in run 8), so there the socket is bound to the port + 10000 instead and the game
+// is not told. Two rules keep the players reachable, for a datagram socket the game bound below 1024:
+//   - a datagram that arrives from another port than the game's own teaches where that player really is: later
+//     datagrams for that player's game port go there, and the game is shown the game port as the sender's;
+//   - a Switch that has not heard from a player yet sends to the game port and to the port + 10000 (another Switch).
+// A PC build never sends the second copy (a closed port answers a Windows socket with an error on its next read).
+// A peer that does neither (Xerenge as it is) sends to port 1000 of a Switch, where nothing listens.
+namespace {
+constexpr uint16_t kLowPortShift = 10000;
+std::mutex g_low_port_mutex;
+std::map<uint64_t, uint16_t> g_low_port_peers;  // (player's address << 16 | game port) -> the port it really uses
+uint64_t LowPortKey(uint32_t address, uint16_t port) { return (uint64_t(address) << 16) | port; }
+}  // namespace
 
 X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
   if (offline_) {
@@ -235,8 +338,23 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
     return X_STATUS_SUCCESS;
   }
 
-  int ret = bind(native_handle_, (sockaddr*)name, name_len);
+  uint32_t bind_address = uint32_t(name->sin_addr);
+  if (!bind_address) bind_address = TestLocalAddress();  // PC test runs only (0 otherwise)
+  sockaddr_in native = NativeIn(uint16_t(name->sin_port), bind_address);
+  int ret = bind(native_handle_, (sockaddr*)&native, sizeof(native));
+  // burnout-nx MP-B (console run 3, 2026-12-06): the link between two players timed out with nothing in either
+  // log to say which side's datagrams were lost, so binds and the first datagrams each way are logged.
+  REXSYS_INFO("[net] bind: socket type {} protocol {} to {:08X}:{} -> {} (errno {})", uint32_t(type_), uint32_t(proto_),
+              uint32_t(name->sin_addr), uint16_t(name->sin_port), ret, ret < 0 ? errno : 0);
+  if (ret < 0 && errno == EACCES && uint32_t(type_) == 2 && uint16_t(name->sin_port) != 0 &&
+      uint16_t(name->sin_port) < 1024) {
+    native = NativeIn(uint16_t(uint16_t(name->sin_port) + kLowPortShift), bind_address);
+    ret = bind(native_handle_, (sockaddr*)&native, sizeof(native));
+    REXSYS_INFO("[net] bind: port {} is refused here; bound to {} instead -> {} (errno {})", uint16_t(name->sin_port),
+                uint16_t(uint16_t(name->sin_port) + kLowPortShift), ret, ret < 0 ? errno : 0);
+  }
   if (ret < 0) {
+    last_error_ = rex::net::last_error_wsa();
     return X_STATUS_UNSUCCESSFUL;
   }
 
@@ -267,17 +385,22 @@ object_ref<XSocket> XSocket::Accept(N_XSOCKADDR* name, int* name_len) {
     return nullptr;
   }
 
-  sockaddr n_sockaddr;
-  socklen_t n_name_len = sizeof(sockaddr);
-  uintptr_t ret = accept(native_handle_, &n_sockaddr, &n_name_len);
-  if (ret == -1) {
+  sockaddr_in n_sockaddr;
+  socklen_t n_name_len = sizeof(n_sockaddr);
+  uintptr_t ret = accept(native_handle_, (sockaddr*)&n_sockaddr, &n_name_len);
+  if (ret == uintptr_t(-1)) {
+    last_error_ = rex::net::last_error_wsa();
     std::memset(name, 0, *name_len);
     *name_len = 0;
     return nullptr;
   }
 
-  std::memcpy(name, &n_sockaddr, n_name_len);
-  *name_len = n_name_len;
+  // The guest's layout: family, then port and address in network order.
+  name->address_family = AF_INET_GUEST;
+  std::memcpy(name->sa_data + 0, &n_sockaddr.sin_port, 2);
+  std::memcpy(name->sa_data + 2, &n_sockaddr.sin_addr.s_addr, 4);
+  std::memset(name->sa_data + 6, 0, 8);
+  *name_len = 16;
 
   // Create a kernel object to represent the new socket, and copy parameters
   // over.
@@ -366,10 +489,36 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADD
   socklen_t nfromlen = sizeof(sockaddr_in);
   int ret = recvfrom(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
                      (sockaddr*)&nfrom, &nfromlen);
+  if (ret >= 0 && uint32_t(type_) == 2) {  // a datagram arrived
+    static std::atomic<uint32_t> traced{0};
+    const uint32_t n = traced.fetch_add(1);
+    if (n < 40 || n % 500 == 0) {
+      REXSYS_INFO("[net] datagram {} in: {} bytes from {:08X}:{} on port {} (first bytes {:02X} {:02X} {:02X} {:02X})", n + 1,
+                  ret, ntohl(nfrom.sin_addr.s_addr), ntohs(nfrom.sin_port), uint16_t(bound_port_), ret > 0 ? buf[0] : 0,
+                  ret > 1 ? buf[1] : 0, ret > 2 ? buf[2] : 0, ret > 3 ? buf[3] : 0);
+    }
+  }
+  uint16_t from_port = ntohs(nfrom.sin_port);
+  if (ret >= 0 && uint32_t(type_) == 2 && bound_ && bound_port_ != 0 && bound_port_ < 1024) {
+    // See kLowPortShift: where this player really sends from, and the game port in its place for the game.
+    const uint64_t key = LowPortKey(ntohl(nfrom.sin_addr.s_addr), bound_port_);
+    std::lock_guard<std::mutex> lock(g_low_port_mutex);
+    if (from_port == bound_port_) {
+      g_low_port_peers.erase(key);
+    } else {
+      uint16_t& known = g_low_port_peers[key];
+      if (known != from_port) {
+        REXSYS_INFO("[net] player {:08X} uses port {} for game port {}", ntohl(nfrom.sin_addr.s_addr), from_port,
+                    uint16_t(bound_port_));
+        known = from_port;
+      }
+      from_port = bound_port_;
+    }
+  }
   if (from) {
-    from->sin_family = nfrom.sin_family;
-    from->sin_addr = ntohl(nfrom.sin_addr.s_addr);  // BE <- BE
-    from->sin_port = nfrom.sin_port;
+    from->sin_family = AF_INET_GUEST;
+    from->sin_addr = ntohl(nfrom.sin_addr.s_addr);  // logical value; stored big-endian
+    from->sin_port = from_port;                     // burnout-nx MP-B: was copied unswapped
     std::memset(from->x_sin_zero, 0, sizeof(from->x_sin_zero));
   }
 
@@ -378,6 +527,29 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADD
   }
 
   return ret;
+}
+
+int XSocket::RecvFromNoWait(uint8_t* buf, uint32_t buf_len, N_XSOCKADDR_IN* from) {
+  if (!offline_) {
+    return -1;
+  }
+  std::unique_lock<std::mutex> lock(incoming_packet_mutex_);
+  if (incoming_packets_.empty()) {
+    return -1;
+  }
+  uint8_t* raw = incoming_packets_.front();
+  incoming_packets_.pop();
+  const packet* pkt = reinterpret_cast<const packet*>(raw);
+  const uint32_t data_len = pkt->data_len;
+  std::memcpy(buf, pkt->data, std::min(data_len, buf_len));
+  if (from) {
+    from->sin_family = 2;  // AF_INET
+    from->sin_addr = pkt->src_ip;
+    from->sin_port = pkt->src_port;
+    std::memset(from->x_sin_zero, 0, sizeof(from->x_sin_zero));
+  }
+  delete[] raw;
+  return int(std::min(data_len, buf_len));
 }
 
 int XSocket::Send(const uint8_t* buf, uint32_t buf_len, uint32_t flags) {
@@ -420,15 +592,38 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADDR_
   }
   */
 
-  sockaddr_in nto;
-  if (to) {
-    nto.sin_addr.s_addr = to->sin_addr;
-    nto.sin_family = to->sin_family;
-    nto.sin_port = to->sin_port;
+  sockaddr_in nto = to ? NativeIn(uint16_t(to->sin_port), uint32_t(to->sin_addr)) : sockaddr_in{};
+  if (to && uint32_t(type_) == 2 && uint16_t(to->sin_port) != 0 && uint16_t(to->sin_port) < 1024) {
+    // See kLowPortShift.
+    uint16_t known = 0;
+    {
+      std::lock_guard<std::mutex> lock(g_low_port_mutex);
+      const auto it = g_low_port_peers.find(LowPortKey(uint32_t(to->sin_addr), uint16_t(to->sin_port)));
+      if (it != g_low_port_peers.end()) known = it->second;
+    }
+    if (known) {
+      nto = NativeIn(known, uint32_t(to->sin_addr));
+    } else {
+#if defined(__SWITCH__)
+      sockaddr_in other = NativeIn(uint16_t(uint16_t(to->sin_port) + kLowPortShift), uint32_t(to->sin_addr));
+      sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags, (sockaddr*)&other, socklen_t(sizeof(other)));
+#endif
+    }
   }
-
-  return sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
-                to ? (sockaddr*)&nto : nullptr, to_len);
+  const int sent = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
+                          to ? (sockaddr*)&nto : nullptr, to ? socklen_t(sizeof(nto)) : 0);
+  if (sent < 0) last_error_ = rex::net::last_error_wsa();
+  if (uint32_t(type_) == 2) {
+    static std::atomic<uint32_t> traced{0};
+    const uint32_t n = traced.fetch_add(1);
+    if (n < 40 || n % 500 == 0 || sent < 0) {
+      REXSYS_INFO("[net] datagram {} out: {} bytes to {:08X}:{} from port {} -> {} (errno {}; first bytes {:02X} {:02X} {:02X} {:02X})",
+                  n + 1, buf_len, to ? uint32_t(to->sin_addr) : 0, to ? uint16_t(to->sin_port) : 0, uint16_t(bound_port_),
+                  sent, sent < 0 ? errno : 0, buf_len > 0 ? buf[0] : 0, buf_len > 1 ? buf[1] : 0, buf_len > 2 ? buf[2] : 0,
+                  buf_len > 3 ? buf[3] : 0);
+    }
+  }
+  return sent;
 }
 
 bool XSocket::QueuePacket(uint32_t src_ip, uint16_t src_port, const uint8_t* buf, size_t len) {

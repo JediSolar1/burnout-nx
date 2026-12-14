@@ -15,6 +15,7 @@
 #include <thread>
 
 #include "bnx_module.h"
+#include "bnx_net.h"
 
 struct BnxMutex {
   std::mutex m;
@@ -210,6 +211,8 @@ bool ResolveInFolder(const std::filesystem::path& folder, const std::string& rel
 }
 
 namespace {
+
+std::string Bounded(const char* s, size_t max);
 
 // ---- The BnxHost functions ------------------------------------------------------------------------------------------
 
@@ -470,6 +473,119 @@ uint32_t HostPageRegister(const BnxHost* host, const BnxPage* page) {
   return f(in->id, page) ? 1 : 0;
 }
 
+// ---- MP-B 0.1.0 ---------------------------------------------------------------------------------------------------
+// Sockets: the network service is started at a plugin's first socket. A handle is the plugin's own (owner = its host).
+bool NetReady() {
+  static std::once_flag once;
+  static bool ready = false;
+  std::call_once(once, [] {
+    std::string error;
+    ready = bnx::net::Start(&error);
+    LogLine(ready ? BNX_LOG_INFO : BNX_LOG_ERROR, ready ? "[plugins] network service started" : "[plugins] no network service: " + error);
+  });
+  return ready;
+}
+int32_t HostNetOpen(const BnxHost* host, uint32_t kind) {
+  if (!Of(host) || !NetReady()) return -1;
+  return bnx::net::Open(host, kind);
+}
+int32_t HostNetBind(const BnxHost* host, int32_t s, uint32_t address, uint16_t port, uint32_t flags) {
+  return bnx::net::Bind(host, s, address, port, flags);
+}
+int32_t HostNetListen(const BnxHost* host, int32_t s, int32_t backlog) { return bnx::net::Listen(host, s, backlog); }
+int32_t HostNetAccept(const BnxHost* host, int32_t s, uint32_t* address, uint16_t* port) {
+  return bnx::net::Accept(host, s, address, port);
+}
+int32_t HostNetConnect(const BnxHost* host, int32_t s, uint32_t address, uint16_t port) {
+  return bnx::net::Connect(host, s, address, port);
+}
+int32_t HostNetSend(const BnxHost* host, int32_t s, const void* data, uint32_t size) { return bnx::net::Send(host, s, data, size); }
+int32_t HostNetRecv(const BnxHost* host, int32_t s, void* data, uint32_t size) { return bnx::net::Recv(host, s, data, size); }
+int32_t HostNetSendTo(const BnxHost* host, int32_t s, const void* data, uint32_t size, uint32_t address, uint16_t port) {
+  return bnx::net::SendTo(host, s, data, size, address, port);
+}
+int32_t HostNetRecvFrom(const BnxHost* host, int32_t s, void* data, uint32_t size, uint32_t* address, uint16_t* port) {
+  return bnx::net::RecvFrom(host, s, data, size, address, port);
+}
+int32_t HostNetPoll(const BnxHost* host, BnxNetPoll* items, uint32_t count, uint32_t timeout_ms) {
+  return bnx::net::Poll(host, items, count, timeout_ms);
+}
+int32_t HostNetMulticast(const BnxHost* host, int32_t s, uint32_t group, uint32_t join) {
+  return bnx::net::Multicast(host, s, group, join);
+}
+int32_t HostNetError(const BnxHost* host, int32_t s) { return bnx::net::Error(host, s); }
+void HostNetClose(const BnxHost* host, int32_t s) { bnx::net::Close(host, s); }
+uint32_t HostNetStatus(const BnxHost*, BnxNetStatus* out) {
+  if (!out || out->size < sizeof(BnxNetStatus)) return 0;
+  if (!NetReady()) {
+    out->link = 0;
+    std::snprintf(out->error, sizeof(out->error), "%s", "the console's network service did not start");
+    return 1;
+  }
+  return bnx::net::Status(out) ? 1 : 0;
+}
+uint32_t HostNetResolve(const BnxHost*, const char* name, uint32_t* address) {
+  if (!name || !address || !NetReady()) return 0;
+  return bnx::net::Resolve(name, address) ? 1 : 0;
+}
+uint32_t HostTextInput(const BnxHost*, const char* header, const char* guide, const char* initial, uint32_t max_chars,
+                       char* out, size_t out_size) {
+  const auto& f = S().services.text_input;
+  if (!f || !out || !out_size) return 2;
+  std::string text;
+  const uint32_t r = f(Bounded(header, 200), Bounded(guide, 400), Bounded(initial, 500), std::clamp<uint32_t>(max_chars, 1, 500), &text);
+  if (r == 1) std::snprintf(out, out_size, "%s", text.c_str());
+  return r;
+}
+uint32_t HostOnlineSet(const BnxHost* host, const BnxOnline* online) {
+  const auto& f = S().services.online_set;
+  if (!Of(host) || !f) return 0;
+  if (online && (online->size < BNX_ONLINE_SIZE_V1 || !online->active)) return 0;
+  return f(host, online) ? 1 : 0;
+}
+uint32_t HostPlayerName(const BnxHost*, char* out, size_t size) {
+  const auto& f = S().services.player_name;
+  std::string name;
+  if (!out || !size || !f || !f(&name)) return 0;
+  std::snprintf(out, size, "%s", name.c_str());
+  return 1;
+}
+uint32_t HostModsList(const BnxHost*, BnxModFn fn, void* user) {
+  const auto& f = S().services.mods_list;
+  std::vector<ModEntry> mods;
+  if (!fn || !f || !f(&mods)) return 0;
+  for (const ModEntry& m : mods) {
+    const BnxModInfo info = {m.folder.c_str(), m.id.c_str(), m.name.c_str(), m.version.c_str(),
+                             m.enabled ? 1u : 0u, m.plugin ? 1u : 0u, m.running ? 1u : 0u};
+    fn(user, &info);
+  }
+  return 1;
+}
+uint32_t HostPageOpen(const BnxHost* host, const char* page_id) {
+  const Instance* in = Of(host);
+  const auto& f = S().services.page_open;
+  if (!in || !page_id || !f) return 0;
+  return f(in->id) ? 1 : 0;  // (one page per plugin: its id names it)
+}
+void HostPageClose(const BnxHost* host) {
+  const Instance* in = Of(host);
+  const auto& f = S().services.page_close;
+  if (in && f) f(in->id);
+}
+uint32_t HostStopping(const BnxHost* host) {
+  Instance* in = Of(host);
+  if (!in) return 1;
+  std::lock_guard lock(in->task_mutex);
+  return in->stop ? 1 : 0;
+}
+
+// What the plugin held of the network, when its start failed or the game closes.
+void ReleaseNetwork(Instance* in) {
+  bnx::net::CloseAll(&in->host);
+  const auto& f = S().services.online_set;
+  if (f) f(&in->host, nullptr);
+}
+
 void FillHost(BnxHost* h) {
   h->abi = BNX_PLUGIN_ABI;
   h->size = uint32_t(sizeof(BnxHost));
@@ -501,6 +617,29 @@ void FillHost(BnxHost* h) {
   h->page_register = &HostPageRegister;
   h->music_status = &HostMusicStatus;
   h->music_control = &HostMusicControl;
+  // MP-B 0.1.0
+  h->net_open = &HostNetOpen;
+  h->net_bind = &HostNetBind;
+  h->net_listen = &HostNetListen;
+  h->net_accept = &HostNetAccept;
+  h->net_connect = &HostNetConnect;
+  h->net_send = &HostNetSend;
+  h->net_recv = &HostNetRecv;
+  h->net_sendto = &HostNetSendTo;
+  h->net_recvfrom = &HostNetRecvFrom;
+  h->net_poll = &HostNetPoll;
+  h->net_multicast = &HostNetMulticast;
+  h->net_error = &HostNetError;
+  h->net_close = &HostNetClose;
+  h->net_status = &HostNetStatus;
+  h->net_resolve = &HostNetResolve;
+  h->text_input = &HostTextInput;
+  h->online_set = &HostOnlineSet;
+  h->player_name = &HostPlayerName;
+  h->mods_list = &HostModsList;
+  h->page_open = &HostPageOpen;
+  h->page_close = &HostPageClose;
+  h->stopping = &HostStopping;
 }
 
 // A string the plugin's descriptor points to, read with a bound (the pointer was checked to be non-null only).
@@ -636,6 +775,7 @@ bool PluginHost::Load(const std::filesystem::path& folder, const std::string& di
   if (rc != 0) {
     // What it registered is forgotten, its queued tasks finished; its code stays (a thread may still be in it).
     StopTasks(in);
+    ReleaseNetwork(in);
     const auto drop = s.services.drop;
     if (drop) drop(in->id);
     in->info = nullptr;
@@ -680,6 +820,7 @@ void PluginHost::Shutdown() {
   for (auto it = running.rbegin(); it != running.rend(); ++it) {
     StopTasks(*it);
     if ((*it)->info->shutdown) (*it)->info->shutdown();
+    ReleaseNetwork(*it);
     LogLine(BNX_LOG_INFO, "[plugins] " + (*it)->folder_name + ": stopped");
   }
 }

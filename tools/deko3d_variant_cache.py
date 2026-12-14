@@ -18,6 +18,7 @@ NRO and adds what it compiles itself. Game data: the build tree and the SD card 
 """
 import argparse
 import concurrent.futures
+import hashlib  # port 722
 import json
 import os
 import re
@@ -29,8 +30,8 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NO_HALVES = True  # ssasr-nx (2026-11-30): --no-census-halves; port 461: the base's default (--census-halves adds them)
 BATCH_OFF = False  # ssasr-nx (2026-12-01): --census-batch-off
-UAM = os.path.join(ROOT, 'out', 'deko3d_tools', 'uam-build', 'uam.exe')
-TAG = b'uam110-sw8-bnx4\0'  # banjo_renut_deko3d.cpp kCacheTag (16 bytes with its terminator)
+UAM = os.path.join(ROOT, 'out', 'deko3d_tools', 'uam-build', 'uam' + ('.exe' if os.name == 'nt' else ''))  # port 637
+TAG = b'uam110-sw8-bnx7\0'  # banjo_renut_deko3d.cpp kCacheTag (16 bytes with its terminator) (bnx5: port 521, uam patch 9; bnx6: port 535, uam patch 10; bnx7: port 612, uam patch 14)
 DEFINE_RE = re.compile(r'#define SPIRV_CROSS_CONSTANT_ID_(\d+) (\S+)')
 
 
@@ -864,6 +865,9 @@ def main():
     ap.add_argument('--census-batch-off', action='store_true',
                     help='ssasr-nx (2026-12-01): with --no-census-halves, still the variant with the whole batch off (A/B '
                          '316: the off half of the measurement run)')
+    ap.add_argument('--drop', default='',
+                    help="pgr3-nx (2026-12-03): constant ids taken out of every pipeline's variants ('1350-1355,1404'): "
+                         "features the lists were recorded with that the shipped settings now leave off")
     ap.add_argument('--runtime-log', action='append', default=[],
                     help="a console's renut log: the run-time variants it names (base size and hash) are added")
     a = ap.parse_args()
@@ -880,11 +884,14 @@ def main():
         name = f'{prefix}_{h}.glsl'
         if name not in glsl_cache:
             p = os.path.join(a.glsl, name)
-            text = open(p, 'rb').read().decode('utf-8') if os.path.isfile(p) else None
+            raw = open(p, 'rb').read() if os.path.isfile(p) else None
+            text = raw.decode('utf-8') if raw is not None else None
             glsl_cache[name] = (text, spec_defaults(text)) if text is not None else None
             if text is not None:
                 st = os.stat(p)
-                signature[name] = f'{st.st_size}:{st.st_mtime_ns}'
+                # Port 722 (FNV-NX v1.1, its 6b932cf): the content's hash too. A tree copied or restored from an archive
+                # can give another GLSL the same size and time: its memo's keys were another text's (a wrong variant).
+                signature[name] = f'{st.st_size}:{st.st_mtime_ns}:{hashlib.sha256(raw).hexdigest()}'
         return glsl_cache[name]
 
     # The variant keys of earlier runs (FNV-1a of each variant's text in pure Python was most of a run's time): by the
@@ -979,6 +986,16 @@ def main():
                 if at + 1 < len(parts) and parts[at + 1].isdigit():
                     spec[FLAG_GS] = int(parts[at + 1])
             pipelines.append(((parts[1], parts[3]), spec))
+    # pgr3-nx (2026-12-03): --drop, the constants of features the shipped settings now leave off taken out of every
+    # pipeline (the lists were recorded with them on; the game asks for the variants without them).
+    if a.drop:
+        ids = set()
+        for part in a.drop.split(','):
+            lo, _, hi = part.partition('-')
+            ids.update(range(int(lo), int(hi or lo) + 1))
+        dropped = sum(1 for _, sp in pipelines if ids & sp.keys())
+        pipelines = [(h, {k: v for k, v in sp.items() if k not in ids}) for h, sp in pipelines]
+        print(f'deko3d_variant_cache: --drop {a.drop}: {dropped} of {len(pipelines)} pipelines had one of them')
     # banjo-nx (2026-11-22): --runtime-log alone is enough (a small cache of a level's misses, appended to the card's).
     if not pipelines and not a.generic and not a.runtime_log:
         sys.exit('deko3d_variant_cache: no pipelines (--list, --variants or --runtime-log)')
@@ -1122,9 +1139,12 @@ def main():
             defines = ''.join(f'#define SPIRV_CROSS_CONSTANT_ID_{i} {v}u\n' for i, v in pairs)
             if defines != rest:
                 sys.exit(f'deko3d_variant_cache: --export-variants: unexpected defines for {stem}: {rest!r}')
-            glsl = open(os.path.join(a.glsl, stem + '.glsl'), encoding='utf-8').read()
-            if fnv1a64(variant_text(glsl, defines).encode('utf-8')) != key:
-                sys.exit(f'deko3d_variant_cache: --export-variants: {stem} {pairs} does not give {key:016X}')
+            # Port 722 (FNV-NX v1.1): the bytes as they are. The renderer hashes the packaged text verbatim; a text-mode
+            # read on Windows turned CRLF into LF and gave another key.
+            glsl = open(os.path.join(a.glsl, stem + '.glsl'), 'rb').read().decode('utf-8')
+            actual = fnv1a64(variant_text(glsl, defines).encode('utf-8'))
+            if actual != key:
+                sys.exit(f'deko3d_variant_cache: --export-variants: {stem} {pairs} gives {actual:016X}, not {key:016X}')
             lines_out.append(f'{stem} ' + ','.join(f'{i}={v}' for i, v in pairs))
         with open(a.export_variants, 'w', encoding='utf-8', newline='\n') as f:
             f.write('\n'.join(lines_out) + '\n')

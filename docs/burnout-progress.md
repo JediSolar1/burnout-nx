@@ -717,3 +717,77 @@ Read from the owner's files (copies); nothing was deployed or driven by me.
   - Mismatch check over 637 units: 1 with a mismatch (`banjo_pgo.cpp`, `Stop()`), 0 without a profile.
   - Package `out\releases\release-candidate-0.5.2`, NRO SHA-256 `ED96A5CC2744...`, 56,422,016 bytes, with the
     console's shader cache. Not yet run on a console. A stock-clock ABBA against cycle 5 is still to do.
+
+## 2026-12-09: MP-B-0.3.0 (multiplayer worktree, not committed)
+
+- Base ports 513-662 merged (see ultimate-sync.md). Emulator: the first race stopped in the game's OpenMP runtime
+  until `kernel_stale_stash_check` was turned off (runs `emu_mpb030_a`..`_e`); afterwards boot, plugins, page, race
+  and guard (0 differences) on this revision (`emu_mpb030_e`, `_j`). PC: plugin checks 36/36, Clips and the X chooser
+  (`x21_sync`).
+- Host 0.5.7, plugin 0.3.0: ONLINE, Burnout Clips on its own clip server, servers.ini, the credits line (seen on the
+  emulator, `emu_mpb030_i`). Package `out\releases\MP-B-0.3.0`, NRO SHA-256 `ca9179ffda68...`. Not run on a console.
+
+## 2026-12-09 (later): MP-B-0.3.1 (multiplayer worktree, not committed)
+
+- The owner's report on MP-B-0.3.0 as installed on the second Switch (hashes read over FTP: the package's). Details
+  and what was tested where: [multiplayer-mp-b-031.md](multiplayer-mp-b-031.md).
+- Reproduced on this revision: the Clips "gamertag has changed" popup on PC (`y01_clips`; gone in `y02_clips` and
+  `y09_final_clips`); the ONLINE page taken for closed as it opened, on the emulator (`emu_mpb031_b`; gone from `_f`).
+- The four online menus: PC logs `y07_flow`, `y08_flow`; emulator pictures `shots_mpb031_g`. Package
+  `out\releases\MP-B-0.3.1`, NRO SHA-256 `aff405f0286b...`. Not run on a console.
+
+## 2026-12-09 (evening): MP-B-0.3.2 (multiplayer worktree, not committed)
+
+- The owner's eleven reports on MP-B-0.3.1: [multiplayer-mp-b-032.md](multiplayer-mp-b-032.md). Reproduced on PC on
+  this revision: the online menu returning over the game's question box (`z01_tree`), the resumed lobby connection
+  after a server change (`z10_switch`), Burnout Clips offline at its second opening (`z15_reconnect`). Each gone in
+  `z08_items`, `z13_switch`, `z14_cycles`, `z16_reconnect`.
+- Base port 524's pad-block rule let the block lapse under the port's pages once the game menu had reported a draw:
+  the pages report their draws now.
+- Package `out\releases\MP-B-0.3.2`, NRO SHA-256 `fadf35250937...`. Emulator pictures `shots_mpb032_a`. Not run on a
+  console. Report 11 (takedown camera in a race) not done.
+
+## 2026-12-11: MP-B-0.3.3 (multiplayer worktree, not committed): the base up to port 732
+
+- Sync: see ultimate-sync.md. Host 0.5.10, plugin 0.3.3 (the 0.3.2 code, renamed).
+- PC, this revision: plugin checks 36/36; Jukebox with two FLAC files (`s02_jukebox`: tags read, "Navigating" played,
+  its page opened); every online menu item and the OPTIONS pages (`s03_items`); Burnout Clips twice (`s04_clips`).
+- Emulator, guard build of this revision: both plugins, 4 custom songs, a FLAC decoded with 0 errors, ONLINE to Tally,
+  the online menu, settings, OPTIONS, back (`emu_mpb033_b`); a race, guard 0 differences (`emu_mpb033_c`). The first
+  run after the sync was slower to boot (`emu_mpb033_a`: the timed presses ran out on the start screen).
+
+## 2026-12-13: MP-B-0.3.4, LTO + PGO at port 732, console fps (reproduced at this revision)
+
+- **Builds.** Recording build (in place, LTO): the first link stopped with an internal compiler error in `lto1`,
+  the retry linked (trap 10). Optimised round 1 from one session (a Lone Peak race), round 2 from three (plus an
+  Angel Valley crash event and the start of a Sunshine Keys event). A second optimised build over a changed profile
+  did nothing until the folder was cleaned (ninja does not track the `.gcda` files).
+- **Console, with the owner's word, driven over the control link** (`<console-ip>`, 3 cores, started from the
+  homebrew menu, 720p, the owner's clocks, ten-second windows of the game's log; timed presses, slow driving):
+  Lone Peak race 60 fps in 26 of 28 windows (round 1); Sunshine Keys Eliminator mean 56 (round 1) and 57 (round 2),
+  dips to 42; Angel Valley crash: approach 60, cars still crashing 21 to 25 then 23 to 27, pile at rest 39 to 42
+  then 42 to 45.
+- **Pile-up profile** (round 1, `banjo_cpu_profiler`, one 30 s block): game thread 100 % busy, render thread 93 %,
+  about 2,000 draws a frame; MarkedDelta 6.8 %, `sub_8237A088` 6.8 %, `sub_8237D790` and `sub_8237D890` 3.2 % each,
+  nothing else above 3 %. A lead for draw-path work, from one block.
+- **My mistake, recorded:** a timed press loop kept pressing after the race had ended, left the game and started
+  another homebrew program. The loop now checks the running program before every press and sends only throttle,
+  brake and steering while driving.
+- **Network:** started from a forwarder that grants four cores, the console's Wi-Fi link dropped as an event loaded
+  (twice). With `four_core_mode = false` from the homebrew menu it held. Four-core speed was not measured.
+- Package `out/releases/MP-B-0.3.4` (notes in `docs/multiplayer-mp-b-034.md`). Not committed.
+
+- **Eternal City, Eliminator** (the same day, round 2, the same console and settings; the event is in the rank below the
+  save's top rank): nine racing windows, mean 57.6 fps, lowest 52.5; render thread 5.9 to 10.6 ms, GPU 5.5 to 7.0 ms
+  a frame, 560 to 920 draws a frame. The run ended after about 90 s (eliminated: slow timed-press driving).
+
+## 2026-12-14: base ports 733-763, memory predictor, MP-B-0.3.5 (reproduced at this revision)
+
+- Sync, rules, profile, checks and the console table: `docs/multiplayer-mp-b-035.md` and `docs/ultimate-sync.md`.
+- **Memory predictor on Burnout:** recorder build `app/out/pc-census` (`-DRENUT_MISS_CENSUS=ON`, `CODEGEN=OFF`), three
+  recordings in one run of a Sunshine Keys Traffic Attack. `miss_left.py`: thread 1 waits 2 %, thread 2 8 %,
+  thread 6 2 %. The search left every thread out as "hardly waits" and kept 0 rules; with `--all-threads --earlier
+  250` its first round (45 minutes) kept 10 rules for 0.55 % of the cycles, and was stopped there (11 rules in the
+  `.part` file, used). The PC save does not reach a crash event, so no pile-up was recorded.
+- **Console, optimised build of this tree against MP-B-0.3.4, 3 cores:** no measurable difference (the table in the
+  notes page). One run each: not an A/B.

@@ -68,6 +68,10 @@ int BlurFrameCapNow() {
   return v.empty() || v == "Off" ? 0 : std::atoi(v.c_str());
 }
 
+// Port 742 (the base's katamari_keys.cpp; renut_lsfg_low_latency): the rate LSFG holds the game to (30, 25 or 20;
+// 0: none), set by lsfg_present.cpp at each frame it shows.
+std::atomic<int> g_renut_lsfg_hold_fps{0};
+
 void renutFrameLimit() {
   using clock = std::chrono::steady_clock;
   static const int configured = [] {
@@ -75,7 +79,10 @@ void renutFrameLimit() {
     return v.empty() || v == "Off" ? 0 : std::atoi(v.c_str());
   }();
   const int live = g_frame_cap_live.load(std::memory_order_relaxed);
-  const int fps = live >= 0 ? live : configured;
+  int fps = live >= 0 ? live : configured;
+  // Port 742: LSFG's 25 x2 / 20 x2, the game at that rate at most (a lower cap stays).
+  if (const int held = g_renut_lsfg_hold_fps.load(std::memory_order_relaxed); held > 0 && (fps <= 0 || fps > held))
+    fps = held;
   // pacman-nx (2026-11-03, pacman_vblank_display_sync, futari-nx's): with no frame cap the display's refresh starts the
   // game's next frame (display_sync.h). The game's speed follows its frames.
   if (fps <= 0) {

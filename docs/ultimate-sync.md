@@ -84,3 +84,47 @@ trimmed to 0 while the heap is short), `switch_thread_stack_pool` (4).
 6. Then, as after any sync: the generator, code generation, the whole `tools/post_codegen.py`, the shader package
    (`tools/switch_shaders.ps1`: the translator changed), and every build. The results are in
    [burnout-progress.md](burnout-progress.md).
+
+## 2026-12-09: ports 513-662 (base 4e6a2970), MP-B-0.3.0 worktree
+
+- Taken as one squashed commit (`f7aa772c`, the tree of 4e6a2970 on e2bded0c) because `ult_port_sync.py --range`
+  matches only "Port N" commits. 157 clean, 100 copied, 9 in conflict, resolved by hand; the per-XDK renderer files
+  (`d3d_native.h`, `hooks/device.cpp`, `draw.cpp`, `resource.cpp`, `state.cpp`) patched by hand.
+- `sdk/src/kernel/xam/xam_net.cpp` kept as this port's (the multiplayer code); the base's ports 528/605 and the
+  overlapped receive there are not taken.
+- `kernel_stale_stash_check` (port 534) defaults to off here: on, the game's OpenMP fork failed at the first race on
+  the emulator (see [multiplayer-mp-b-030.md](multiplayer-mp-b-030.md)).
+- Generator, code generation, the whole post-codegen pass, the shader package and all three builds were run after it.
+
+## 2026-12-11: ports 663-732 (base a1c2aec3), MP-B-0.3.3 worktree
+
+- Ports 663-731 taken as one squashed commit (`07e5eb7a`, the tree of b864801b on the last squash); port 732
+  (`a1c2aec3`) by itself. 129 clean, 114 copied, 11 in conflict, resolved by hand; six per-XDK renderer files
+  (`d3d_native.h`, `d3d_native_state.cpp`, `hooks/device.cpp`, `draw.cpp`, `shader.cpp`, `state.cpp`) patched by hand
+  (every hunk applied; their constants are this port's named ones).
+- Kept as this port's: `app/indirect_promotions.txt`, `cpu/hot/localized.txt`, `localized_bulk.txt` (the base's are
+  another game's addresses), `banjo_hand_natives.h`. `game_menu.cpp`: both sides (the port's requests from the game's
+  menus, the base's menu-open flag). `tools/post_codegen.py`: Burnout's liveness settings kept, the base's
+  `pgo_cold_copies.py` step added. `tools/indirect_calls.py`: the base's form.
+- `RENUT_DEKO3D_HAND_GLSL` (new here, OFF): port 730's hand-written GLSL for `fsr_easu_ps` needs a build-time uam with
+  `dk_h2op`; this PC's `out/deko3d_tools/uam-build/uam.exe` is the upstream release without it, so the shader takes
+  the HLSL chain as before. FSR 1 and the other new options of ports 728-731 are off by default and were not tried.
+- `kernel_stale_stash_check` stays off for Burnout (see the 2026-12-09 entry); `xam_net.cpp` stays this port's.
+- Generator, code generation, the whole post-codegen pass (direct calls: 0 still convertible), the shader package
+  (128 shaders) and all three builds were run after it.
+
+## 2026-12-14: ports 733-763 (base 6e6a3cf0), MP-B-0.3.5 worktree
+
+- Taken as one squashed commit (the tree of 6e6a3cf0 on a1c2aec3). 56 clean, 180 copied, 5 in conflict, resolved by
+  hand: `app/cmake/banjo_renut_gpu.cmake` (Burnout's hook option kept, the base's RENUT_HOOK_BISECT and
+  RENUT_SUBMIT_RUN_DRAWS added), `renut_app.h` (both sides), `gpu/backend/queued.cpp` (this XDK's tag words kept, the
+  base's non-const form), `tools/tail_calls.py` (the base's, which now has `--restore` itself),
+  `cpu/hot/banjo_hand_natives.h` (Burnout's, as before the sync). No per-XDK renderer file was touched by the base.
+- The base's `prefetch_ahead.txt` and `silent_stores.txt` (another game's addresses) were copied in by the tool and
+  removed; Burnout's own were made afterwards (docs/multiplayer-mp-b-035.md).
+- `g_renut_lsfg_hold_fps` (port 742) lives in the base's `katamari_keys.cpp`, which a port does not take: the
+  variable and the line that reads it were added to `burnout_keys.cpp` (the Switch link failed without it).
+- `RexSpecLoadSelfTest` is skipped without a loader (an emulator), see the same page.
+- The generator is rebuilt by the PC build, not by `tools\build_host.bat` (that folder does not exist here). Then:
+  code generation, the whole post-codegen pass, the shader packages (the release shader file came out byte for byte
+  the same), guard, recording and optimised builds.

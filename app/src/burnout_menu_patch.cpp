@@ -43,6 +43,8 @@
 #include <rex/ppc/func.h>
 
 #include "burnout_mod_pages.h"
+#include <rex/kernel/xam/online_provider.h>  // MP-B 0.3.2 (the test script's B)
+#include "mp/mp_online.h"  // MP-B 0.3.2: OnlineMenuReady (the online main menu movie is not drawn)
 #include "game_menu.h"
 
 namespace burnout::menu_patch {
@@ -830,6 +832,59 @@ constexpr int kPatchVersion = 8;  // 0.4.1: constants in walk order; four rows; 
                                   // 5 (0.5.0): Driver Details' ACHIEVEMENTS row has its own number
                                   // 0.5.0 (4): the plugins' rows, by their labels
 
+// MP-B 0.3.0: the game's text table (language/strings/MainUS.bin): magic 766BF591, a word, the count, 0x10, then one
+// big-endian offset per entry; an entry is a 4-byte key and a NUL-ended UTF-16BE text. Entries whose whole text is one
+// of `swaps`' first strings get a copy with the second at the file's end, and their offset names the copy; nothing
+// else moves. Returns the number of entries changed; throws Fail when the file is not laid out like that.
+int PatchStrings(std::vector<uint8_t>& b, const std::vector<std::pair<std::string, std::string>>& swaps) {
+  if (b.size() < 16 || U32(b, 0) != 0x766BF591u || U32(b, 12) != 0x10) throw Fail{"not a string table"};
+  const uint32_t n = U32(b, 8);
+  if (16 + size_t(n) * 4 > b.size()) throw Fail{"the string table's count runs past its end"};
+  auto text_at = [&](size_t o) {
+    std::string s;
+    for (size_t e = o + 4;; e += 2) {
+      if (e + 1 >= b.size()) throw Fail{"a string runs past the file's end"};
+      const uint16_t c = uint16_t(b[e] << 8 | b[e + 1]);
+      if (!c) return s;
+      s += c < 0x80 ? char(c) : '\x7F';
+    }
+  };
+  int changed = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    const uint32_t o = U32(b, 16 + size_t(i) * 4);
+    if (o + 4 > b.size()) throw Fail{"an entry's offset is past the file's end"};
+    const std::string text = text_at(o);
+    for (const auto& [from, to] : swaps) {
+      if (text != from) continue;
+      while (b.size() % 4) b.push_back(0);
+      const size_t at = b.size();
+      b.insert(b.end(), b.begin() + o, b.begin() + o + 4);  // the key
+      for (char c : to) {
+        b.push_back(0);
+        b.push_back(uint8_t(c));
+      }
+      b.push_back(0);
+      b.push_back(0);
+      P32(b, 16 + size_t(i) * 4, uint32_t(at));
+      ++changed;
+      break;
+    }
+  }
+  return changed;
+}
+
+// The swaps, when the multiplayer mod runs (owner, 2026-12-09: "Online" for "Xbox Live" on the main menu and its
+// screens; "Server Configuration" for the online menus' "Friends" prompt, whose Y opens it).
+const std::vector<std::pair<std::string, std::string>>& OnlineSwaps() {
+  static const std::vector<std::pair<std::string, std::string>> swaps = {
+      {"XBOX LIVE", "ONLINE"},
+      {"Friends", "Online Settings"},  // MP-B 0.3.1 (was "Server Configuration"): Y opens the Online Settings
+      {"Play race and crash events online - target other Xbox Live gamers for Revenge!",
+       "Play race and crash events online - target other players for Revenge!"},
+  };
+  return swaps;
+}
+
 std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
   const auto exe = rex::filesystem::GetExecutableFolder();
   if (exe.empty() || !device) return {};
@@ -911,6 +966,16 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
   for (const Row& r : front_rows) stamp += " " + r.name + "=" + r.label;
   stamp += "\n";
   for (const Job& j : jobs) stamp += std::string(j.bundle) + " " + Identity(device, std::string("fe\\") + j.bundle) + "\n";
+  // MP-B 0.3.0: the text table's swaps, with the multiplayer mod only.
+  bool online_mod = false;
+  for (const rex::filesystem::ModInfo& mod : rex::filesystem::ListMods())
+    online_mod = online_mod || (mod.running && mod.plugin && mod.id == "multiplayer");
+  const char* kStrings = "language\\strings\\MainUS.bin";
+  if (online_mod) {
+    stamp += "strings";
+    for (const auto& [from, to] : OnlineSwaps()) stamp += " " + from + "=" + to;
+    stamp += "\nMainUS.bin " + Identity(device, kStrings) + "\n";
+  }
   std::error_code ec;
   {
     std::ifstream in(stamp_path, std::ios::binary);
@@ -1004,6 +1069,27 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
     }
     ++made;
   }
+  if (online_mod) {
+    std::vector<uint8_t> data;
+    try {
+      if (!ReadDeviceFile(device, kStrings, &data) && !ReadDeviceFile(device, "language/strings/MainUS.bin", &data))
+        throw Fail{"not read"};
+      const int changed = PatchStrings(data, OnlineSwaps());
+      std::filesystem::create_directories(root / "language" / "strings", ec);
+      std::ofstream o(root / "language" / "strings" / "MainUS.bin", std::ios::binary | std::ios::trunc);
+      o.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
+      o.close();
+      if (!o) {
+        std::filesystem::remove(root / "language" / "strings" / "MainUS.bin", ec);
+        throw Fail{"not written"};
+      }
+      REXLOG_INFO("[menu] language/strings/MainUS.bin: {} text(s) changed for the multiplayer mod (XBOX LIVE is ONLINE)",
+                  changed);
+      ++made;
+    } catch (const Fail& f) {
+      REXLOG_WARN("[menu] language/strings/MainUS.bin: {}; the game's own texts stay", f.why);
+    }
+  }
   if (!made) return {};  // nothing written: nothing laid over
   {
     std::ofstream s(stamp_path, std::ios::binary | std::ios::trunc);  // last: a cut-short run makes them again
@@ -1021,6 +1107,28 @@ void Install() { rex::filesystem::SetGeneratedFiles(&MakeFiles); }
 
 const ButtonAtlas* Buttons() { return g_buttons.load(); }
 const PlateArt* TraxPlate() { return g_plate.load(); }
+OptionListenerFn& OptionListener() {
+  static OptionListenerFn listener = nullptr;
+  return listener;
+}
+// MP-B 0.3.1: the screen manager is one object of the game's (every log since MP-B 0.3.0 has it at this address), so
+// the screen can be read before the first option is chosen (the credits line's rule needs the start screens).
+std::atomic<uint32_t> g_screen_manager{0x82A52AD0};
+std::atomic<uint8_t*> g_guest_base{nullptr};
+uint32_t CurrentScreen() {
+  const uint32_t manager = g_screen_manager.load(std::memory_order_relaxed);
+  uint8_t* base = g_guest_base.load(std::memory_order_relaxed);
+  return manager && base ? GuestWord(base, manager + 0xE0) : 0;
+}
+// MP-B 0.3.2. The front end's popup object is at 0x82A528B0 (the r3 of every call of its "show" function,
+// sub_821E6928). The show function keeps the box's answer callback at +520 and sets the byte at +536 until the menu
+// movie has taken the box. PC run z05_probe: a box that waits for the player (QUICK MATCH's ranked question, "no
+// games found") has its callback there until the player answers, then 0; a box the game takes down by itself
+// (signing in, searching) has none and only the byte, for a frame or two.
+bool PopupUp() {
+  uint8_t* base = g_guest_base.load(std::memory_order_relaxed);
+  return base && (GuestWord(base, 0x82A528B0 + 520) != 0 || *GuestHost(base, 0x82A528B0 + 536) != 0);
+}
 
 bool OpenPluginRow(uint32_t option) {
   const bool front = option >= kPluginFrontOption;
@@ -1077,6 +1185,12 @@ REX_HOOK_RAW(sub_821EC580) {
                                                                                   : burnout::mod_pages::From::kPause);
       return;
     default:
+      // MP-B 0.3.0: every option the game's own menus dispatch is logged (the online gate tells XBOX LIVE from
+      // BURNOUT CLIPS by it) and handed to whoever listens before the game acts on it.
+      REXLOG_INFO("[menu] option {} chosen (screen manager {:08X})", option, ctx.r3.u32);
+      mp::g_screen_manager.store(ctx.r3.u32, std::memory_order_relaxed);
+      mp::g_guest_base.store(base, std::memory_order_relaxed);
+      if (mp::OptionListener() && mp::OptionListener()(option)) return;
       __imp__sub_821EC580(ctx, base);
   }
 }
@@ -1085,6 +1199,11 @@ REX_HOOK_RAW(sub_821EC580) {
 #include <rex/memory.h>
 #include <rex/system/kernel_state.h>
 
+REXCVAR_DEFINE_STRING(burnout_test_screen_script, "", "Burnout/Mods",
+                      "Test runs only (MP-B 0.3.1): menu choices made for the player by the game's screen, not by the "
+                      "clock: \"8:0,9:0,44:0,4:2\" chooses option 0 once screen 0x8 has been up for 2.5 s, then option 0 "
+                      "on screen 0x9, and so on, each through the game's own option dispatch (screens in hex). An "
+                      "emulator's speed varies too much for timed presses to reach the same menu twice.");
 REXCVAR_DEFINE_INT32(burnout_diag_apt_tree, 0, "Burnout/Mods",
                      "Diagnosis only: when a page of the port opens, the game's menu tree is written to the log down "
                      "to this depth (0: off). The game stands still while it is written.");
@@ -1097,6 +1216,7 @@ namespace {
 //   a sprite's or movie's own list is at data + 36, read the same way.
 // Every address is checked against the game's heaps before it is read: the tree is the game's, and it changes.
 constexpr uint32_t kNodeShown = 0x08000000u;
+std::atomic<bool> g_front_end{true};
 bool Readable(uint32_t va, uint32_t size) {
   auto* memory = REX_KERNEL_MEMORY();
   if (!memory || va < 0x10000u || va + size < va) return false;
@@ -1198,6 +1318,7 @@ void DiagNode(uint8_t* base, uint32_t node, int depth, int max_depth, int* budge
   }
 }
 }  // namespace
+bool FrontEndShown() { return g_front_end.load(std::memory_order_relaxed); }
 }  // namespace burnout::menu_patch
 
 // While a page or the game menu opened from a row covers the screen, the game's menus are not drawn: only the paused
@@ -1212,8 +1333,84 @@ void DiagNode(uint8_t* base, uint32_t node, int depth, int max_depth, int* budge
 // The game's menus stay loaded and keep their state; they are drawn again from the next frame after the page.
 REX_HOOK_RAW(sub_82426FC0) {
   namespace mp = burnout::menu_patch;
+  mp::g_guest_base.store(base, std::memory_order_relaxed);  // MP-B 0.3.1 (CurrentScreen before any option)
+  {
+    // burnout_test_screen_script (test runs only): the next step's option once its screen has stood for 2.5 s.
+    static const std::string script = REXCVAR_GET(burnout_test_screen_script);
+    static size_t at = 0;
+    static uint32_t stood_screen = ~0u;
+    static auto stood_since = std::chrono::steady_clock::now();
+    if (at < script.size()) {
+      const uint32_t screen = mp::CurrentScreen();
+      const auto now = std::chrono::steady_clock::now();
+      if (screen != stood_screen) {
+        stood_screen = screen;
+        stood_since = now;
+      }
+      const size_t colon = script.find(':', at);
+      size_t end = script.find(',', at);
+      if (end == std::string::npos) end = script.size();
+      const size_t next_colon = end < script.size() ? script.find(':', end + 1) : std::string::npos;
+      if (colon == std::string::npos || colon > end) {
+        at = script.size();
+      } else if (next_colon != std::string::npos &&
+                 screen == uint32_t(std::strtoul(script.substr(end + 1, next_colon - end - 1).c_str(), nullptr, 16))) {
+        at = end + 1;  // the next step's screen is up
+        stood_since = now;
+      } else if (screen == uint32_t(std::strtoul(script.substr(at, colon - at).c_str(), nullptr, 16)) &&
+                 now - stood_since > std::chrono::milliseconds(2500) && !burnout::mod_pages::IsOpen()) {
+        const std::string what = script.substr(colon + 1, end - colon - 1);
+        const bool wait_only = what == "-";  // "36:-": only wait for the screen (MP-B 0.3.2)
+        if (what == "b") {  // "3a:b": the pad's B for the game, once the screen has stood for 6 s
+          if (now - stood_since > std::chrono::milliseconds(6000)) {
+            REXLOG_INFO("[menu] burnout_test_screen_script: B on screen {:#x} after 6 s on it", screen);
+            rex::kernel::xam::InjectFirstControllerButtons(0x2000, 6);
+            stood_since = now;
+            if (end >= script.size()) at = end;
+          }
+        } else {
+        const uint32_t option = uint32_t(std::strtoul(what.c_str(), nullptr, 10));
+        // A step is repeated (every 2.5 s) while its screen stays up and goes on once the next step's screen shows
+        // (below); the last step is done once.
+        if (end >= script.size()) at = end;
+        stood_since = now;
+        if (!wait_only) {
+          REXLOG_INFO("[menu] burnout_test_screen_script: option {} on screen {:#x}", option, screen);
+          const PPCContext saved = ctx;
+          ctx.r3.u64 = mp::g_screen_manager.load(std::memory_order_relaxed);
+          ctx.r4.u64 = option;
+          sub_821EC580(ctx, base);
+          ctx = saved;
+        }
+        }
+      }
+    }
+  }
   static bool was_covering = false;
-  if (!burnout::mod_pages::Covering() && !blur::GameMenuCoveringGame()) {
+  {
+    // MP-B 0.3.0: the front end or a race (the port credits line is drawn in the front end only).
+    static uint32_t frames = 0;
+    if (frames++ % 15 == 0) {
+      const uint32_t root = mp::GuestWord(base, 0x82D397E0);
+      static std::vector<uint32_t> scratch;
+      mp::g_front_end.store(!root || mp::MenusOverBackground(base, root, &scratch), std::memory_order_relaxed);
+    }
+  }
+  {
+    static bool popup_was = false;  // (the log: when the game's own message boxes come and go)
+    if (const bool up = mp::PopupUp(); up != popup_was) {
+      popup_was = up;
+      REXLOG_INFO("[menu] the game's message box is {}", up ? "up" : "down");
+    }
+
+  }
+  // MP-B 0.3.2 (owner: "the old Xbox Live menu does not appear as an intermediate menu"): while the port's online
+  // main menu stands for the game's (the login done, the game's online main menu its screen), the game's own menu
+  // movie for that screen is not drawn, whether the port's page is up or one of the game's message boxes is (QUICK
+  // MATCH's questions): the first menu over the background movie is the screen's own; the boxes are later ones.
+  const bool page_covers = burnout::mod_pages::Covering() || blur::GameMenuCoveringGame();
+  const bool hide_main = !page_covers && burnout::mp::OnlineMenuReady() && mp::CurrentScreen() == mp::kScreenOnlineMain;
+  if (!page_covers && !hide_main) {
     was_covering = false;
     __imp__sub_82426FC0(ctx, base);
     return;
@@ -1224,7 +1421,14 @@ REX_HOOK_RAW(sub_82426FC0) {
   if (!root) return;
   static std::vector<uint32_t> over;  // this thread's alone (the game draws its menus on one thread)
   const bool background = mp::MenusOverBackground(base, root, &over);
-  if (!was_covering) {
+  if (hide_main) {
+    if (!background || over.empty()) {
+      __imp__sub_82426FC0(ctx, base);
+      return;
+    }
+    over.resize(1);
+  }
+  if (!was_covering && !hide_main) {
     was_covering = true;
     REXLOG_INFO("[menu] a page covers the game's menus: {}", background
                     ? fmt::format("the background movie stays drawn, {} menu(s) over it are not", over.size())

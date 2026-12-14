@@ -120,13 +120,23 @@ enum {
   BNX_ROW_DIM = 1u << 0,      /* drawn grey (cannot be used) */
   BNX_ROW_MARK = 1u << 1,     /* a "playing now" mark before the text */
   BNX_ROW_SELECTOR = 1u << 2, /* footer rows: drawn with < > (Left / Right change it) */
+  /* -- MP-B 0.3.1 (styled pages, BnxPageView.style; host_min = 0.5.8 for a plugin that writes these) -- */
+  BNX_ROW_HEADING = 1u << 3,  /* a section's heading: text, and tag / value as its column titles; never chosen */
+  BNX_ROW_CENTER = 1u << 4,   /* the text centred across the row (GAME OPTIONS, BACK) */
+  BNX_ROW_GOOD = 1u << 5,     /* the status is good (a green dot or badge) */
+  BNX_ROW_WARN = 1u << 6,     /* ... or in between (amber) */
+  BNX_ROW_BAD = 1u << 7,      /* ... or bad (red) */
+  BNX_ROW_INFO = 1u << 8,     /* a small grey line of information; never chosen */
+  BNX_ROW_BUTTON = 1u << 9,   /* MP-B 0.3.2: a centred row drawn as a framed band whether chosen or not */
 };
-
 typedef struct BnxPageRow {
   const char* text;  /* the row's name */
   const char* tag;   /* a short grey word in the middle column, or NULL */
   const char* value; /* the right column, or NULL */
   uint32_t flags;
+  /* -- MP-B 0.3.1 (the host hands row() its own zeroed structure: an older plugin leaves these NULL) -- */
+  const char* sub;   /* a second, smaller line under the text ("Host: NAME"), or NULL */
+  const char* extra; /* a fourth column (BNX_PAGE_STYLE_TABLE: session, players, ping, status), or NULL */
 } BnxPageRow;
 
 typedef struct BnxPageCard { /* the small "now playing" plate at the bottom left */
@@ -193,13 +203,43 @@ typedef struct BnxPageView {
   const char* alt_button;   /* a second action on the chosen list row ("Y"), sent as BNX_PAGE_ALT; NULL: none */
   const char* alt_action;   /* its prompt ("ON / OFF") */
   BnxPagePanel panel;
+  /* -- MP-B 0.1.0 (host_min = 0.5.3 for a plugin that writes these) -- */
+  uint32_t back_event;    /* 1: B is sent as BNX_PAGE_BACK and the page stays open (a page with levels goes up
+                             one itself; page_close ends it). 0: B closes the page, as before. */
+  uint32_t select_serial; /* when it changes, the host moves the cursor to select_row (focus after a level) */
+  uint32_t select_row;
+  /* -- MP-B 0.3.1 (host_min = 0.5.8 for a plugin that writes these) -- */
+  uint32_t style;          /* BNX_PAGE_STYLE_*: the page is drawn in one of the online menus' own layouts, with
+                              the rows, the panel (BROWSER) and the buttons described as before. 0: as before. */
+  const char* title;       /* the large title ("ONLINE PLAY"); NULL: the opener's */
+  const char* subtitle;    /* the yellow line under it ("[ONLINE SETTINGS]"); NULL: none */
+  const char* help;        /* one line of help for the chosen row, in the strip above the buttons; NULL: none */
+  uint32_t credits;        /* 1: the port's credits line is shown on this page */
+  uint32_t action_serial;  /* when it changes, the host does `action` once (a plugin asks the game for something) */
+  uint32_t action;         /* BNX_ACTION_* */
+  const char* panel_extra[2]; /* BROWSER: two more lines of the panel under line[2], or NULL */
 } BnxPageView;
+enum { BNX_PAGE_STYLE_PLAIN = 0,
+       BNX_PAGE_STYLE_BROWSER = 1, /* sections of rows (text, tag, value) on the left, the panel as DETAILS on the right */
+       BNX_PAGE_STYLE_MENU = 2,    /* the game's own centred menu: one row a line, the chosen one large */
+       BNX_PAGE_STYLE_TABLE = 3,   /* a table: text + sub, tag, value, extra (a status badge) */
+       BNX_PAGE_STYLE_OPTIONS = 4  /* the game's options screens: sections, rows with < value >, centred rows */ };
+/* What a page may ask the host for (BnxPageView.action). The page closes first where the game takes over.
+ *  GAME_MENU + n: item n of the game's own online main menu, as if the player had chosen it there (0 QUICK MATCH,
+ *  1 CUSTOM MATCH, 2 CREATE MATCH, 3 SCOREBOARDS, 4 OPTIONS). Only while that menu is the game's screen.
+ *  GAME_BACK: the game's own Back on that menu (leaving the online menus).
+ *  CONFIGURATION: the port's CONFIGURATION page (the game options). */
+enum { BNX_ACTION_NONE = 0, BNX_ACTION_GAME_MENU = 0x100, BNX_ACTION_GAME_BACK = 0x200, BNX_ACTION_CONFIGURATION = 0x300,
+       /* MP-B 0.3.2: the port's OPTIONS menu (MODS, CONFIGURATION, ACHIEVEMENTS, CONTROLS; + 1: also the game's own
+        * online options and INFORMATION, for the online main menu). B there comes back to this page. */
+       BNX_ACTION_OPTIONS = 0x400 };
 
 enum { BNX_PAGE_ACTIVATE = 1, BNX_PAGE_LEFT = 2, BNX_PAGE_RIGHT = 3, BNX_PAGE_SHORTCUT = 4, BNX_PAGE_OPENED = 5,
        BNX_PAGE_CLOSED = 6,
        BNX_PAGE_BUTTON = 7, /* 0.5.1: index is the BnxPagePlayer button's (0 to 2), not a row */
        BNX_PAGE_HIGHLIGHT = 8, /* 0.5.2: the chosen row is now `index` (sent at the opening and at every move) */
-       BNX_PAGE_ALT = 9        /* 0.5.2: alt_button on the chosen row */ };
+       BNX_PAGE_ALT = 9,       /* 0.5.2: alt_button on the chosen row */
+       BNX_PAGE_BACK = 10      /* MP-B 0.1.0: B, when the view asks for it (back_event) */ };
 
 /* A page. The host draws it and owns the pad while it is open; the plugin only describes it. All three callbacks
  * come on the host's drawing thread. The strings a callback hands out must stay valid until the next call of any
@@ -214,6 +254,78 @@ typedef struct BnxPage {
   void (*row)(void* user, uint32_t index, BnxPageRow* out);   /* list rows 0..rows-1, then the footers */
   void (*event)(void* user, uint32_t event, uint32_t index);  /* index: the chosen row (list or footer) */
 } BnxPage;
+
+/* ---- MP-B 0.1.0: network, online, mods ------------------------------------------------------------------------- */
+
+enum { BNX_NET_TCP = 1, BNX_NET_UDP = 2 };
+enum { BNX_NET_REUSE = 1, BNX_NET_BROADCAST = 2 };
+enum { BNX_NET_READ = 1, BNX_NET_WRITE = 2, BNX_NET_HUP = 4 }; /* BnxNetPoll.want / .ready */
+enum { BNX_NET_EAGAIN = -1, BNX_NET_EINPROGRESS = -2, BNX_NET_ECONNREFUSED = -3, BNX_NET_ETIMEDOUT = -4,
+       BNX_NET_EUNREACH = -5, BNX_NET_ERESET = -6, BNX_NET_EINUSE = -7, BNX_NET_EDOWN = -8, BNX_NET_EOTHER = -9,
+       BNX_NET_EBADF = -10 };
+
+typedef struct BnxNetPoll {
+  int32_t socket;
+  uint32_t want;  /* BNX_NET_READ | BNX_NET_WRITE */
+  uint32_t ready; /* filled by net_poll */
+} BnxNetPoll;
+
+typedef struct BnxNetStatus {
+  uint32_t size;      /* sizeof(BnxNetStatus), set by the caller */
+  uint32_t link;      /* 1: the console is on a network with an address */
+  uint32_t address;   /* its IPv4 (network order), 0 when none */
+  uint32_t netmask;   /* network order, 0 when unknown */
+  char error[96];     /* why there is no link, when link is 0 */
+} BnxNetStatus;
+
+/* What the game's Xbox Live calls answer while online play is active. The callbacks come on game threads and
+ * must answer at once (no network waits). */
+typedef struct BnxOnline {
+  uint32_t size; /* sizeof(BnxOnline) */
+  void* user;
+  uint32_t (*active)(void* user);                         /* 0: offline answers (as without the plugin) */
+  uint32_t (*service_address)(void* user, uint32_t service_id); /* the lobby server's IPv4 (network order), 0: none */
+  uint32_t (*local_address)(void* user);                  /* this console's IPv4 for the game, 0: unknown */
+  uint32_t (*online_name)(void* user, char* out, size_t size); /* the online name; 0: the profile's stands */
+  /* The game's login went back to its start while online play was active. how: 0, it failed or timed out (the
+   * server did not answer); 1, the player left the online menus; 2, the title asked this player to sign in (the
+   * player is on a controller the title does not see as signed in). Comes on a game thread: set flags only. A
+   * plugin that then answers active = 0 gets its page again at the next XBOX LIVE. May be NULL. */
+  void (*login_ended)(void* user, uint32_t how);
+  /* -- MP-B 0.2.0 (a host of MP-B 0.1.0 reads only the fields above; check BnxOnline::size on both sides) -- */
+  /* The lobby directory's TCP port when it is not the game's own (31860); 0 or NULL: 31860. */
+  uint32_t (*service_port)(void* user);
+  /* A number that stays the same for this installation's online identity; 0 or NULL: none (the identity is made
+   * from the name and the local address). It is never shown and never an address. */
+  uint64_t (*identity)(void* user);
+  /* -- MP-B 0.3.0 (a host or plugin of 0.2.x reads only the fields above; check BnxOnline::size on both sides) -- */
+  /* BURNOUT CLIPS was chosen while online play is off: start connecting, without a page, to the clip server the
+   * player chose (its Friends, Recent Players and Top 20 clips live on that server's Locker). 1: started. Comes on a
+   * game thread: start a task, never wait. A connection that is not made within give_up_ms is dropped (the game has
+   * gone on offline by then). May be NULL. */
+  uint32_t (*clips_connect)(void* user, uint32_t give_up_ms);
+  /* That connection: 0 none (or it failed), 1 under way, 2 connected (active() answers 1 from then on). */
+  uint32_t (*clips_state)(void* user);
+  /* The page the next page_open of this plugin shows: 0 its own first screen, 1 the clip server chooser.
+   * MP-B 0.3.1: 2 the online main menu (the game's online main menu is up), 3 the online settings. */
+  void (*page_mode)(void* user, uint32_t mode);
+  /* The Locker's (Burnout Clips') HTTP port on the active server, 0: none (the game skips the Locker). */
+  uint32_t (*locker_port)(void* user);
+} BnxOnline;
+/* The size of BnxOnline in MP-B 0.1.0 (up to login_ended). */
+#define BNX_ONLINE_SIZE_V1 ((uint32_t)offsetof(BnxOnline, service_port))
+
+/* One mod folder (mods_list). Strings valid during the call. */
+typedef struct BnxModInfo {
+  const char* folder;
+  const char* id;      /* "" when the manifest has none */
+  const char* name;
+  const char* version;
+  uint32_t enabled;    /* on in mods.ini at this start */
+  uint32_t plugin;     /* kind = plugin */
+  uint32_t running;    /* a plugin that loaded and runs */
+} BnxModInfo;
+typedef void (*BnxModFn)(void* user, const BnxModInfo* mod);
 
 /* ---- The host ---------------------------------------------------------------------------------------------------- */
 
@@ -284,6 +396,58 @@ typedef struct BnxHost {
   uint32_t (*music_status)(const struct BnxHost* host, BnxMusicStatus* out);
   /* One of BNX_MUSIC_*. 1 when it was done. Any thread except inside choose / current_eligible / has_eligible. */
   uint32_t (*music_control)(const struct BnxHost* host, uint32_t action);
+
+  /* -- MP-B 0.1.0 (host 0.5.3): the network, text entry, the online provider, the player's name, the mods.
+   *    Check each with BNX_HOST_HAS; a plugin that needs them says host_min = 0.5.3. -- */
+  /* Sockets. Handles are the host's, >= 0; every socket is non-blocking. Addresses are IPv4 in network byte order,
+   * ports in host order. Any thread except a page callback (the drawing thread must not wait on the network). */
+  int32_t (*net_open)(const struct BnxHost* host, uint32_t kind);  /* BNX_NET_TCP / BNX_NET_UDP; -1 on failure */
+  /* flags: BNX_NET_REUSE, BNX_NET_BROADCAST. 0 on success, else a BNX_NET_E* code. */
+  int32_t (*net_bind)(const struct BnxHost* host, int32_t s, uint32_t address, uint16_t port, uint32_t flags);
+  int32_t (*net_listen)(const struct BnxHost* host, int32_t s, int32_t backlog);
+  /* A waiting connection's new handle, or BNX_NET_EAGAIN when none waits. */
+  int32_t (*net_accept)(const struct BnxHost* host, int32_t s, uint32_t* address, uint16_t* port);
+  /* 0 connected, BNX_NET_EINPROGRESS (poll for writable to finish), else an error. */
+  int32_t (*net_connect)(const struct BnxHost* host, int32_t s, uint32_t address, uint16_t port);
+  /* Bytes moved (>= 0; recv 0 = the peer closed), or a negative BNX_NET_E* (BNX_NET_EAGAIN: try later). */
+  int32_t (*net_send)(const struct BnxHost* host, int32_t s, const void* data, uint32_t size);
+  int32_t (*net_recv)(const struct BnxHost* host, int32_t s, void* data, uint32_t size);
+  int32_t (*net_sendto)(const struct BnxHost* host, int32_t s, const void* data, uint32_t size, uint32_t address, uint16_t port);
+  int32_t (*net_recvfrom)(const struct BnxHost* host, int32_t s, void* data, uint32_t size, uint32_t* address, uint16_t* port);
+  /* Waits up to timeout_ms (0: just look) for any of the items; fills each item's `ready`. Returns how many are ready,
+   * or a negative error. */
+  int32_t (*net_poll)(const struct BnxHost* host, BnxNetPoll* items, uint32_t count, uint32_t timeout_ms);
+  /* Joins (or with join 0 leaves) an IPv4 multicast group on a UDP socket. 0 on success. */
+  int32_t (*net_multicast)(const struct BnxHost* host, int32_t s, uint32_t group, uint32_t join);
+  /* The error a connecting socket ended with (0: connected). */
+  int32_t (*net_error)(const struct BnxHost* host, int32_t s);
+  void (*net_close)(const struct BnxHost* host, int32_t s);
+  /* The console's network: starts the platform's socket service when needed. 0 when it cannot be started. */
+  uint32_t (*net_status)(const struct BnxHost* host, BnxNetStatus* out);
+  /* A host name or dotted address as IPv4 (network order). Blocks a few seconds at most: call it from a task. */
+  uint32_t (*net_resolve)(const struct BnxHost* host, const char* name, uint32_t* address);
+
+  /* Text entry with the system keyboard (the Switch's software keyboard). Blocks until the player confirms (1,
+   * `out` filled, UTF-8) or cancels (0, `out` untouched); 2 when this platform has no keyboard for plugins (the
+   * PC build). Call it from a task, never from a page callback. */
+  uint32_t (*text_input)(const struct BnxHost* host, const char* header, const char* guide, const char* initial,
+                         uint32_t max_chars, char* out, size_t out_size);
+
+  /* Registers the online provider (NULL clears it: back to offline). Only one plugin can hold it. 1 on success. */
+  uint32_t (*online_set)(const struct BnxHost* host, const BnxOnline* online);
+
+  /* The active player file's name as the game shows it (UTF-8). 0 when no player file is loaded. */
+  uint32_t (*player_name)(const struct BnxHost* host, char* out, size_t size);
+
+  /* Every mod folder in mods/, one call of fn each, in load order. 0 when the list cannot be read. */
+  uint32_t (*mods_list)(const struct BnxHost* host, BnxModFn fn, void* user);
+
+  /* Opens one of the plugin's registered pages now (by its id), over whatever the game shows. 1 when it opened. */
+  uint32_t (*page_open)(const struct BnxHost* host, const char* page_id);
+  /* Closes the plugin's open page, as B on its first level would. */
+  void (*page_close)(const struct BnxHost* host);
+  /* 1 once the game is closing: a task that loops (a server) returns soon after. */
+  uint32_t (*stopping)(const struct BnxHost* host);
 } BnxHost;
 
 #define BNX_HOST_HAS(host, member) \

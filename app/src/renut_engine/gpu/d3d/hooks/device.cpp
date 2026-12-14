@@ -19,6 +19,7 @@
 #include "renut_engine/display_sync.h"
 namespace banjo::renderdoc { void GameFrame(); }  // me/banjo_renderdoc.cpp (banjo_renderdoc_game_s); burnout-nx: called at the Swap
 #include "renut_engine/gpu/render/pipeline.h"  // banjo-nx (2026-10-20): SyncPipelineListLocked
+#include "renut_engine/gpu/render/draw.h"  // port 601: kDeviceOwnDeclarationBegin
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -29,10 +30,12 @@ namespace banjo::renderdoc { void GameFrame(); }  // me/banjo_renderdoc.cpp (ban
 #include <deque>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include <rex/hook.h>
+#include <rex/system/thread_state.h>  // sasrt-nx (2026-12-03): sasrt_diag_fence_callers
 
 #include "renut_engine/gpu/banjo_renut_tuning.h"  // banjo-nx: CountFenceQuery
 #include "renut_engine/gpu/banjo_renut_checks.h"  // banjo-nx (package 27c): QueueKickFlush
@@ -274,8 +277,10 @@ void InitializeApiState(native::Device d) {
   const u32 present_interval = d.W(0x3504);  // katamari-nx: 0x351C->0x3504
   const u32 behavior_flags2 = d.W(0x56F8);  // katamari-nx: 0x5DAC->0x56F8
   native::InitializeStateTables(d);
-  d.SetW(0x2F98, 5);  // katamari-nx: 0x2FA8->0x2F98
-  d.SetW(0x2F9C, 1);  // katamari-nx: 0x2FAC->0x2F9C
+  // Port 601 (kanelynch-nx's handoff): the device's own declaration at render/draw.h's kDeviceOwnDeclarationBegin, one
+  // constant for the field map, the declaration records and this (a port that moves the layout moves all three).
+  d.SetW(kDeviceOwnDeclarationBegin, 5);  // katamari-nx: 0x2FA8->0x2F98
+  d.SetW(kDeviceOwnDeclarationBegin + 4, 1);  // katamari-nx: 0x2FAC->0x2F9C (port 601: the declaration's second word)
   native::SetScreenExtentQueryMode(d, 2);  // D3DSEQM_PRECLIP
   d.SetW(0x3088, 2);  // katamari-nx: 0x3098->0x3088
   d.SetW(0x2FD0, 0x2A23B9);  // katamari-nx: 0x2FE0->0x2FD0
@@ -292,7 +297,7 @@ void InitializeApiState(native::Device d) {
   d.SetW(0x2FB4, 0);  // katamari-nx: 0x2FC4->0x2FB4
   d.SetW(0x2FC8, 0);  // katamari-nx: 0x2FD8->0x2FC8
   // The default vertex declaration is the device's own, at +0x2FA8.
-  d.SetW(d3d::kDeviceOffsetVertexDeclaration, d.va + 0x2F98);  // katamari-nx: 0x2FA8->0x2F98
+  d.SetW(d3d::kDeviceOffsetVertexDeclaration, d.va + kDeviceOwnDeclarationBegin);  // katamari-nx: 0x2FA8->0x2F98
   d.Dirty(2, 0x80000);
   d.SetW(0x3504, present_interval);  // katamari-nx: 0x351C->0x3504
   const u32 flags2 = d.W(0x56F8);  // katamari-nx: 0x5DAC->0x56F8
@@ -657,6 +662,78 @@ u32 D3DDevice_SetRingBufferParameters_hook(u32 /*device*/, u32 /*parameters*/) {
   return 0;  // S_OK
 }
 
+// sasrt-nx (2026-12-03, Carrier Zone: the game thread waited on fences 160-800 ms a second, ~1 a frame; Ocean View and
+// Snaking Skies ~7 a second): sasrt_diag_fence_callers groups the waits that waited by the blocker type and the guest's
+// return address with the two callers above it (the stack's back chain), and every 10 s logs the costliest.
+// Port 563 (fnv-nx, CypherNoodle/FNV-NX at e9e53ce): BlockOnFence_hook's wait counts progress from before its check.
+REXCVAR_DEFINE_BOOL(renut_fence_wait_snapshot, true, "Renut",
+                    "Port 563 (fnv-nx): a fence wait (BlockOnFence) counts the render thread's progress from before it "
+                    "checks the fence, so a fence completed between the check and the wait ends the wait at once "
+                    "instead of after its 2 ms. false: counted as the wait starts (as before)");
+REXCVAR_DEFINE_BOOL(sasrt_diag_fence_callers, false, "SASRT/Diagnostics",
+                    "Every 10 s: the fence waits (CDevice::BlockOnFence) that waited, by blocker type and guest caller "
+                    "(return address and two callers above), with their count, time and how many fences were queued "
+                    "after the waited one")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+struct FenceCallerStat {
+  uint64_t n = 0;
+  double ms = 0.0, worst = 0.0;
+  int64_t behind = 0;
+};
+std::mutex g_fence_callers_mutex;
+std::unordered_map<uint64_t, FenceCallerStat> g_fence_callers;  // key: type << 56 | lr1 hash ^ lr
+std::unordered_map<uint64_t, std::array<u32, 4>> g_fence_caller_names;
+std::chrono::steady_clock::time_point g_fence_callers_next{};
+void NoteFenceCaller(u32 type, u32 fence, double ms) {
+  static const bool on = REXCVAR_GET(sasrt_diag_fence_callers);
+  if (!on)
+    return;
+  u32 lr = 0, c1 = 0, c2 = 0;
+  if (auto *ts = rex::runtime::ThreadState::Get()) {
+    const PPCContext &c = *ts->context();
+    lr = u32(c.lr);
+    u32 sp = c.r1.u32;
+    for (int i = 0; i < 2 && sp; ++i) {
+      const auto *back = GuestPtr<const be_u32>(sp);
+      if (!back)
+        break;
+      const u32 b = *back;
+      // Port 517: the back chain only upwards and within 1 MB (one thread's stack): a garbage link is not followed into
+      // memory that may not be mapped.
+      if (!b || b <= sp || b - sp > (1u << 20))
+        break;
+      const auto *saved = GuestPtr<const be_u32>(b - 8);
+      (i == 0 ? c1 : c2) = saved ? u32(*saved) : 0;
+      sp = b;
+    }
+  }
+  const uint64_t key = (uint64_t(type & 0xFF) << 56) ^ (uint64_t(lr) << 24) ^ (uint64_t(c1) * 0x9E3779B1u) ^ c2;
+  const int64_t behind = int64_t(int32_t(g_queued_fence.load(std::memory_order_relaxed) - fence));
+  std::lock_guard lock(g_fence_callers_mutex);
+  FenceCallerStat &s = g_fence_callers[key];
+  ++s.n;
+  s.ms += ms;
+  s.worst = std::max(s.worst, ms);
+  s.behind = std::max<int64_t>(s.behind, behind);
+  g_fence_caller_names[key] = {type, lr, c1, c2};
+  const auto now = std::chrono::steady_clock::now();
+  if (now < g_fence_callers_next)
+    return;
+  g_fence_callers_next = now + std::chrono::seconds(10);
+  std::vector<std::pair<uint64_t, FenceCallerStat>> v(g_fence_callers.begin(), g_fence_callers.end());
+  std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) { return a.second.ms > b.second.ms; });
+  std::string out;
+  for (size_t i = 0; i < v.size() && i < 8; ++i) {
+    const auto &nm = g_fence_caller_names[v[i].first];
+    out += fmt::format("{}type {} lr {:08X} < {:08X} < {:08X}: {} waits {:.1f} ms (worst {:.1f}), up to {} fences behind",
+                       i ? "; " : "", nm[0], nm[1], nm[2], nm[3], v[i].second.n, v[i].second.ms, v[i].second.worst,
+                       v[i].second.behind);
+  }
+  RGPU_INFO("[sasrt] fence waits by caller, 10 s (sasrt_diag_fence_callers): {}", out.empty() ? "none" : out);
+  g_fence_callers.clear();
+  g_fence_caller_names.clear();
+}
+
 // void CDevice::BlockOnFence(DWORD Fence, CBlocker::Type, BOOL NoKick)
 // [0x8225D370]: every fence wait (D3DDevice_BlockOnFence, resource locks and
 // destruction, InvalidateConstants). As the original: kick the fence if no
@@ -664,7 +741,7 @@ u32 D3DDevice_SetRingBufferParameters_hook(u32 /*device*/, u32 /*parameters*/) {
 // complete it (KickFence).
 // The original polls through CBlocker::Check, which after 5 s without
 // progress dumps the GPU's registers and traps.
-u32 BlockOnFence_hook(u32 device_va, u32 fence, u32 /*type*/, u32 /*no_kick*/) {
+u32 BlockOnFence_hook(u32 device_va, u32 fence, u32 type, u32 /*no_kick*/) {
   banjo::renut_gpu::CountFenceQuery();  // banjo-nx (package 27c): the stream checks' design
   auto *bytes = GuestPtr<u8>(device_va);
   if (!bytes || !FencePending(bytes, fence))
@@ -685,11 +762,16 @@ u32 BlockOnFence_hook(u32 device_va, u32 fence, u32 /*type*/, u32 /*no_kick*/) {
   const auto waiting = std::chrono::steady_clock::now();
   const bool hb_census = ::renut::gpu::host_batch::CensusOn();  // blur-nx (2026-11-18, the census's #8)
   const uint64_t hb_t0 = hb_census ? ::renut::gpu::host_batch::Ticks() : 0;
+  static const bool snapshot = REXCVAR_GET(renut_fence_wait_snapshot);  // port 563 (fnv-nx)
   for (;;) {
+    // Port 563: the count before the check, so a completion between the check and the wait is seen.
+    const uint64_t progress = snapshot ? render_thread::FenceProgress() : 0;
     RunReadyCallbacks();
     if (!FencePending(bytes, fence))
       break;
-    if (!render_thread::WaitForFenceProgress(std::chrono::milliseconds(2)))
+    const bool running = snapshot ? render_thread::WaitForFenceProgress(progress, std::chrono::milliseconds(2))
+                                  : render_thread::WaitForFenceProgress(std::chrono::milliseconds(2));
+    if (!running)
       break;  // no render thread: nothing would complete it
   }
   if (hb_census) {
@@ -698,8 +780,9 @@ u32 BlockOnFence_hook(u32 device_va, u32 fence, u32 /*type*/, u32 /*no_kick*/) {
     if (!covered)
       ::renut::gpu::host_batch::Add(::renut::gpu::host_batch::kFenceWaitsKicked);
   }
-  renut::frame_stats::OnGameThreadWait(
-      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - waiting).count());
+  const double waited_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - waiting).count();
+  renut::frame_stats::OnGameThreadWait(waited_ms);
+  NoteFenceCaller(type, fence, waited_ms);  // sasrt-nx (2026-12-03, sasrt_diag_fence_callers)
   return 0;
 }
 
@@ -978,6 +1061,7 @@ void D3DDevice_Swap_hook(u32 device_va, u32 front_buffer, u32 parameters) {
 #endif
   }
   renut::frame_stats::OnGameFrame();
+  native::HeaderSeqFrame();  // pgr4-nx (2026-12-10, A/B 598): the setters' header sequence, a frame on
   // blur-nx (2026-11-17): the game frames the captures' video waits on (banjo_video_s) and the D3D census reads, counted
   // here rather than in the Present hook (hooks/draw.cpp, which ends in this hook through native::Swap): Blur swaps
   // without Present, so the count stayed 0 and the video never got its first frame (no file in any Ryujinx run).
@@ -1048,6 +1132,7 @@ void D3DDevice_Swap_hook(u32 device_va, u32 front_buffer, u32 parameters) {
     }
     // The front buffer is the texture the game resolved the frame into.
     Video::NotePresentingSwap(swap_ordinal);  // banjo-nx (2026-10-20): the probe's "input -> GPU done"
+    banjo::display_sync::HoldPresentForCadence(swap_ordinal);  // port 697 (street12_present_two_refreshes, off): even 30 fps steps
     Video::Present(image.texture ? &image : nullptr);
     if (after) {
       rex::latency::NotePresented(swap_ordinal);  // banjo-nx (2026-10-19, input latency)

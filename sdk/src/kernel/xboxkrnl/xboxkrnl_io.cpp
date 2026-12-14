@@ -24,12 +24,17 @@
 #include <rex/filesystem/device.h>
 #include <rex/filesystem/devices/host_path_device.h>
 #include <rex/filesystem/devices/host_path_file.h>
+#include <rex/filesystem/guest_path_rules.h>  // port 566
 #include <rex/kernel/xboxkrnl/io_hooks.h>
 #include <rex/kernel/xboxkrnl/private.h>
 #include <rex/logging.h>
 #include <rex/memory.h>
 #include <rex/hook.h>
 #include <rex/types.h>
+
+#if REX_PLATFORM_SWITCH
+extern "C" void RexBootMark(const char* stage);  // prototype-nx: ui/windowed_app_main_switch.cpp (boot.txt)
+#endif
 #include <rex/system/info/file.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/thread_state.h>  // pgr3-nx (2026-12-02): pgr3_io_async_trace's guest stack
@@ -67,6 +72,14 @@ REXCVAR_DEFINE_INT32(masseffect_io_us_per_kb, 0, "Filesystem",
                      "emulate the Switch SD card (~100 = 13 ms per 128 KiB); 0 = off.");
 REXCVAR_DEFINE_INT32(masseffect_io_summary_s, 15, "Filesystem",
                      "How many seconds between [io] summaries (0 = never).");
+// Port 566 (fnv-nx, CypherNoodle/FNV-NX at e9e53ce): see NtCreateFile_entry and rex/filesystem/guest_path_rules.h.
+REXCVAR_DEFINE_BOOL(kernel_io_completion_timeout_64, true, "Kernel",
+                    "Port 579 (upstream ReXGlue v0.13.0): NtRemoveIoCompletion keeps all 64 bits of its timeout (a "
+                    "relative timeout is negative). false: the low 32 bits, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(io_disc_root_open_as_volume, true, "Kernel",
+                    "Port 566 (fnv-nx): \"d:\\\" opened with FILE_NON_DIRECTORY_FILE opens the disc's volume, as on "
+                    "the console (Fallout: New Vegas's disc check). false: refused as a directory (as before)");
 // deadpool-nx (v1.0.1, 25a2e309): NtOpenFile is (handle, access, attributes, io status, ShareAccess, OpenOptions).
 REXCVAR_DEFINE_BOOL(deadpool_ntopenfile_share_access, true, "Kernel",
                     "deadpool-nx: NtOpenFile reads its six arguments: the fifth is the share access, the sixth the open "
@@ -86,8 +99,15 @@ REXCVAR_DEFINE_BOOL(pgr3_io_async_trace, false, "Filesystem",
                     "the status block, the thread and the guest callers)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
+REXCVAR_DECLARE(bool, xam_task_handle_exact);  // port 725 (xam_task.cpp)
+
 namespace rex::kernel::xboxkrnl {
 using namespace rex::system;
+
+// Port 549 (fnxf_xiii-2, 2026-11-10): told of every synchronous NtReadFile before it writes guest memory (the buffer and
+// its length), when the renderer sets it (io_hooks.h SetBeforeReadHook; render/draw.cpp, renut_read_waits_exports: its
+// memexports into that memory finish first). Null: nothing is called.
+std::atomic<BeforeReadHook> g_read_pre_observer{nullptr};
 
 namespace {
 
@@ -628,6 +648,7 @@ static bool IsValidPath(const std::string_view s, bool is_pattern) {
 // gears-nx (2026-11-28): rex/kernel/xboxkrnl/io_hooks.h.
 std::atomic<BeforeOpenHook> g_before_open{nullptr};
 void SetBeforeOpenHook(BeforeOpenHook hook) { g_before_open.store(hook); }
+void SetBeforeReadHook(BeforeReadHook hook) { g_read_pre_observer.store(hook, std::memory_order_release); }  // port 549
 
 u32 NtCreateFile_entry(mapped_u32 handle_out, u32 desired_access,
                        ppc_ptr_t<X_OBJECT_ATTRIBUTES> object_attrs,
@@ -663,11 +684,30 @@ u32 NtCreateFile_entry(mapped_u32 handle_out, u32 desired_access,
   }
   if (const BeforeOpenHook hook = g_before_open.load(std::memory_order_relaxed)) hook(target_path);
 
+  // Port 566 (fnv-nx; rex/filesystem/guest_path_rules.h): "d:\" opened as a file is the disc's volume, which the
+  // console opens (Fallout: New Vegas checks its disc so, and showed its dirty-disc error when the root directory
+  // refused FILE_NON_DIRECTORY_FILE). Only the disc's root, and only a path of its own (no root directory handle).
+  if ((create_options & CreateOptions::FILE_NON_DIRECTORY_FILE) &&
+      (object_attrs->root_directory == 0 || object_attrs->root_directory == 0xFFFFFFFD) &&
+      rex::filesystem::IsDiscVolumeRoot(target_path)) {
+    static const bool volume_on = REXCVAR_GET(io_disc_root_open_as_volume);
+    if (volume_on) {
+      static std::atomic<uint32_t> told{0};
+      if (told.fetch_add(1, std::memory_order_relaxed) < 4)
+        REXKRNL_INFO("NtCreateFile: '{}' opened as the disc's volume (io_disc_root_open_as_volume)", target_path);
+      create_options = uint32_t(create_options) & ~CreateOptions::FILE_NON_DIRECTORY_FILE;
+    }
+  }
+
   if (object_attrs->root_directory != 0xFFFFFFFD &&  // ObDosDevices
       object_attrs->root_directory != 0) {
     auto root_file = REX_KERNEL_OBJECTS()->LookupObject<XFile>(object_attrs->root_directory);
-    assert_not_null(root_file);
-    assert_true(root_file->type() == XObject::Type::File);
+    // Port 748: the two asserts are nothing in a release build, where a handle of no file was read through null.
+    if (!root_file || root_file->type() != XObject::Type::File) {
+      REXKRNL_IMPORT_FAIL("NtCreateFile", "path='{}': the folder handle {:#x} it is relative to is no open file",
+                          target_path, uint32_t(object_attrs->root_directory));
+      return X_STATUS_INVALID_HANDLE;
+    }
 
     root_entry = root_file->entry();
   }
@@ -702,11 +742,25 @@ u32 NtCreateFile_entry(mapped_u32 handle_out, u32 desired_access,
   }
 
   *handle_out = handle;
+#if REX_PLATFORM_SWITCH
+  // prototype-nx (2026-11-28, the console's black screen): the first 40 opens and their status in boot.txt
+  // (ui/windowed_app_main_switch.cpp RexBootMark), readable when the log is not.
+  {
+    static std::atomic<int> marked{0};
+    if (marked.fetch_add(1, std::memory_order_relaxed) < 40) {
+      const std::string line = fmt::format("open '{}' -> {:#x}", target_path, uint32_t(result));
+      RexBootMark(line.c_str());
+    }
+  }
+#endif
   if (XFAILED(result)) {
     // Port 396 (Fable 2 NX, 2026-11-24): what was asked, and whether the folder resolved (action 3: not there).
-    REXKRNL_IMPORT_FAIL("NtCreateFile", "path='{}' -> {:#x} (access {:#x}, disposition {}, options {:#x}, action {})",
+    // Port 748 (Project G.E.C.K.): and the folder handle the path is relative to, if any.
+    REXKRNL_IMPORT_FAIL("NtCreateFile",
+                        "path='{}' -> {:#x} (access {:#x}, disposition {}, options {:#x}, action {}, relative to {})",
                         target_path, result, (uint32_t)desired_access, (uint32_t)creation_disposition,
-                        (uint32_t)create_options, (uint32_t)file_action);
+                        (uint32_t)create_options, (uint32_t)file_action,
+                        root_entry ? root_entry->path() : std::string("no folder"));
   } else {
     REXKRNL_IMPORT_RESULT("NtCreateFile", "{:#x} handle={:#x}", result, handle);
   }
@@ -824,6 +878,8 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, mapped_void apc_routine_
       // Where the read starts. If no offset is given, the game reads from the file position.
       const uint64_t displacement =
           byte_offset_ptr ? static_cast<uint64_t>(*byte_offset_ptr) : file->position();
+      if (auto *pre = g_read_pre_observer.load(std::memory_order_acquire); pre && buffer_length)
+        pre(buffer.guest_address(), buffer_length);  // port 549
       const uint64_t io_us_start = NowUs();
       result = file->Read(buffer.guest_address(), buffer_length,
                           byte_offset_ptr ? static_cast<uint64_t>(*byte_offset_ptr) : -1,
@@ -1110,7 +1166,10 @@ u32 NtRemoveIoCompletion_entry(u32 handle, mapped_u32 key_context, mapped_u32 ap
     return X_STATUS_INVALID_HANDLE;  // port 396 (Fable 2 NX): it went on to wait on the null port
   }
 
-  uint64_t timeout_ticks = timeout ? static_cast<uint32_t>(*timeout)
+  // Port 579 (kernel_io_completion_timeout_64, upstream v0.13.0 1266bae): a relative timeout is negative, so it needs
+  // all 64 bits; the base kept the low 32 (a relative wait read as an absolute time).
+  static const bool timeout_64 = REXCVAR_GET(kernel_io_completion_timeout_64);
+  uint64_t timeout_ticks = timeout ? (timeout_64 ? static_cast<uint64_t>(*timeout) : static_cast<uint32_t>(*timeout))
                                    : static_cast<uint64_t>(std::numeric_limits<int64_t>::min());
   XIOCompletion::IONotification notification;
   if (port->WaitForNotification(timeout_ticks, &notification)) {
@@ -1369,6 +1428,19 @@ u32 IoCreateDevice_entry(u32 device_struct, u32 r4, u32 r5, u32 r6, u32 r7, mapp
 }
 
 u32 IoDismountVolumeByFileHandle_entry(u32 handle) {
+  // Port 725 (upstream ReXGlue v0.14.0, its 18aca74): the handle is checked (no object: invalid handle; not a
+  // file: a type mismatch); the mounts hold no cached copy of a volume to write back. With xam_task_handle_exact.
+  static const bool exact = REXCVAR_GET(xam_task_handle_exact);
+  if (exact) {
+    auto object = REX_KERNEL_OBJECTS()->LookupObject<rex::system::XObject>(handle);
+    if (!object) {
+      return X_STATUS_INVALID_HANDLE;
+    }
+    if (object->type() != rex::system::XObject::Type::File) {
+      return X_STATUS_OBJECT_TYPE_MISMATCH;
+    }
+    return X_STATUS_SUCCESS;
+  }
   REXKRNL_WARN("IoDismountVolumeByFileHandle({:#x}) - stub", (uint32_t)handle);
   return X_STATUS_SUCCESS;
 }

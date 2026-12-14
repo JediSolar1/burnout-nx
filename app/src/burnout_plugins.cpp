@@ -10,6 +10,7 @@
 // With no plugin mod on, nothing here runs after Start and the game is as without mods.
 #include "burnout_plugins.h"
 
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -28,6 +29,22 @@
 
 #include "burnout_mod_pages.h"
 #include "burnout_trax.h"
+#include "mp/mp_online.h"
+#include "renut_engine/dlc_install.h"
+
+#include <fstream>
+#include <string>
+
+#include <rex/string/utf8.h>
+
+#if defined(__SWITCH__)
+namespace rex::kernel::xam {
+enum class SwitchKeyboardResult { kAccepted, kCancelled, kUnavailable };
+SwitchKeyboardResult ShowSwitchKeyboard(const std::u16string& title, const std::u16string& description,
+                                        const std::u16string& default_text, uint32_t flags, uint32_t max_chars,
+                                        std::u16string& out_text);
+}  // namespace rex::kernel::xam
+#endif
 
 #ifndef BURNOUT_NX_VERSION
 #define BURNOUT_NX_VERSION "0.0.0"
@@ -65,6 +82,34 @@ bool GuestRange(uint32_t address, uint32_t size, bool write) {
   if (write) return access == rex::memory::PageAccess::kReadWrite;
   return access == rex::memory::PageAccess::kReadOnly || access == rex::memory::PageAccess::kReadWrite ||
          access == rex::memory::PageAccess::kExecuteReadOnly || access == rex::memory::PageAccess::kExecuteReadWrite;
+}
+
+// MP-B 0.1.0: the active player file's name, as last saved: <user data root>/<profile>/454107DC/00000001/
+// Player Files/Player Files, an MC02 file whose name is a NUL-ended string at offset 0x1C. The newest of the
+// profiles' files when there are several.
+bool ReadPlayerName(std::string* name) {
+  std::error_code ec;
+  const std::filesystem::path& root = renut::dlc::UserDataRoot();
+  if (root.empty()) return false;
+  std::filesystem::path best;
+  std::filesystem::file_time_type best_time{};
+  for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
+    const auto file = entry.path() / "454107DC" / "00000001" / "Player Files" / "Player Files";
+    if (!std::filesystem::is_regular_file(file, ec)) continue;
+    const auto when = std::filesystem::last_write_time(file, ec);
+    if (best.empty() || when > best_time) {
+      best = file;
+      best_time = when;
+    }
+  }
+  if (best.empty()) return false;
+  std::ifstream in(best, std::ios::binary);
+  char head[0xE0] = {};
+  in.read(head, sizeof(head));
+  if (in.gcount() < std::streamsize(sizeof(head)) || std::memcmp(head, "MC02", 4) != 0) return false;
+  const char* text = head + 0x1C;
+  *name = std::string(text, strnlen(text, sizeof(head) - 0x1C));
+  return true;
 }
 
 bnx::GameServices Services() {
@@ -214,6 +259,56 @@ bnx::GameServices Services() {
     XmpChooser::Get().Clear(id);
     burnout::mod_pages::DropPluginPages(id);
   };
+  // MP-B 0.1.0
+  s.text_input = [](const std::string& header, const std::string& guide, const std::string& initial, uint32_t max_chars,
+                    std::string* out) -> uint32_t {
+#if defined(__SWITCH__)
+    std::u16string text;
+    const auto r = rex::kernel::xam::ShowSwitchKeyboard(rex::string::to_utf16(header), rex::string::to_utf16(guide),
+                                                        rex::string::to_utf16(initial), 0, max_chars, text);
+    if (r == rex::kernel::xam::SwitchKeyboardResult::kUnavailable) return 2;
+    if (r != rex::kernel::xam::SwitchKeyboardResult::kAccepted) return 0;
+    *out = rex::string::to_utf8(text);
+    return 1;
+#else
+    (void)header, (void)guide, (void)initial, (void)max_chars;
+    // The PC build has no keyboard page: the plugin's settings file instead (2). Test runs only: BNX_TEST_TEXT
+    // holds the answers of the keyboards a run opens, in order, separated by '|'; "<cancel>" is a cancelled one.
+    const char* answers = std::getenv("BNX_TEST_TEXT");
+    if (!answers) return 2;
+    static std::mutex mutex;
+    static size_t next = 0;
+    std::lock_guard lock(mutex);
+    std::vector<std::string> parts;
+    for (const char* at = answers;;) {
+      const char* end = std::strchr(at, '|');
+      parts.emplace_back(at, end ? size_t(end - at) : std::strlen(at));
+      if (!end) break;
+      at = end + 1;
+    }
+    if (next >= parts.size() || parts[next] == "<cancel>") {
+      ++next;
+      REXLOG_INFO("[plugins] test keyboard '{}': cancelled", header);
+      return 0;
+    }
+    *out = parts[next++];
+    REXLOG_INFO("[plugins] test keyboard '{}': answered", header);
+    return 1;
+#endif
+  };
+  s.online_set = [](const void* owner, const BnxOnline* online) { return burnout::mp::SetPluginOnline(owner, online); };
+  s.player_name = [](std::string* name) { return ReadPlayerName(name); };
+  s.mods_list = [](std::vector<bnx::ModEntry>* mods) {
+    for (const rex::filesystem::ModInfo& m : rex::filesystem::ListMods())
+      mods->push_back({m.folder, m.id, m.name, m.version, m.enabled, m.plugin, m.running});
+    return true;
+  };
+  s.page_open = [](const std::string& id) {
+    if (!burnout::mod_pages::HasPluginPage(id)) return false;
+    burnout::mod_pages::OpenPlugin(id, id, burnout::mod_pages::From::kOverlay);
+    return true;
+  };
+  s.page_close = [](const std::string& id) { burnout::mod_pages::ClosePlugin(id); };
   return s;
 }
 

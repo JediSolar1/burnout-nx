@@ -21,6 +21,7 @@ add_library(rexfilesystem OBJECT
     mods.cpp          # burnout-nx (2026-11-27): the mod loader (rex/filesystem/mods.h)
     opus_decoder.cpp  # rr6-nx (2026-11-21): NAME.opcm, raw PCM as Opus (base port 259)
     opus_pcm.cpp
+    read_filter.cpp   # port 630 (nier-nx): an app's filter of the game's file reads
     sfd_hevc.cpp      # rr6-nx (2026-11-21): NAME.hevc[.lz4b], the movies as H.265
     xmo.cpp           # culdcept-nx (2026-11-20) / sasrt-nx (2026-11-21): NAME.xmo / NAME.xmop[.lz4b], XMA as Opus
 )
@@ -72,21 +73,26 @@ target_link_libraries(rexfilesystem PRIVATE rexblockcodecs)
 # Base port 259: libopus (BSD-3) for the Opus re-encodes, one target for both users: rr6-nx's NAME.opcm
 # (opus_decoder.cpp, here) and culdcept-nx / sasrt-nx's NAME.xmo / NAME.xmop (src/audio's xmo_opus.cpp). devkitPro's
 # portlibs build (switch-libopus) linked in on the Switch; a PC loads one at run time (none: those sounds are silent).
+# Port 597 (Theft4-NX U43, 2acd7a2): REX_SWITCH_OPUS ON (the default): switch-libopus is required and linked, as
+# before (a toolchain without it stops here). OFF, for a port with no Opus media built where devkitPro has no
+# switch-libopus (Theft4-NX's GTA IV): not linked; the Switch takes the PC's run-time load path, which finds nothing
+# there, so NAME.opcm / NAME.xmo / NAME.xmop read as silence (a warning here and at the first such file).
+option(REX_SWITCH_OPUS "Switch: link devkitPro's switch-libopus (Opus media); OFF: none, such media silent" ON)
 add_library(rexopus INTERFACE)
 if(REXGLUE_PLATFORM_SWITCH)
     set(_rex_opus_pl "$ENV{DEVKITPRO}/portlibs/switch")
     if(DEFINED DEVKITPRO)
         set(_rex_opus_pl "${DEVKITPRO}/portlibs/switch")
     endif()
-    # burnout-nx (2026-11-25): without devkitPro's switch-libopus the build goes on with REX_NO_LIBOPUS: the Opus
-    # stand-ins (NAME.opcm, NAME.xmo, NAME.xmop: a web installer's re-encodes) then stay silent, as on a PC with no
-    # libopus. A game folder without such files (an extracted disc) never asks for a decoder.
-    if(EXISTS "${_rex_opus_pl}/lib/libopus.a")
+    # burnout-nx (2026-11-25, kept over port 597): without devkitPro's switch-libopus the build goes on, as with
+    # REX_SWITCH_OPUS OFF: not linked, the Opus stand-ins (NAME.opcm, NAME.xmo, NAME.xmop: a web installer's
+    # re-encodes) read as silence. A game folder without such files (an extracted disc) never asks for a decoder.
+    if(REX_SWITCH_OPUS AND EXISTS "${_rex_opus_pl}/lib/libopus.a")
         target_include_directories(rexopus INTERFACE "${_rex_opus_pl}/include/opus")
         target_link_libraries(rexopus INTERFACE "${_rex_opus_pl}/lib/libopus.a")
+        target_compile_definitions(rexopus INTERFACE REX_OPUS_LINKED=1)
     else()
-        message(STATUS "libopus not found in ${_rex_opus_pl}: Opus stand-ins will be silent (REX_NO_LIBOPUS)")
-        target_compile_definitions(rexopus INTERFACE REX_NO_LIBOPUS=1)
+        message(WARNING "switch-libopus not linked (REX_SWITCH_OPUS OFF, or none in ${_rex_opus_pl}): Opus media (.opcm, .xmo, .xmop) reads as silence")
     endif()
 endif()
 target_link_libraries(rexfilesystem PUBLIC rexopus)

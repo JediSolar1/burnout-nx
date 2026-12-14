@@ -8,28 +8,15 @@
 #include <rex/logging.h>
 #include <rex/platform.h>
 
-#if REX_PLATFORM_SWITCH && !defined(REX_NO_LIBOPUS)
+#if defined(REX_OPUS_LINKED)  // port 597: the Switch with switch-libopus (REX_SWITCH_OPUS, the default)
 #include <opus.h>
-#elif REX_PLATFORM_SWITCH
-// burnout-nx (2026-11-25): built without switch-libopus (REX_NO_LIBOPUS): no decoder.
 #else
 #include <rex/platform/dynlib.h>
 #endif
 
 namespace rex::audio::xmo_opus {
 
-#if REX_PLATFORM_SWITCH && defined(REX_NO_LIBOPUS)
-
-struct Decoder {};
-
-Decoder* Create(int /*channels*/, int /*rate*/) { return nullptr; }
-void Destroy(Decoder* /*decoder*/) {}
-void Reset(Decoder* /*decoder*/) {}
-int Decode(Decoder* /*decoder*/, const uint8_t* /*packet*/, int /*size*/, float* /*pcm*/, int /*max_samples*/) {
-  return -1;
-}
-
-#elif REX_PLATFORM_SWITCH
+#if defined(REX_OPUS_LINKED)  // port 597
 
 struct Decoder {
   OpusDecoder* d;

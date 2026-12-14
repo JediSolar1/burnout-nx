@@ -10,6 +10,9 @@
  */
 
 #include <rex/kernel/xam/apps/xlivebase_app.h>
+#include <rex/kernel/xam/online_provider.h>
+
+#include <cstring>
 #include <rex/logging.h>
 #include <rex/thread.h>
 
@@ -48,6 +51,23 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message, uint32_t buffer_pt
       // and pServiceInfo. pServiceInfo should contain pointer to
       // XONLINE_SERVICE_INFO structure.
       REXKRNL_DEBUG("CXLiveLogon::GetServiceInfo({:08X}, {:08X})", buffer_ptr, buffer_length);
+      // burnout-nx MP-B: with an active online provider the service is the chosen lobby server.
+      // XONLINE_SERVICE_INFO: dwServiceID, serviceIP (IN_ADDR), wServicePort, wReserved (big-endian on the guest).
+      // ASSUMPTION (unverified until a PC run): buffer_ptr is the service id and buffer_length the guest address
+      // of the structure, as the note above describes. Port 3074 follows Xerenge's SDK fork (not yet read here).
+      if (const auto* provider = rex::kernel::xam::ActiveOnlineProvider()) {
+        const uint32_t service_id = buffer_ptr;
+        const uint32_t address = provider->service_address(provider->user, service_id);
+        if (address && buffer_length) {
+          auto info = memory_->TranslateVirtual(buffer_length);
+          memory::store_and_swap<uint32_t>(info + 0, service_id);
+          std::memcpy(info + 4, &address, 4);  // IN_ADDR is network order on both sides
+          memory::store_and_swap<uint16_t>(info + 8, 3074);
+          memory::store_and_swap<uint16_t>(info + 10, 0);
+          REXKRNL_INFO("[mp] GetServiceInfo({:08X}) answered with the selected lobby server", service_id);
+          return X_E_SUCCESS;
+        }
+      }
       return 0x80151802;  // ERROR_CONNECTION_INVALID
     }
     case 0x00058020: {

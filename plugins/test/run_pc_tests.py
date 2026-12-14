@@ -52,7 +52,8 @@ def main():
     run([os.path.join(llvm, "clang++.exe"), "--target=x86_64-pc-windows-msvc", "-std=c++20", "-O1", "-g", "-Wall",
          "-Wextra", "-D_CRT_SECURE_NO_WARNINGS", "-DBNX_MODULE_TEST_BUILD=1", "-I", os.path.join(PLUGINS, "include"),
          os.path.join(HERE, "plugin_harness.cpp"), os.path.join(host, "bnx_module.cpp"),
-         os.path.join(host, "bnx_plugin_host.cpp"), "-fuse-ld=lld", "-o", harness])
+         os.path.join(host, "bnx_plugin_host.cpp"), os.path.join(host, "bnx_net.cpp"), "-lws2_32", "-fuse-ld=lld",
+         "-o", harness])
 
     # The Jukebox plugin: its song-choice rules as a plain program, and the module itself for both platforms (a module
     # that does not link is a failure here, not at the first run).
@@ -65,6 +66,28 @@ def main():
     plugin("windows", os.path.join(jd, "jukebox.dll"), [os.path.join(jb, "jukebox_plugin.cpp")])
     if not args.no_switch:
         plugin("switch", os.path.join(jd, "jukebox.bnx"), [os.path.join(jb, "jukebox_plugin.cpp")])
+
+    # MP-B 0.1.0: the multiplayer plugin's rules, its room (Xerenge's lobby over the game's network service) on
+    # 127.0.0.1, and the module for both platforms.
+    mpd = os.path.join(PLUGINS, "multiplayer")
+    mp_rules = os.path.join(OUT, "test", "multiplayer_core_test.exe")
+    run([os.path.join(llvm, "clang++.exe"), "--target=x86_64-pc-windows-msvc", "-std=c++20", "-O2",
+         "-D_CRT_SECURE_NO_WARNINGS", os.path.join(mpd, "multiplayer_core_test.cpp"), "-fuse-ld=lld", "-o", mp_rules])
+    run([mp_rules])
+    mp_room = os.path.join(OUT, "test", "room_test.exe")
+    run([os.path.join(llvm, "clang++.exe"), "--target=x86_64-pc-windows-msvc", "-std=c++20", "-O1", "-g",
+         "-D_CRT_SECURE_NO_WARNINGS", "-I", os.path.join(PLUGINS, "include"), "-I", os.path.join(PLUGINS, "runtime"),
+         "-I", host, "-I", mpd, os.path.join(mpd, "room_test.cpp"), os.path.join(mpd, "room.cpp"),
+         os.path.join(mpd, "ealobby", "ealobby_shim.cpp"), os.path.join(mpd, "ealobby", "server.cpp"),
+         os.path.join(mpd, "ealobby", "aries.cpp"), os.path.join(host, "bnx_net.cpp"), "-lws2_32", "-fuse-ld=lld",
+         "-o", mp_room])
+    run([mp_room])
+    mp_sources = [os.path.join(mpd, f) for f in ("multiplayer_plugin.cpp", "room.cpp")] + \
+                 [os.path.join(mpd, "ealobby", f) for f in ("ealobby_shim.cpp", "server.cpp", "aries.cpp")]
+    md = os.path.join(OUT, "multiplayer")
+    run([sys.executable, BUILD, "--target", "windows", "--out", os.path.join(md, "multiplayer.dll"), "-I", mpd] + mp_sources)
+    if not args.no_switch:
+        run([sys.executable, BUILD, "--target", "switch", "--out", os.path.join(md, "multiplayer.bnx"), "-I", mpd] + mp_sources)
 
     work = os.path.join(OUT, "test", "work")
     os.makedirs(work, exist_ok=True)

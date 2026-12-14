@@ -1,0 +1,28 @@
+# burnout-nx MP-B-0.3.0: the TALLY server (lobby, rooms and Burnout Clips storage) as one service with a named volume.
+# From the repository root, after writing the source copy (see docs/multiplayer-server.md):
+#   set ADVERTISE=<this PC's LAN address> && docker compose -f tools/mp/docker/compose-tally.yaml up -d --build
+# Stop it with `docker compose -f tools/mp/docker/compose-tally.yaml down` (the volume, and the clips in it, stay).
+# The game's mods/multiplayer/servers.ini names this server: tally = <the same address> | 32860.
+# Players on the same network only. For players on the internet, ADVERTISE is the public address or name and the
+# three ports are forwarded on the router by its owner.
+services:
+  tally:
+    build:
+      context: ../../../out/ealobby/src
+      dockerfile: ../../../tools/mp/docker/Dockerfile
+    image: bnx-ealobby:mpb030
+    container_name: bnx-tally
+    restart: unless-stopped
+    ports:
+      - "32860:32860/tcp"   # directory
+      - "32860:32860/udp"
+      - "32861:32861/tcp"   # lobby
+      - "32862:32862/tcp"   # Locker (Burnout Clips storage)
+    volumes:
+      - bnx-tally-locker:/var/lib/ealobby
+    # In a container the server cannot see the address players reached it at, so it must be told.
+    command: ["--host", "0.0.0.0", "--directory-port", "32860", "--lobby-port", "32861", "--locker-port", "32862",
+              "--locker-dir", "/var/lib/ealobby",
+              "--advertise", "${ADVERTISE:?set ADVERTISE to the address players will use}"]
+volumes:
+  bnx-tally-locker:

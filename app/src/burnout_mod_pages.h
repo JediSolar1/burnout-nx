@@ -23,12 +23,19 @@ class ImmediateDrawer;
 namespace burnout::mod_pages {
 
 // Where a page was opened from: the line over its title (PAUSED, DRIVER DETAILS).
-enum class From { kPause = 0, kDriverDetails = 1, kOverlay = 2 };
+// MP-B 0.1.0: kXboxLive, the multiplayer plugin's page opened from the game's XBOX LIVE.
+// MP-B 0.3.0: kClips, the multiplayer plugin's clip server chooser opened with X on the Burnout Clips screens.
+enum class From { kPause = 0, kDriverDetails = 1, kOverlay = 2, kXboxLive = 3, kClips = 4 };
 // 0.5.2: kConfig, the CONFIGURATION page (the game menu's Settings rows that apply to this game, and FPS COUNTER).
-enum class Page { kNone = 0, kPlugin = 1, kMods = 2, kAchievements = 3, kConfig = 4 };
+// MP-B 0.3.2: kOptions, the OPTIONS menu the online menus open (MODS, CONFIGURATION, ACHIEVEMENTS, CONTROLS and the
+// plugins' pages: the rows the port adds to the game's own Options in Driver Details and in a race).
+// MP-B 0.3.4: kNotice, one message with OK (ShowNotice).
+enum class Page { kNone = 0, kPlugin = 1, kMods = 2, kAchievements = 3, kConfig = 4, kOptions = 5, kNotice = 6 };
 
 // Any thread: opens the MODS page at the next frame (the game's input is held for the page while it is open).
 void Open(Page page, From from = From::kPause);
+// MP-B 0.3.4, any thread: a message box of the port's own over the game's menu (a title, one or two lines, OK).
+void ShowNotice(const std::string& title, const std::string& text);
 // Any thread: opens the page of the plugin with this id. When the plugin is not running, the page says why.
 void OpenPlugin(const std::string& plugin_id, const std::string& menu_label, From from = From::kPause);
 // The plugin host: a plugin's page (one per plugin; `page` and what it points to stay valid for the run).
@@ -37,6 +44,10 @@ void OpenPlugin(const std::string& plugin_id, const std::string& menu_label, Fro
 // achievement manager's, as the overlay's green list used until 0.4.2).
 void OpenAchievements(From from);
 bool RegisterPluginPage(const std::string& plugin_id, const BnxPage* page);
+// MP-B 0.1.0, any thread: closes the plugin's page if it is the one open (as B on its first level).
+void ClosePlugin(const std::string& plugin_id);
+// Has the plugin registered its page?
+bool HasPluginPage(const std::string& plugin_id);
 // The plugin host: the plugin's start failed after it registered its page.
 void DropPluginPages(const std::string& plugin_id);
 // Whether a page is open (or closing): the game's menu waits for it.

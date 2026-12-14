@@ -20,6 +20,8 @@ namespace renut::dlc {
 // The user data folder the runtime uses (from the resolved paths), where an
 // installed package's header shows it is installed.
 void SetUserDataRoot(const std::filesystem::path &root);
+// burnout-nx MP-B 0.1.0: the root set above (the profiles' folders and their saves are under it).
+const std::filesystem::path &UserDataRoot();
 
 // Call once the runtime is set up and before the game module starts
 // (ReXApp::OnPostSetup).

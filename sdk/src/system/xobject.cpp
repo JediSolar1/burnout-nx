@@ -15,6 +15,7 @@
 
 #include <rex/chrono/clock.h>
 #include <rex/cvar.h>
+#include <rex/logging.h>  // port 534
 #include <rex/memory/utils.h>
 #include <rex/stream.h>
 #include <rex/system/thread_state.h>
@@ -22,6 +23,7 @@
 #include <rex/system/util/string_utils.h>  // For TranslateAnsiStringAddress
 #include <rex/system/wait_registry.h>
 #include <rex/system/xobject.h>
+#include <rex/system/stale_stash_rule.h>  // port 534 (tested)
 // #include <rex/kernel/xboxkrnl/private.h>  // TODO: JIT only
 #include <rex/system/xenumerator.h>
 #include <rex/system/xevent.h>
@@ -35,6 +37,20 @@
 #include <rex/sys_counters.h>
 
 #include "global_lock_spin.h"
+
+// Port 534 (wwe2k14-nx, its 7a289a92; rex/system/stale_stash_rule.h): a stashed handle is answered for an event,
+// mutant or semaphore header only when it names a live object of that kind; a critical section's initialisation clears
+// the wait list words (kernel/xboxkrnl/xboxkrnl_rtl.cpp).
+// burnout-nx (2026-12-09, MP-B-0.3.0 sync of ports 513-662): off for Burnout. On, the game's OpenMP worker
+// (XT@825B7820) had its stashed handle replaced at start ("stale stashed handle ... a new object replaces it"), and the
+// first race's OpenMP fork then failed (openmprt fork.cpp(35) procInfo->ptdlist, a call to 0) on the emulator. Off, the
+// race ran (emulator runs emu_mpb030_a and _b stopped; _c and _d, with only this off, raced).
+REXCVAR_DEFINE_BOOL(kernel_stale_stash_check, false, "Kernel",
+                    "A dispatcher header's stashed handle (memory that once held a kernel object) is used for an "
+                    "event, mutant or semaphore only when it names a live object of that kind, else a new object "
+                    "replaces it; a critical section's initialisation clears its stash, as the 360 kernel's does. "
+                    "false: any stash is used as it is (a reused section could signal another object)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 // Port 472: see SetMutexReleasedDuringGuestWaits (rex/system/xobject.h).
 namespace {
@@ -288,6 +304,14 @@ X_STATUS XObject::Wait(uint32_t wait_reason, uint32_t processor_mode, uint32_t a
   // blur-nx (2026-11-14, rex/system/wait_registry.h): the stall dumps' record of a blocked wait (polls are not marked).
   waitreg::Begin(handles_.empty() ? 0u : uint32_t(handles_[0]), uint32_t(type_), 1, waitreg::kWaitOne,
                  opt_timeout ? int64_t(timeout_ms.count()) : -1);
+  // Port 592 (Theft4-NX U45): the object's guest address (an event inside a guest critical section: the dump names the
+  // section's owner) and this thread's KTHREAD, while the watchdog notes the waits (timeout 0: Begin noted nothing).
+  if (waitreg::ObjectNotesOn() && timeout_ms.count() != 0) [[unlikely]] {
+    XThread* self = XThread::IsInThread() ? XThread::GetCurrentThread() : nullptr;
+    waitreg::NoteObjectSlow(guest_object_ptr_,
+                            guest_object_ptr_ ? memory()->TranslateVirtual<const uint8_t*>(guest_object_ptr_) : nullptr,
+                            self ? self->guest_object() : 0u);
+  }
   auto result = [&] {
     const GuestWaitRelease release(timeout_ms.count() != 0);  // port 472
     return rex::thread::Wait(wait_handle, alertable ? true : false, timeout_ms);
@@ -484,6 +508,31 @@ void XObject::SetNativePointer(uint32_t native_ptr, bool uninitialized) {
   guest_object_ptr_ = native_ptr;
 }
 
+namespace {
+
+// Port 534: the stash rule's kind of an XObject (null: none).
+StashKind StashKindOfObject(const XObject* object) {
+  if (!object)
+    return StashKind::kUnchecked;
+  switch (object->type()) {
+    case XObject::Type::Event:
+      return StashKind::kEvent;
+    case XObject::Type::Mutant:
+      return StashKind::kMutant;
+    case XObject::Type::Semaphore:
+      return StashKind::kSemaphore;
+    default:
+      return StashKind::kUnchecked;
+  }
+}
+
+bool StaleStashCheckOn() {
+  static const bool on = REXCVAR_GET(kernel_stale_stash_check);
+  return on;
+}
+
+}  // namespace
+
 object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state, void* native_ptr,
                                              int32_t as_type) {
   assert_not_null(native_ptr);
@@ -517,7 +566,12 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state, void* na
 #endif
     if (flink_be == kSigBe) {
       uint32_t handle = header->wait_list_blink;
-      return kernel_state->object_table()->LookupObject<XObject>(handle);
+      auto object = kernel_state->object_table()->LookupObject<XObject>(handle);
+      // Port 534: a stash of the wrong kind, or naming nothing, goes to the locked path below, which replaces it.
+      const int32_t kind_type = as_type == -1 ? int32_t(header->type) : as_type;
+      if (StashAnswers(StaleStashCheckOn(), StashKindOfHeader(kind_type), bool(object),
+                       StashKindOfObject(object.get())))
+        return object;
     }
   }
 
@@ -529,14 +583,23 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state, void* na
 
   if (header->wait_list_flink == kXObjSignature) {
     // Already initialized.
-    // TODO: assert if the type of the object != as_type
     uint32_t handle = header->wait_list_blink;
     auto object = kernel_state->object_table()->LookupObject<XObject>(handle);
-
-    // TODO(benvanik): assert nothing has been changed in the struct.
-    return object;
-  } else {
-    // First use, create new.
+    // Port 534 (wwe2k14-nx, kernel_stale_stash_check): an event, mutant or semaphore header's stash is answered only
+    // when it names a live object of that kind. Memory that once held a kernel object keeps its stash when the game
+    // places a new one there without initialising it through the kernel, and the typed callers cast without checking
+    // (WWE 2K14: a critical section's release signalled another object, a deadlock; then an XEvent::Set ran a file
+    // handle's Read). Otherwise a new object replaces the stash below.
+    if (StashAnswers(StaleStashCheckOn(), StashKindOfHeader(as_type), bool(object), StashKindOfObject(object.get())))
+      return object;
+    static std::atomic<uint32_t> replaced{0};
+    if (replaced.fetch_add(1, std::memory_order_relaxed) < 16)
+      REXKRNL_WARN("[kobj] stale stashed handle {:08X} (object type {}) on a type {} header: a new object replaces it "
+                   "(kernel_stale_stash_check)",
+                   handle, object ? uint32_t(object->type()) : 0u, as_type);
+  }
+  {
+    // First use (or a stale stash), create new.
     // https://www.nirsoft.net/kernel_struct/vista/KOBJECTS.html
     XObject* object = nullptr;
     switch (as_type) {
