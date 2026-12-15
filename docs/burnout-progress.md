@@ -791,3 +791,20 @@ Read from the owner's files (copies); nothing was deployed or driven by me.
   `.part` file, used). The PC save does not reach a crash event, so no pile-up was recorded.
 - **Console, optimised build of this tree against MP-B-0.3.4, 3 cores:** no measurable difference (the table in the
   notes page). One run each: not an A/B.
+
+
+## 2026-12-15: the in-game updater (static work and host tests; not built into an NRO, not run)
+
+- Code in `app/src/updater/`, guide in `docs/updater.md`. `BURNOUT_NX_VERSION` is now the NRO's version too (it was
+  `0.0.1-dev`). Port 205's NRO reload is shared as `rex::kernel::xam::ReloadNroNow` (same statements, moved).
+- **Run here (a Linux container, no game input, so no link of the program):** `tools/tests/updater_core_test.cpp`,
+  110 checks pass with clang and with GCC's address and undefined-behaviour sanitisers; the four updater sources and
+  `xam_info.cpp` pass devkitA64 GCC 15.2 `-fsyntax-only` against libnx's headers (the only error is spdlog's
+  `tm_gmtoff`, in a header, with this ad-hoc command line); the popup drawn in all states at 720p and 1080p by
+  `tools/tests/updater_popup_render.cpp`.
+- **Read from GitHub the same day:** `releases/latest` of the repository answers 404 (every release is a prerelease,
+  and the repository is private), which the updater takes as "no update" in silence.
+- **Not done:** a Switch build, an emulator run, a console run. Open for the console: the TLS handshake with
+  `api.github.com` and the asset host through the console's ssl service; the socket's 20 s timeouts under that
+  service; renaming the running NRO on the card (exFAT and FAT32); `envSetNextLoad` from a forwarder; the Y button
+  as F24 on the popup; the popup's look in the console's own font; that the main menu's screen id gates it as meant.

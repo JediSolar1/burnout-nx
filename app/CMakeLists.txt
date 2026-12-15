@@ -402,6 +402,11 @@ set(RENUT_SOURCES
     src/game_menu.cpp  # blur-nx (2026-11-18): the game menu (A+B+X+Y+L+R on the Switch, F8 on the PC)
     src/gamer_picture.cpp  # pokersmash-nx (2026-11-25): the gamer picture from a Switch user's icon (keys off here)
     src/shader_prep_screen.cpp  # S4ep2-XBLA-nx: the "Preparing shaders" screen (s4ep2_prepare_shaders_list)
+    # burnout-nx: the in-game updater (src/updater/updater.h): the latest GitHub release offered at the main menu
+    src/updater/updater_core.cpp
+    src/updater/updater.cpp
+    src/updater/updater_popup.cpp
+    src/updater/updater_dialog.cpp
     src/blur_small_alloc.cpp  # blur-nx (2026-11-17, #220; port 151): small C++ allocations per thread (Switch; 32 MB)
     # katamari-nx (2026-10-31): DLC packages in the "dlc" folder next to the NRO installed at start (reNut upstream's).
     src/renut_engine/dlc_install.cpp
@@ -495,7 +500,9 @@ set(BURNOUT_NX_VERSION "0.5.11")  # MP-B-0.3.4: the notice for XBOX LIVE without
 target_include_directories(renut PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/include"
                                          "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/host")
 target_include_directories(renut PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")  # MP-B: "mp/..." and "renut_engine/..."
-set_property(SOURCE src/burnout_plugins.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+# The same variable is the NRO's version (rexglue_switch_add_nro below) and the in-game updater's "this build", so the
+# two cannot differ.
+set_property(SOURCE src/burnout_plugins.cpp src/updater/updater.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              "BURNOUT_NX_VERSION=\"${BURNOUT_NX_VERSION}\"")
 set_source_files_properties(src/build_stamp.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
@@ -1552,7 +1559,7 @@ if(REXGLUE_PLATFORM_SWITCH)
     rexglue_switch_add_nro(renut
         NAME "${RENUT_GAME_NAME}"  # port 193: set once, above
         AUTHOR "JediSolar"  # burnout-nx (2026-11-25, the owner's request): the port's author; the icon is tools/switch/icon
-        VERSION "0.0.1-dev"
+        VERSION "${BURNOUT_NX_VERSION}"  # burnout-nx (the in-game updater): one variable for the NRO and the code
         ${RENUT_ICON_ARG})
 endif()
 

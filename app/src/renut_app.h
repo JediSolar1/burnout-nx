@@ -27,6 +27,7 @@
 #include "burnout_mod_pages.h"  // burnout-nx (2026-11-30): the JUKEBOX and MODS pages
 #include "burnout_menu_patch.h"
 #include "shader_prep_screen.h"  // S4ep2-XBLA-nx: the "Preparing shaders" screen (s4ep2_prepare_shaders_list)
+#include "updater/updater.h"  // burnout-nx: the in-game updater
 #include "me/me_native_system.h"
 // banjo-nx (2026-10-16): Renut's Direct3D-level renderer, the boot choice banjo_renderer = "renut"
 // (app/src/renut_engine/gpu, tools/renut_gpu_import.py, docs/renut-renderer-port.md).
@@ -171,6 +172,10 @@ public:
         // S4ep2-XBLA-nx (2026-11-19): the shaders prepared before the game (s4ep2_prepare_shaders_list); no frame asked
         // for unless that runs (Switch builds only).
         RegisterShaderPrepScreen(drawer);
+        // burnout-nx: the in-game updater. Its popup, then the check (a background thread: the start does not wait for
+        // the network; nothing on screen unless a newer release with a checked NRO exists).
+        burnout::updater::RegisterDialog(drawer);
+        burnout::updater::StartAtBoot();
         // blur-nx (2026-11-18, the user's request): the game menu. Attached for good (its constructor adds it), it
         // asks for no ImGui frame while closed (WantsFrame), so the drawer builds none for it then.
         mod_pages_ = std::make_unique<burnout::mod_pages::ModPagesDialog>(drawer, [this] { return immediate_drawer(); }, [this] { return runtime(); });  // burnout-nx (2026-11-30)

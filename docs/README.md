@@ -14,6 +14,7 @@
 | [provenance.md](provenance.md) | Where each part came from, licences |
 | [publication-audit.md](publication-audit.md) | What is kept out of the repository and how that was checked |
 | [dlc-cars.md](dlc-cars.md) | The marketplace (DLC) cars: how the game gates them, the two keys that own them from the start |
+| [updater.md](updater.md) | The in-game updater: the release it reads, what a release needs to be offered, the popup, the install and its rollback |
 
 Everything below is the base's documentation. It explains the method and is written about Beautiful Katamari: file
 names such as `katamari_switch_defaults.toml` do not exist in this port.

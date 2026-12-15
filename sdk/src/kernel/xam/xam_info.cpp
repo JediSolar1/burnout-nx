@@ -16,6 +16,7 @@
 #include <rex/kernel/xboxkrnl/threading.h>  // port 143: XamSwapDisc's event
 #include <rex/kernel/xam/module.h>
 #include <rex/kernel/xam/private.h>
+#include <rex/kernel/xam/switch_reload.h>
 #include <rex/logging.h>
 #include <rex/hook.h>
 #include <rex/types.h>
@@ -52,6 +53,30 @@ extern "C" char** __system_argv;
 REXCVAR_DEFINE_BOOL(xam_relaunch_self, true, "Kernel",
                     "Switch: a title's XamLoaderLaunchTitle of its own executable loads the NRO again with the launch "
                     "data (relaunch.bin beside the NRO; the homebrew loader's next load) instead of ending");
+
+#if defined(__SWITCH__)
+namespace rex::kernel::xam {
+// burnout-nx (the in-game updater): port 205's reload of the NRO, shared (rex/kernel/xam/switch_reload.h). Every guest
+// thread but the caller is paused first: the loader unmaps this NRO, and a thread still running its code crashed
+// (sims3-nx's Instruction Abort).
+[[noreturn]] void ReloadNroNow(const char* nro_path) {
+  envSetNextLoad(nro_path, nro_path);
+  const RexSwitchHandle self = RexSwitchHandleFor(pthread_self());
+  auto threads = REX_KERNEL_OBJECTS()->GetObjectsByType<rex::system::XThread>();
+  uint32_t paused = 0;
+  for (auto& thread : threads) {
+    if (!thread->thread()) continue;
+    const RexSwitchHandle handle =
+        RexSwitchHandleFor(reinterpret_cast<pthread_t>(thread->thread()->native_handle()));
+    if (handle == REX_SWITCH_INVALID_HANDLE || handle == self) continue;
+    if (svcSetThreadActivity(handle, 1) == 0) ++paused;
+  }
+  REXKRNL_INFO("[loader] paused {} threads, loading the NRO again", paused);
+  rex::FlushLogging();
+  _exit(0);
+}
+}  // namespace rex::kernel::xam
+#endif
 
 // pgr3-nx (2026-12-01): another executable on the title's own disc that this program carries (generated beside the
 // main one; Project Gotham Racing 3's arcade cabinet starts GAME:\gw.xex, Geometry Wars: Retro Evolved, which goes
@@ -462,20 +487,7 @@ void XamLoaderLaunchTitle_entry(mapped_string raw_name_ptr, u32 flags) {
       }
       std::fclose(f);
     }
-    envSetNextLoad(__system_argv[0], __system_argv[0]);
-    const RexSwitchHandle self = RexSwitchHandleFor(pthread_self());
-    auto threads = REX_KERNEL_OBJECTS()->GetObjectsByType<rex::system::XThread>();
-    uint32_t paused = 0;
-    for (auto& thread : threads) {
-      if (!thread->thread()) continue;
-      const RexSwitchHandle handle =
-          RexSwitchHandleFor(reinterpret_cast<pthread_t>(thread->thread()->native_handle()));
-      if (handle == REX_SWITCH_INVALID_HANDLE || handle == self) continue;
-      if (svcSetThreadActivity(handle, 1) == 0) ++paused;
-    }
-    REXKRNL_INFO("[loader] paused {} threads, loading the NRO again", paused);
-    rex::FlushLogging();
-    _exit(0);
+    rex::kernel::xam::ReloadNroNow(__system_argv[0]);
   }
 #endif
 
