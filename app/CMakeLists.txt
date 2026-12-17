@@ -500,10 +500,20 @@ set(BURNOUT_NX_VERSION "0.5.11")  # MP-B-0.3.4: the notice for XBOX LIVE without
 target_include_directories(renut PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/include"
                                          "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/host")
 target_include_directories(renut PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")  # MP-B: "mp/..." and "renut_engine/..."
-# The same variable is the NRO's version (rexglue_switch_add_nro below) and the in-game updater's "this build", so the
-# two cannot differ.
-set_property(SOURCE src/burnout_plugins.cpp src/updater/updater.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+set_property(SOURCE src/burnout_plugins.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              "BURNOUT_NX_VERSION=\"${BURNOUT_NX_VERSION}\"")
+# The in-game updater: one variable is the NRO's version (rexglue_switch_add_nro below) and the updater's "this
+# build", so the two cannot differ. It is BURNOUT_NX_VERSION unless -DBURNOUT_NX_RELEASE_VERSION=X.Y.Z names another
+# (a release numbered apart from the plugin host version, which plugins' "host_min" is still compared with).
+set(BURNOUT_NX_RELEASE_VERSION "" CACHE STRING "The release's version (NRO metadata and the updater); empty: BURNOUT_NX_VERSION")
+if(BURNOUT_NX_RELEASE_VERSION)
+    set(BURNOUT_NX_EFFECTIVE_RELEASE_VERSION "${BURNOUT_NX_RELEASE_VERSION}")
+else()
+    set(BURNOUT_NX_EFFECTIVE_RELEASE_VERSION "${BURNOUT_NX_VERSION}")
+endif()
+message(STATUS "burnout-nx: release version ${BURNOUT_NX_EFFECTIVE_RELEASE_VERSION} (plugin host ${BURNOUT_NX_VERSION})")
+set_property(SOURCE src/updater/updater.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+             "BURNOUT_NX_RELEASE_VERSION=\"${BURNOUT_NX_EFFECTIVE_RELEASE_VERSION}\"")
 set_source_files_properties(src/build_stamp.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
 # GPU_PLUGINS stages the emulated-GPU backend (rexgpu-xenos.dll) next to the exe.
@@ -1559,7 +1569,7 @@ if(REXGLUE_PLATFORM_SWITCH)
     rexglue_switch_add_nro(renut
         NAME "${RENUT_GAME_NAME}"  # port 193: set once, above
         AUTHOR "JediSolar"  # burnout-nx (2026-11-25, the owner's request): the port's author; the icon is tools/switch/icon
-        VERSION "${BURNOUT_NX_VERSION}"  # burnout-nx (the in-game updater): one variable for the NRO and the code
+        VERSION "${BURNOUT_NX_EFFECTIVE_RELEASE_VERSION}"  # burnout-nx (the in-game updater): one variable for the NRO and the code
         ${RENUT_ICON_ARG})
 endif()
 
