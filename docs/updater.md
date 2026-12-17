@@ -14,7 +14,7 @@ downloaded or written before the player presses A or Y.
 | Repository | `JediSolar1/burnout-nx` | git remote `origin`; cvar `updater_repository` |
 | Endpoint | `https://api.github.com/repos/<repository>/releases/latest` | GitHub leaves drafts and prereleases out of it |
 | NRO asset | `burnout-nx.nro`, matched exactly | the SD card layout (README), `REX_SWITCH_FALLBACK_EXE`, the asset of the existing releases; cvar `updater_asset_name` |
-| This build's version | `BURNOUT_NX_VERSION` in `app/CMakeLists.txt` | the same variable is the NRO's version (`rexglue_switch_add_nro`) |
+| This build's version | `BURNOUT_NX_VERSION` in `app/CMakeLists.txt`, or `-DBURNOUT_NX_RELEASE_VERSION=X.Y.Z` at configure | one variable is the NRO's version (`rexglue_switch_add_nro`) and the updater's; the plugin host version stays `BURNOUT_NX_VERSION` |
 | Release version | the first `X.Y.Z` in the tag, else in the release's name | `v0.5.12`, `beta-0.5.12`, `release-candidate-0.6.0` all read |
 | Integrity | the asset's `digest` (`sha256:...`) that GitHub computes at upload, and its `size` | no manifest file: the release process has none |
 

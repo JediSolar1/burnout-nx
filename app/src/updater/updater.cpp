@@ -33,8 +33,8 @@
 extern "C" char** __system_argv;
 #endif
 
-#ifndef BURNOUT_NX_VERSION
-#error "BURNOUT_NX_VERSION comes from app/CMakeLists.txt (the same variable gives the NRO's version)"
+#ifndef BURNOUT_NX_RELEASE_VERSION
+#error "BURNOUT_NX_RELEASE_VERSION comes from app/CMakeLists.txt (the same variable gives the NRO's version)"
 #endif
 
 REXCVAR_DEFINE_BOOL(updater_enabled, true, "Burnout/Updater",
@@ -294,7 +294,7 @@ void Check() {
   if (!ParseRelease(body, &release, &why)) return quiet("the release answer did not parse: " + why);
   const InstallPaths paths = PathsFor(nro);
   const std::string skipped = ParseSkipFile(ReadSmallFile(paths.skip));
-  const Version current = ParseVersion(BURNOUT_NX_VERSION);
+  const Version current = ParseVersion(BURNOUT_NX_RELEASE_VERSION);
   Offer offer;
   const Verdict verdict = Evaluate(release, current, asset_name, skipped, &offer);
   if (verdict != Verdict::kOffer)
@@ -380,7 +380,7 @@ void DownloadAndInstall(bool keep_backup) {
 
 void StartAtBoot() {
   if (REXCVAR_GET(updater_preview)) {
-    const Version current = ParseVersion(BURNOUT_NX_VERSION);
+    const Version current = ParseVersion(BURNOUT_NX_RELEASE_VERSION);
     Version next = current;
     next.patch += 1;
     {
