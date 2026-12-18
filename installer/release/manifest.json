@@ -1,8 +1,8 @@
 {
  "schema": 1,
  "package": "burnout-nx",
- "generated": "2026-11-28T20:11:06Z",
- "latest": "0.2.0",
+ "generated": "2026-12-18T21:30:00Z",
+ "latest": "release-0.1.0",
  "games": {
   "5258c75d9ae649ed4fb71d4e2fe8808545db16092cfe764ea1a2504f5aae2e2d": {
    "edition": "Xbox 360 disc (title 454107DC, executable 0.0.0.4)",
@@ -813,33 +813,60 @@
    }
   }
  },
-"builds": [
+ "builds": [
   {
-    "id": "0.2.0",
-    "version": "0.2.0",
-    "commit": "4f713c1b",
-    "source": "JediSolar1/burnout-nx",
-    "built": "2026-11-28T20:11:06Z",
-    "notes": "release-candidate-0.2.0 (everyday build): base sync to port 393, H.265 movie decode, the 11 Marketplace DLC cars earned in play. Tester uses the same NRO with the tester settings.",
-    "xex_sha256": "5258c75d9ae649ed4fb71d4e2fe8808545db16092cfe764ea1a2504f5aae2e2d",
-    "capabilities": {
-      "lz4b": true,
-      "hevc_movies": true
+   "id": "0.2.0",
+   "version": "0.2.0",
+   "commit": "4f713c1b",
+   "source": "JediSolar1/burnout-nx",
+   "built": "2026-11-28T20:11:06Z",
+   "notes": "release-candidate-0.2.0 (everyday build): base sync to port 393, H.265 movie decode, the 11 Marketplace DLC cars earned in play. Tester uses the same NRO with the tester settings.",
+   "xex_sha256": "5258c75d9ae649ed4fb71d4e2fe8808545db16092cfe764ea1a2504f5aae2e2d",
+   "capabilities": {
+    "lz4b": true,
+    "hevc_movies": true
+   },
+   "variants": {
+    "general": {
+     "nro_sha256": "1f998bcc276c014e6c5f651fe152573ede28161fa7075f0cc1430bb712e45816",
+     "nro_size": 51510912,
+     "build_kind": "everyday",
+     "nro": null
     },
-    "variants": {
-      "general": {
-        "nro_sha256": "1f998bcc276c014e6c5f651fe152573ede28161fa7075f0cc1430bb712e45816",
-        "nro_size": 51510912,
-        "build_kind": "everyday",
-        "nro": "builds/0.2.0/general/burnout-nx.nro"
-      },
-      "tester": {
-        "nro_sha256": "1f998bcc276c014e6c5f651fe152573ede28161fa7075f0cc1430bb712e45816",
-        "nro_size": 51510912,
-        "build_kind": "everyday",
-        "nro": "builds/0.2.0/general/burnout-nx.nro"
-      }
+    "tester": {
+     "nro_sha256": "1f998bcc276c014e6c5f651fe152573ede28161fa7075f0cc1430bb712e45816",
+     "nro_size": 51510912,
+     "build_kind": "everyday",
+     "nro": null
     }
+   }
+  },
+  {
+   "id": "release-0.1.0",
+   "version": "0.1.0",
+   "commit": "17f0258a",
+   "source": "JediSolar1/burnout-nx",
+   "built": "2026-12-18T02:54:06Z",
+   "notes": "release-0.1.0: in-game updater, plugins (Jukebox), MODS/CONFIGURATION/CONTROLS/ACHIEVEMENTS pages, experimental online play. The Pages deploy replaces this entry's NRO with the latest GitHub release's (tools/latest_release.py).",
+   "xex_sha256": "5258c75d9ae649ed4fb71d4e2fe8808545db16092cfe764ea1a2504f5aae2e2d",
+   "capabilities": {
+    "lz4b": true,
+    "hevc_movies": true
+   },
+   "variants": {
+    "general": {
+     "nro_sha256": "9ec70187507ab5bc53c063489dfec3c3d8258bb7b27c11bf776eb09ad041e031",
+     "nro_size": 55586432,
+     "build_kind": "release",
+     "nro": "https://github.com/JediSolar1/burnout-nx/releases/download/release-0.1.0/burnout-nx.nro"
+    },
+    "tester": {
+     "nro_sha256": "9ec70187507ab5bc53c063489dfec3c3d8258bb7b27c11bf776eb09ad041e031",
+     "nro_size": 55586432,
+     "build_kind": "release",
+     "nro": "https://github.com/JediSolar1/burnout-nx/releases/download/release-0.1.0/burnout-nx.nro"
+    }
+   }
   }
-]
+ ]
 }

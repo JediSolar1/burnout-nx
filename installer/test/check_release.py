@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def from_git(name):
-    r = subprocess.run(['git', '-C', str(ROOT), 'show', f'HEAD:release/{name}'], capture_output=True)
+    r = subprocess.run(['git', '-C', str(ROOT), 'show', f'HEAD:./release/{name}'], capture_output=True)
     return r.stdout if r.returncode == 0 else RuntimeError(f'not in HEAD ({r.stderr.decode(errors="replace").strip()})')
 
 

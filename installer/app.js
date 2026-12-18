@@ -299,6 +299,12 @@ $('nro-file').addEventListener('change', async (event) => {
 });
 
 // ---------- the mods a release offers (0.5.0) ----------
+// Shown in the Mods box, greyed out, until the mod is ready to be offered (an entry in the release list with the same
+// id replaces it).
+const WIP_MODS = [
+  { id: 'multiplayer', name: 'Multiplayer',
+    summary: 'Online play through a lobby server. Not offered by the installer yet: it is still being tested.' },
+];
 function fillMods(b) {
   state.modsFor = b?.id || null;
   const box = $('mods-list');
@@ -321,6 +327,27 @@ function fillMods(b) {
     const bytes = m.files.reduce((n, f) => n + f.size, 0);
     text.textContent = `${m.summary} (${m.files.length} files, ${Math.max(1, Math.round(bytes / 1024))} KB, in ${ROOT}/mods/${m.id}/)`;
     span.append(name, document.createElement('br'), text);
+    label.append(input, span);
+    box.appendChild(label);
+  }
+  // Mods that are shown but cannot be chosen yet: always listed, greyed out, never put in a package.
+  for (const w of WIP_MODS) {
+    if (mods.some((m) => m.id === w.id)) continue;
+    const label = document.createElement('label');
+    label.className = 'option disabled';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.disabled = true;
+    const span = document.createElement('span');
+    const name = document.createElement('strong');
+    name.textContent = w.name;
+    const tag = document.createElement('em');
+    tag.className = 'tag';
+    tag.textContent = 'Work in progress';
+    const text = document.createElement('span');
+    text.className = 'muted';
+    text.textContent = w.summary;
+    span.append(name, ' ', tag, document.createElement('br'), text);
     label.append(input, span);
     box.appendChild(label);
   }
@@ -369,7 +396,9 @@ const kindText = (k) => KINDS[k] || `the ${k} build`;
 function refresh() {
   const b = state.build;
   const variant = picked('variant');
-  if (state.modsFor !== (b?.id || null)) fillMods(b);
+  // Before the game is chosen, the latest release's mods are shown so the player can see what is offered.
+  const modsBuild = b || state.manifest?.builds.find((x) => x.id === state.manifest.latest) || null;
+  if (state.modsFor !== (modsBuild?.id || null)) fillMods(modsBuild);
   const anyHosted = state.manifest?.builds.some((x) => Object.values(x.variants || {}).some((v) => v.nro));
   const hostedHere = b ? hosted(b, variant) : anyHosted;
   $('nro-hosted-row').classList.toggle('disabled', !hostedHere);
