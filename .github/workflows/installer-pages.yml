@@ -1,0 +1,145 @@
+# burnout-nx: tests the web installer (installer/) and publishes it to GitHub Pages.
+#
+# The installer always offers the repository's LATEST release: GitHub's "Latest" (never a draft or a prerelease), the
+# same release the in-game updater offers. At every deploy this workflow downloads that release's burnout-nx.nro,
+# checks it against the SHA-256 digest GitHub records for the asset, and puts it on the site with the release's entry
+# in the site's copy of release/manifest.json (installer/tools/latest_release.py). Publishing a release redeploys the
+# page by itself. The NRO is never committed (it holds the recompiled game code; AGENTS.md).
+#
+# Mods: the Jukebox's module (jukebox.bnx) is built here from the release's own tag with devkitA64
+# (plugins/build_plugin.py; no game data is needed) and offered with its mod.ini, README and tool. Multiplayer is
+# shown greyed out as "Work in progress" by the page itself and is not built or offered.
+#
+# One-time setup by the owner: Settings > Pages > Source = "GitHub Actions". A Pages site from a private repository
+# needs a paid GitHub plan and is public either way, so the deploy runs only when the repository is public or the
+# repository variable INSTALLER_PAGES is "true". No secrets are used.
+name: Installer page
+
+on:
+  push:
+    branches: [main]
+    paths: ['installer/**', 'mods/**', 'plugins/**', '.github/workflows/installer-pages.yml']
+  pull_request:
+    paths: ['installer/**', 'mods/**', 'plugins/**', '.github/workflows/installer-pages.yml']
+  release:
+    types: [published, released, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    outputs:
+      deploy: ${{ steps.gate.outputs.deploy }}
+    defaults:
+      run:
+        working-directory: installer
+    steps:
+      - id: gate
+        working-directory: .
+        run: echo "deploy=${{ github.event.repository.private == false || vars.INSTALLER_PAGES == 'true' }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'release' && 'main' || '' }}  # a release event's ref is its tag: the page comes from main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install lz4
+      - name: Unit tests (no game data)
+        run: node test/unit_node.mjs
+      - name: The committed release list (as git stores it)
+        run: python test/check_release.py
+
+  # The github-pages environment lets only main deploy, and a release event's ref is its tag. So a release starts
+  # this workflow again on main, and that run deploys (N+'s route, after release-0.1.3 was refused there).
+  redeploy-on-main:
+    needs: test
+    if: needs.test.outputs.deploy == 'true' && github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run installer-pages.yml --ref main -R "${{ github.repository }}"
+
+  deploy:
+    needs: test
+    if: needs.test.outputs.deploy == 'true' && github.event_name != 'pull_request' && github.event_name != 'release' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: The latest release and its NRO (checked against GitHub's digest)
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/latest
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > out/latest/release.json
+          tag=$(jq -r .tag_name out/latest/release.json)
+          digest=$(jq -r '.assets[] | select(.name == "burnout-nx.nro") | .digest // ""' out/latest/release.json)
+          if [ -z "$digest" ]; then
+            echo "::error::the latest release $tag has no asset named exactly burnout-nx.nro with a SHA-256 digest"
+            exit 1
+          fi
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern burnout-nx.nro --dir out/latest --clobber
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "latest release: $tag ($commit), $digest"
+      - name: The mods' sources at the release's tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.latest.outputs.commit }}
+          path: out/port
+          sparse-checkout: |
+            mods
+            plugins
+      - name: Build the Jukebox module (devkitA64)
+        run: |
+          set -euo pipefail
+          mkdir -p out/mods
+          cp -r out/port/mods/jukebox out/mods/jukebox
+          docker run --rm -v "$PWD/out/port:/src" -v "$PWD/out/mods/jukebox:/out" -w /src devkitpro/devkita64:latest \
+            python3 plugins/build_plugin.py --target switch --out /out/jukebox.bnx plugins/jukebox/jukebox_plugin.cpp
+      - name: The site folder (version-stamped URLs) with the latest release
+        working-directory: installer
+        run: |
+          set -euo pipefail
+          python tools/stamp_site.py ../_site --version "${GITHUB_SHA::12}"
+          python tools/latest_release.py --release-json ../out/latest/release.json --nro ../out/latest/burnout-nx.nro \
+            --release-dir ../_site/release --commit "${{ steps.latest.outputs.commit }}" --mod jukebox=../out/mods/jukebox
+          python test/check_release.py --dir ../_site/release
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4
+      - name: The published release files are the ones the manifest names
+        working-directory: installer
+        run: |
+          sleep 20
+          python test/check_release.py "${{ steps.deployment.outputs.page_url }}"

@@ -91,7 +91,7 @@ def check_switch_image(path):
 
 def build_switch(args):
     dkp = os.environ.get("DEVKITPRO", "C:/devkitPro")
-    if dkp.startswith("/"):
+    if dkp.startswith("/") and os.name == "nt":  # an MSYS path (/opt/devkitpro) on Windows; on Linux it is real
         dkp = "C:/devkitPro"
     gxx = os.path.join(dkp, "devkitA64", "bin", "aarch64-none-elf-g++")
     strip = os.path.join(dkp, "devkitA64", "bin", "aarch64-none-elf-strip")

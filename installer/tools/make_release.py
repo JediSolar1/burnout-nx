@@ -76,6 +76,54 @@ def xex_info(path):
     return None, None
 
 
+def collect_mod(spec, release_dir, rid):
+    """--mod <id>=<folder>: copies the mod's files to release_dir/builds/<rid>/mods/<id>/ and returns (id, entry), the
+    entry as the manifest's "mods" holds it. Also used by tools/latest_release.py."""
+    mid, _, folder = spec.partition('=')
+    if not mid or not folder or not all(c.islower() or c.isdigit() or c in '_-' for c in mid):
+        sys.exit(f'--mod {spec}: give <id>=<folder> (id: lower case letters, digits, _ and -)')
+    ini_path = os.path.join(folder, 'mod.ini')
+    if not os.path.isfile(ini_path):
+        sys.exit(f'{folder} has no mod.ini')
+    ini = {}
+    for line in open(ini_path, encoding='utf-8-sig'):
+        line = line.strip()
+        if line and line[0] not in '#;[' and '=' in line:
+            k, _, v = line.partition('=')
+            ini[k.strip().lower()] = v.strip()
+    if ini.get('id', mid).lower() != mid:
+        sys.exit(f'{ini_path} says id = {ini.get("id")}, not {mid}')
+    if ini.get('kind', '').lower() == 'plugin':
+        module = ini.get('module_switch', '')
+        if not module or not os.path.isfile(os.path.join(folder, module)):
+            sys.exit(f'{folder}: the plugin\'s Switch module ({module or "module_switch"}) is not there: build it first '
+                     '(plugins/build_plugin.py)')
+    entries = []
+    for root, dirs, names in os.walk(folder):
+        rel_dir = os.path.relpath(root, folder).replace(os.sep, '/')
+        if rel_dir == '.':
+            # the player's own: settings and songs (only the songs folder's note is taken); PC-only modules
+            dirs[:] = sorted(d for d in dirs if d.lower() not in ('config', '__pycache__'))
+        else:
+            dirs.sort()
+        for name in sorted(names):
+            rel = name if rel_dir == '.' else f'{rel_dir}/{name}'
+            low = rel.lower()
+            if low.endswith(('.dll', '.lib', '.pdb', '.map', '.elf')):
+                continue
+            if low.startswith('custom_tracks/') and low != 'custom_tracks/put_your_songs_here.txt':
+                continue
+            src = os.path.join(root, name)
+            dst_rel = f'builds/{rid}/mods/{mid}/{rel}'
+            dst = os.path.join(release_dir, *dst_rel.split('/'))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(src, dst)
+            entries.append({'path': rel, 'src': dst_rel, 'size': os.path.getsize(dst), 'sha256': sha256_file(dst)})
+    return mid, {'name': ini.get('name', mid), 'version': ini.get('version', ''),
+                 'summary': ini.get('description', ''), 'default': ini.get('default', '').lower() == 'on',
+                 'files': entries}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--version', required=True)
@@ -150,49 +198,7 @@ def main():
                 sys.exit(f'{dst}: the copy is not the NRO')
             entry['nro'] = rel
         variants[variant] = entry
-    mods = {}
-    for spec in a.mod:
-        mid, _, folder = spec.partition('=')
-        if not mid or not folder or not all(c.islower() or c.isdigit() or c in '_-' for c in mid):
-            sys.exit(f'--mod {spec}: give <id>=<folder> (id: lower case letters, digits, _ and -)')
-        ini_path = os.path.join(folder, 'mod.ini')
-        if not os.path.isfile(ini_path):
-            sys.exit(f'{folder} has no mod.ini')
-        ini = {}
-        for line in open(ini_path, encoding='utf-8-sig'):
-            line = line.strip()
-            if line and line[0] not in '#;[' and '=' in line:
-                k, _, v = line.partition('=')
-                ini[k.strip().lower()] = v.strip()
-        if ini.get('id', mid).lower() != mid:
-            sys.exit(f'{ini_path} says id = {ini.get("id")}, not {mid}')
-        if ini.get('kind', '').lower() == 'plugin':
-            module = ini.get('module_switch', '')
-            if not module or not os.path.isfile(os.path.join(folder, module)):
-                sys.exit(f'{folder}: the plugin\'s Switch module ({module or "module_switch"}) is not there: build it first '
-                         '(plugins/build_plugin.py)')
-        entries = []
-        for root, dirs, names in os.walk(folder):
-            rel_dir = os.path.relpath(root, folder).replace(os.sep, '/')
-            if rel_dir == '.':
-                # the player's own: settings and songs (only the songs folder's note is taken); PC-only modules
-                dirs[:] = sorted(d for d in dirs if d.lower() not in ('config', '__pycache__'))
-            for name in sorted(names):
-                rel = name if rel_dir == '.' else f'{rel_dir}/{name}'
-                low = rel.lower()
-                if low.endswith(('.dll', '.lib', '.pdb', '.map', '.elf')):
-                    continue
-                if low.startswith('custom_tracks/') and low != 'custom_tracks/put_your_songs_here.txt':
-                    continue
-                src = os.path.join(root, name)
-                dst_rel = f'builds/{rid}/mods/{mid}/{rel}'
-                dst = os.path.join(a.release_dir, *dst_rel.split('/'))
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.copyfile(src, dst)
-                entries.append({'path': rel, 'src': dst_rel, 'size': os.path.getsize(dst), 'sha256': sha256_file(dst)})
-        mods[mid] = {'name': ini.get('name', mid), 'version': ini.get('version', ''),
-                     'summary': ini.get('description', ''), 'default': ini.get('default', '').lower() == 'on',
-                     'files': entries}
+    mods = dict(collect_mod(spec, a.release_dir, rid) for spec in a.mod)
     now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     build = {
         'id': rid, 'version': a.version, 'commit': a.commit, 'source': a.source, 'built': now, 'notes': a.notes,

@@ -77,9 +77,28 @@ when a cache has been built for a release's exact NRO and tested on a console
 
 ## Publishing
 
-`installer/ci/` holds the two GitHub workflows of the installer's own repository as inactive copies. A workflow runs
-only from `.github/workflows/` at a repository's root, so nothing here deploys anything. Moving the published page
-to this repository, or updating the page from here, is a decision for the owner (it changes a public site).
+[`.github/workflows/installer-pages.yml`](../.github/workflows/installer-pages.yml) tests the page on every pull
+request and deploys it to GitHub Pages on every push to `main` that touches `installer/`, `mods/` or `plugins/`, and
+every time a release is published. At each deploy it:
+
+1. takes the repository's **latest** release (GitHub's "Latest": never a draft or a prerelease, the same release the
+   in-game updater offers), downloads its `burnout-nx.nro` and checks it against the SHA-256 digest GitHub records;
+2. builds the Jukebox module (`jukebox.bnx`) from that release's tag with devkitA64 (`plugins/build_plugin.py`);
+3. writes the release into the site's copy of `release/manifest.json` (`tools/latest_release.py`), with the NRO and
+   the Jukebox served from the site itself, and checks every file against the manifest before and after the deploy.
+
+So a new release that changes only the NRO needs nothing more than a GitHub release with the build attached as exactly
+`burnout-nx.nro`. A release that changes the game files the port reads still needs its manifest change on `main`
+(`tools/make_release.py`). The NRO and the module are never committed.
+
+The Mods box offers the release's mods (today the Jukebox, on by default). Multiplayer is always shown greyed out as
+"Work in progress" and is never put in a package (`WIP_MODS` in `app.js`); an entry for it in the release list would
+replace that row.
+
+One-time setup by the owner: Settings, Pages, Source "GitHub Actions". A Pages site from a private repository needs a
+paid GitHub plan and is public either way, so the deploy runs only when the repository is public or the repository
+variable `INSTALLER_PAGES` is `true`. `installer/ci/nro-release.yml` is the older self-hosted NRO build workflow, kept
+as an inactive copy.
 
 ## Files
 
@@ -97,6 +116,7 @@ to this repository, or updating the page from here, is a decision for the owner 
 | `lib/xiso.js`, `lib/game_check.js`, `lib/lz4b.js`, `lib/zip.js`, `lib/pool.js` | Upstream's, unchanged |
 | `lib/xex.js` | Title and version of a refused `default.xex`, for the message |
 | `tools/make_release.py` | Adds a port release to the manifest (release preparation) |
+| `tools/latest_release.py` | Writes the latest GitHub release into the site's manifest at deploy (the Pages workflow) |
 | `tools/stamp_site.py` | Builds the deployed folder with per-deploy URLs |
 | `tools/ci/build_nros.ps1` | Builds both NROs on the self-hosted runner |
 | `test/` | Unit tests (no game data), the full Node build, an independent Python ZIP check, the headless Chrome UI test, release checks |
