@@ -122,6 +122,8 @@ jobs:
           set -euo pipefail
           mkdir -p out/mods
           cp -r out/port/mods/jukebox out/mods/jukebox
+          # main's build script (a release tag older than its Linux fix maps /opt/devkitpro to C:/devkitPro)
+          cp plugins/build_plugin.py out/port/plugins/build_plugin.py
           docker run --rm -v "$PWD/out/port:/src" -v "$PWD/out/mods/jukebox:/out" -w /src devkitpro/devkita64:latest \
             python3 plugins/build_plugin.py --target switch --out /out/jukebox.bnx plugins/jukebox/jukebox_plugin.cpp
       - name: The site folder (version-stamped URLs) with the latest release
