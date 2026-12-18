@@ -622,3 +622,31 @@ machine copies, a third is the port's per-draw work (2,900 draws a frame), and t
 audio library's lock is the one place where the game thread waits on another thread (up to 4 % of its time); the
 wait ends only when the mixer's hold gets shorter, so the mixer function `sub_8256D640` is a candidate for that
 reason and not for its own CPU share.
+
+## The car torn into black shapes after its first hit: a stale vector in one copy (2026-12-18)
+
+Seen on the PC in the first run of the sync to base `14672d47`: from the player's first hit large black and red shapes
+covered the picture. The build before the sync was right on the same route. Reproduced in every run of the synced
+build, and found as follows:
+
+- The renderer's new keys off: still wrong. `banjo_cpu_native_bulk=false`: right. So a machine copy was wrong.
+- The copies halved by their keys (`banjo_cpu_native_sub_<address>=false`): `sub_8216C000`, the car's deformation.
+- In that copy `tools/ssasr_native_gen.py` keeps a loaded vector's raw bytes (`rraw_l_v9`) for a later store of the same
+  register. `REX_STACK_FWD4(l_v9, ...)` (`tools/stack_forward.py`, port 199) writes the register in between, and the
+  tool did not know that macro as a write. The store put the older load's bytes on the stack. The sync's new passes
+  made this pattern appear; it is the only such store in this game's tree, and there was none before the sync.
+- Fixed in `writes_vector` (the macro ends the span), with two cases in `tools/tests/ssasr_vec_views_test.py`. The base has
+  the same gap: it is worth telling it.
+
+The guard did not see it (0 differences): the function makes real calls, so most of its calls are "not comparable". A
+clean guard report is not a look at the pictures.
+
+## The final composite shader, and the audio frame cache (2026-12-18)
+
+- The last full-screen draw of a race frame before the HUD is pixel shader `60317FA3D40229AC` (vertex shader
+  `87F3DFC014EA4CCC`, 1280x720; it samples the scene's colour, the depth, the LUT and the bloom). The HUD uses
+  `8B8BB602A3FD03D7`. With `banjo_renut_smaa_after_ps` set to the first, SMAA ran on every frame of two PC races, the car's
+  edges are smoother and the HUD text is unchanged. Its GPU cost on the console is not measured.
+- XMA frame cache: this game's console logs show 75 to 89 % of the frames answered, 377 to 10,787 thrown out, and up to
+  1.0 to 1.6 s of decoding in 10 s. On the PC 24 MB filled up (2,555 thrown out, 83.4 % answered); with 128 MB a race used
+  60.7 MB and threw none out. `banjo_xma_frame_cache_mb = 128` in `app/burnout_switch_defaults.toml`.

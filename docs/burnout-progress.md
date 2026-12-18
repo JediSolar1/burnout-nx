@@ -808,3 +808,52 @@ Read from the owner's files (copies); nothing was deployed or driven by me.
   `api.github.com` and the asset host through the console's ssl service; the socket's 20 s timeouts under that
   service; renaming the running NRO on the card (exFAT and FAT32); `envSetNextLoad` from a forwarder; the Y button
   as F24 on the popup; the popup's look in the console's own font; that the main menu's screen id gates it as meant.
+
+## 2026-12-17: base sync 9c65be3c to 14672d47 (ports 764-948), what came
+
+Read before any file was changed. The fetched `main` (`1ad17ad0`) records ports 513 to 763 as taken (2026-12-09, 12-11 and
+12-14 above). The 12-14 entry of `ultimate-sync.md` names `6e6a3cf0`, which is `9c65be3c` plus one commit of the
+rebasing prompt only, so `9c65be3c` is a safe start. 17 commits, oldest first:
+
+| Commit | What |
+| --- | --- |
+| `6e6a3cf0` | The rebasing prompt (already covered) |
+| `a9af3967` | 764-765: game-code batch 4, polls without the wait layers |
+| `225f7fa4` | 766: the LTO link after 764 |
+| `67a15767` | 767-773: ReXGlue 0.15.0's fixes, game-code batch 5, the unbound Direct3D hook check |
+| `a822b289` | 774-790: game code, the trail, the render thread round, fixes |
+| `21f24c88` | 791: smaller trail tables |
+| `82908e86` | 792-793: exact profile intervals, the trail judges itself |
+| `f4ee8fea` | 794-795: the GPU round, three profile tools |
+| `c9cc4171` | 796-901: tiled resolves, the trail cheaper, natives library, peer ports |
+| `16a656e8` | 902: LSFG's GPU work |
+| `e25bae25` | The natives library's own copies |
+| `f0d4fb1a` | 903: LSFG docked copies |
+| `8f48c3d5` | 904-905: shared D-form address, LSFG menu rows |
+| `4b09b30e` | 906-907: game-code batch 8, Katamari's SDK natives |
+| `906d6a25` | 908-909: the run-ahead helper, two fixes to 906 |
+| `d800cb15` | 910-948: peer fixes, MAKO Scaler, uam patch 19 |
+| `14672d47` | The sync prompt, `ult_port_sync.py --range` for every commit |
+
+Steps they ask of this port: a full code generation from raw output (764, 768, 771, 778, 786, 789, 891, 904, 906); the uam
+tool, then the shader package and DKSH cache (794, 861, 862, 890, 915, 916, 946); the `unhooked_d3d_check` line of the
+code generation; a PC build with `RENUT_LATE_FORMS_CHECK=ON` and the poison run; `fixed_ctx_check.py` on every Switch
+build and one `RENUT_FIXED_CTX_CHECK=ON` run; `rex::ppc::CallGuest` in this port's own guest calls; run-ahead and
+trail rules made from this game's recordings; Katamari's `banjo_hot_opt.inc` and prefetch lists left out; a look at the
+pictures for what is on by default. For the console, later: the trail, the run-ahead rules, the draw runs line.
+
+## 2026-12-18: base sync to 14672d47, done and checked off the console
+
+All 17 commits are in; the range, conflicts, keys, checks and the console list are in `ultimate-sync.md` (2026-12-18).
+Two faults found by the checks and fixed:
+
+- The car broke into black shapes after its first hit: `ssasr_native_gen.py` did not see `REX_STACK_FWD4` as a write
+  (`sub_8216C000`). Found by halving the bulk copies. The guard had not reported it: that function's calls are in the
+  "not comparable" count.
+- 97 host functions entered the game without setting x27 (`fixed_ctx_check.py`): plain `extern "C"` declarations in
+  `mp/burnout_online.cpp`. `REX_EXTERN` now. A host file of this port must never declare a game function by hand.
+
+Traps: a fresh tree runs the post-codegen twice unless it is configured with `-DREXGLUE_AUTO_CODEGEN=OFF` (BUILDING.md);
+`build_switch*.bat` leave `BUILD_DIR` set, so a `build_pc.bat` called after one in the same shell builds the Switch folder
+and says it is done; in the emulator the event's Continue screen took button presses held 0.6 s, not `@6r` ones.
+No console run was made, nothing was pushed, and no version was changed.

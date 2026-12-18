@@ -126,6 +126,22 @@ powershell -ExecutionPolicy Bypass -File tools\switch_shaders.ps1
 Needs the PC build's XenosRecomp and `out\deko3d_tools` (spirv-cross and uam). Output `app\out\renut_switch`:
 62 vertex and 66 pixel shaders compile to DKSH.
 
+The uam is the patched one of `app/thirdparty/uam`, CMake target `uam_tool`, not devkitPro's release: the hand-written
+GLSL of the host shaders (`RENUT_DEKO3D_HAND_GLSL`, on) calls `dk_h2op`, which the release does not have. Build it
+again whenever a sync changes `app/thirdparty/uam`, before the shader package and the Switch builds. It compiles with
+devkitPro's own MSYS2 gcc (`pacman -S gcc` there; tried 2026-12-17 with 15.3), with `<devkitPro>\msys2\usr\bin` first in
+the path and the Visual Studio CMake and Ninja called by their full paths:
+
+```bat
+cmake -S app/thirdparty/uam -B out/deko3d_tools/uam-build -G Ninja -DCMAKE_BUILD_TYPE=Release ^
+  -DCMAKE_C_COMPILER=C:/devkitPro/msys2/usr/bin/gcc.exe -DCMAKE_CXX_COMPILER=C:/devkitPro/msys2/usr/bin/g++.exe ^
+  "-DCMAKE_C_FLAGS=-D_GNU_SOURCE -DHAVE_POSIX_MEMALIGN" "-DCMAKE_CXX_FLAGS=-D_GNU_SOURCE -DHAVE_POSIX_MEMALIGN" ^
+  "-DCMAKE_EXE_LINKER_FLAGS=-static-libgcc -static-libstdc++"
+cmake --build out/deko3d_tools/uam-build --target uam_tool
+```
+
+Then copy `msys-2.0.dll` from that folder beside `out\deko3d_tools\uam-build\uam.exe`.
+
 ## 7. Switch builds
 
 | Build | Command | Output | Use |
@@ -178,8 +194,10 @@ Release packaging (`tools\package_switch.ps1`, the web installer) is not adapted
 | Configure failed, then `build.ninja` is missing | half-written cache | delete that folder's `CMakeCache.txt`, configure again |
 | Link fails on `banjo_hand_*` or `display_sync` symbols | renderer sources not compiled in | `BANJO_RENUT_RENDERER=ON` |
 | No picture | `BURNOUT_RENUT_HOOKS=OFF` in that folder's cache | set it ON, rebuild |
+| The first PC build runs `post_codegen.py` a second time, over a tree it already processed | `cmake` was configured before any generated source existed, so the code generation edge counts as new | discard `app\generated`, generate from raw, run the pass once, then configure with `-DREXGLUE_AUTO_CODEGEN=OFF` |
 | Copies or hooks never reached | one pass run alone | run the full `tools\post_codegen.py` |
 | ninja flags ignored by `build_switch*.bat` | arguments go to `cmake --build` | put `--` before ninja flags |
 | PC run: "no GPU emulation loaded" | one of the two reference keys missing | `--banjo_renderer=emulated --gpu_plugin=xenos` together |
 | PC run shows nothing, no captures | a minimised window has no swapchain | `run_pc.ps1 -Visible` |
+| "no function with name 'dk_h2op'" | devkitPro's uam in `out\deko3d_tools` | build `uam_tool` (section 6) |
 | PC run: pipelines fail at the race | D3D12 backend | `--renut_gpu_backend=vulkan` |

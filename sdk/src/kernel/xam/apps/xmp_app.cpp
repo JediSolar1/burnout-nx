@@ -43,6 +43,11 @@ REXCVAR_DEFINE_BOOL(xmp_title_playback, true, "Kernel",
 REXCVAR_DEFINE_DOUBLE(xmp_music_volume, 1.0, "Kernel",
                       "burnout-nx: the XMP music's loudness, on top of the title's own XMPSetVolume (1.0: as the "
                       "title sets it; 0.0 silent)");
+// Port 896 (upstream rexglue-sdk 3dcc18b, NCAAFootball14Recomp, via ncaa14-nx, 2026-12-07).
+REXCVAR_DEFINE_BOOL(xmp_create_title_playlist_enumerator, true, "Audio",
+                    "XMPCreateTitlePlaylistEnumerator (message 0x00070025: the XMP side of a title playlist enumerator, "
+                    "built after XamCreateEnumeratorHandle) answers success: a host has no custom soundtrack, so the "
+                    "enumerator is empty. false: the message is not handled, as before");
 
 // renut-ultimate (2026-11-16, port 143; tw2de_nx's, from nx-mod/rexglue-sdk-nx; ON at the user's word: "port the speed ups as on by default").
 REXCVAR_DEFINE_BOOL(xmp_poll_throttle, true, "Kernel",
@@ -977,6 +982,28 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
         XmpPollDelay(std::chrono::milliseconds(10));  // port 143
       }
 
+      return X_E_SUCCESS;
+    }
+    case 0x00070025: {
+      // Port 896: XMPCreateTitlePlaylistEnumerator(xmp_client, unk_1, scratch_ptr): the XMP side of a title playlist
+      // enumerator. The result is empty (see XamCreateEnumeratorHandle); the buffer is read for its three words only
+      // when it is there and large enough, and a short or missing one is refused.
+      static const bool enumerator_on = REXCVAR_GET(xmp_create_title_playlist_enumerator);
+      if (!enumerator_on) {
+        break;
+      }
+      struct {
+        rex::be<uint32_t> xmp_client;
+        rex::be<uint32_t> unk_1;
+        rex::be<uint32_t> scratch_ptr;
+      }* args = buffer_ptr ? memory_->TranslateVirtual<decltype(args)>(buffer_ptr) : nullptr;
+      static_assert_size(decltype(*args), 12);
+      if (!args || (buffer_length && buffer_length < 12)) {
+        return X_E_INVALIDARG;
+      }
+
+      REXKRNL_DEBUG("XMPCreateTitlePlaylistEnumerator({:08X}, {:08X}, {:08X}) -> 0 entries",
+                    uint32_t(args->xmp_client), uint32_t(args->unk_1), uint32_t(args->scratch_ptr));
       return X_E_SUCCESS;
     }
     case 0x00070029: {

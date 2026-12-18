@@ -106,7 +106,7 @@ the race, handheld, CPU at 1020 MHz [seen in `rex_profile.log`].
 | PC compiler | LLVM clang 23.1.1, `C:\Program Files\LLVM\bin`, MSVC ABI, `lld-link`, `-march=x86-64-v2` |
 | Switch compiler | devkitA64 GCC 16.1.0, `C:\devkitPro` with libnx and deko3d (`portlibs/switch/lib/libdeko3d.a`) |
 | Python | 3.13.15 under `%LOCALAPPDATA%\Programs\Python\Python313`; Pillow present; the `xxhash` package absent (a local fallback is built from vendored source by `tools/build_python_xxhash.bat`) |
-| uam (GLSL to DKSH) | devkitPro's stock 1.1.0, `C:\devkitPro\tools\bin\uam.exe` |
+| uam (GLSL to DKSH) | the patched one of `app/thirdparty/uam` (target `uam_tool`, BUILDING.md section 6) |
 | DXC with SPIR-V output | RenderDoc 1.46's `plugins/d3d12/dxcompiler.dll` (1.8.2407.7). The Windows SDK's DXC cannot emit SPIR-V. |
 | glslangValidator, spirv-cross | RenderDoc 1.46's `plugins/spirv/` |
 | RenderDoc | 1.46, `<workspace>\RenderDoc_1.46_64` |
@@ -583,7 +583,7 @@ no separate Debug configuration in use.
 powershell -ExecutionPolicy Bypass -File tools\switch_shaders.ps1
 ```
 
-Needs the PC build's XenosRecomp and `out\deko3d_tools` (spirv-cross from RenderDoc, stock uam). Output
+Needs the PC build's XenosRecomp and `out\deko3d_tools` (spirv-cross from RenderDoc, the patched uam). Output
 `app\out\renut_switch` (package 198 KB, 62 vertex and 66 pixel DKSH compile) [logged].
 
 ### 5.7 Switch builds

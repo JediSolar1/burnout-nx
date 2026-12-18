@@ -1379,7 +1379,7 @@ REX_HOOK_RAW(sub_82426FC0) {
           const PPCContext saved = ctx;
           ctx.r3.u64 = mp::g_screen_manager.load(std::memory_order_relaxed);
           ctx.r4.u64 = option;
-          sub_821EC580(ctx, base);
+          rex::ppc::CallGuest(&sub_821EC580, ctx, base);  // (a hook wraps it: tools/fixed_ctx_check.py wants none called plainly)
           ctx = saved;
         }
         }

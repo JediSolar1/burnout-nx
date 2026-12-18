@@ -46,106 +46,108 @@
 
 // burnout-nx: no cvars. Online() is the provider's state; Faking() is always false (a real lobby server).
 
-extern "C" void __imp__sub_82217590(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82366C90(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82368410(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82227F98(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8220D100(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82229FA8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8222FB00(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82230B70(PPCContext& __restrict, uint8_t*);
-extern "C" void sub_8222BFD8(PPCContext& __restrict, uint8_t*);
-extern "C" void sub_8236ABA0(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8211F448(PPCContext& __restrict, uint8_t*);
-extern "C" void sub_821EC580(PPCContext& __restrict, uint8_t*);  // MP-B 0.3.1: the game's dispatch of a screen's option
-extern "C" void __imp__sub_8240BE58(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82160138(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82160078(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82144AE0(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_821E9638(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_821E95A8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82224DD0(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8222CE98(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82589140(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_825893B0(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82589448(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82589578(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_825895B8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82589630(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82589658(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82589708(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8258B610(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_822037C0(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8240A8F0(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82408DF8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82370AA0(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8240F650(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8240EAD8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_824095D8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8240D398(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82411A58(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8240C908(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82366CF8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82587A88(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_825BE2F0(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82415E48(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_825BEB58(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82203D10(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82230C10(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_822216C8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82368400(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82365758(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_823729E8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_823610F8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82371478(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82371300(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82370F60(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8222A508(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82365C40(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82370EA0(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8221C6B8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8221C670(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8236C060(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_823648A8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8221C478(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82219488(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82224E78(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82404EF8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_822302E8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82588030(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_821F3390(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_821EEA68(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82368590(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8236FED0(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8222EAC8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8222E8F8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82367CF0(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_822185D8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82220EF8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_823667E0(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8259D2A0(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8221B010(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8221B1E8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8221A220(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8222A2C8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82372638(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82587570(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8221C328(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_822162D0(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82214E88(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82218098(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82230800(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82365D60(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82365698(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8221BE38(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8236D920(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8222EAC8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8236DE80(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_825BF2B8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_825BF3E8(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_82366F78(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_8236C700(PPCContext& __restrict, uint8_t*);
-extern "C" void __imp__sub_821E6928(PPCContext& __restrict, uint8_t*);
+// REX_EXTERN, not a plain extern "C": on the Switch the generated code finds its registers in x27, and a call from here
+// goes through RexGuestCall, which sets it (base game-code idea 267; tools/fixed_ctx_check.py).
+REX_EXTERN(__imp__sub_82217590);
+REX_EXTERN(__imp__sub_82366C90);
+REX_EXTERN(__imp__sub_82368410);
+REX_EXTERN(__imp__sub_82227F98);
+REX_EXTERN(__imp__sub_8220D100);
+REX_EXTERN(__imp__sub_82229FA8);
+REX_EXTERN(__imp__sub_8222FB00);
+REX_EXTERN(__imp__sub_82230B70);
+REX_EXTERN(sub_8222BFD8);
+REX_EXTERN(sub_8236ABA0);
+REX_EXTERN(__imp__sub_8211F448);
+REX_EXTERN(sub_821EC580);  // MP-B 0.3.1: the game's dispatch of a screen's option
+REX_EXTERN(__imp__sub_8240BE58);
+REX_EXTERN(__imp__sub_82160138);
+REX_EXTERN(__imp__sub_82160078);
+REX_EXTERN(__imp__sub_82144AE0);
+REX_EXTERN(__imp__sub_821E9638);
+REX_EXTERN(__imp__sub_821E95A8);
+REX_EXTERN(__imp__sub_82224DD0);
+REX_EXTERN(__imp__sub_8222CE98);
+REX_EXTERN(__imp__sub_82589140);
+REX_EXTERN(__imp__sub_825893B0);
+REX_EXTERN(__imp__sub_82589448);
+REX_EXTERN(__imp__sub_82589578);
+REX_EXTERN(__imp__sub_825895B8);
+REX_EXTERN(__imp__sub_82589630);
+REX_EXTERN(__imp__sub_82589658);
+REX_EXTERN(__imp__sub_82589708);
+REX_EXTERN(__imp__sub_8258B610);
+REX_EXTERN(__imp__sub_822037C0);
+REX_EXTERN(__imp__sub_8240A8F0);
+REX_EXTERN(__imp__sub_82408DF8);
+REX_EXTERN(__imp__sub_82370AA0);
+REX_EXTERN(__imp__sub_8240F650);
+REX_EXTERN(__imp__sub_8240EAD8);
+REX_EXTERN(__imp__sub_824095D8);
+REX_EXTERN(__imp__sub_8240D398);
+REX_EXTERN(__imp__sub_82411A58);
+REX_EXTERN(__imp__sub_8240C908);
+REX_EXTERN(__imp__sub_82366CF8);
+REX_EXTERN(__imp__sub_82587A88);
+REX_EXTERN(__imp__sub_825BE2F0);
+REX_EXTERN(__imp__sub_82415E48);
+REX_EXTERN(__imp__sub_825BEB58);
+REX_EXTERN(__imp__sub_82203D10);
+REX_EXTERN(__imp__sub_82230C10);
+REX_EXTERN(__imp__sub_822216C8);
+REX_EXTERN(__imp__sub_82368400);
+REX_EXTERN(__imp__sub_82365758);
+REX_EXTERN(__imp__sub_823729E8);
+REX_EXTERN(__imp__sub_823610F8);
+REX_EXTERN(__imp__sub_82371478);
+REX_EXTERN(__imp__sub_82371300);
+REX_EXTERN(__imp__sub_82370F60);
+REX_EXTERN(__imp__sub_8222A508);
+REX_EXTERN(__imp__sub_82365C40);
+REX_EXTERN(__imp__sub_82370EA0);
+REX_EXTERN(__imp__sub_8221C6B8);
+REX_EXTERN(__imp__sub_8221C670);
+REX_EXTERN(__imp__sub_8236C060);
+REX_EXTERN(__imp__sub_823648A8);
+REX_EXTERN(__imp__sub_8221C478);
+REX_EXTERN(__imp__sub_82219488);
+REX_EXTERN(__imp__sub_82224E78);
+REX_EXTERN(__imp__sub_82404EF8);
+REX_EXTERN(__imp__sub_822302E8);
+REX_EXTERN(__imp__sub_82588030);
+REX_EXTERN(__imp__sub_821F3390);
+REX_EXTERN(__imp__sub_821EEA68);
+REX_EXTERN(__imp__sub_82368590);
+REX_EXTERN(__imp__sub_8236FED0);
+REX_EXTERN(__imp__sub_8222EAC8);
+REX_EXTERN(__imp__sub_8222E8F8);
+REX_EXTERN(__imp__sub_82367CF0);
+REX_EXTERN(__imp__sub_822185D8);
+REX_EXTERN(__imp__sub_82220EF8);
+REX_EXTERN(__imp__sub_823667E0);
+REX_EXTERN(__imp__sub_8259D2A0);
+REX_EXTERN(__imp__sub_8221B010);
+REX_EXTERN(__imp__sub_8221B1E8);
+REX_EXTERN(__imp__sub_8221A220);
+REX_EXTERN(__imp__sub_8222A2C8);
+REX_EXTERN(__imp__sub_82372638);
+REX_EXTERN(__imp__sub_82587570);
+REX_EXTERN(__imp__sub_8221C328);
+REX_EXTERN(__imp__sub_822162D0);
+REX_EXTERN(__imp__sub_82214E88);
+REX_EXTERN(__imp__sub_82218098);
+REX_EXTERN(__imp__sub_82230800);
+REX_EXTERN(__imp__sub_82365D60);
+REX_EXTERN(__imp__sub_82365698);
+REX_EXTERN(__imp__sub_8221BE38);
+REX_EXTERN(__imp__sub_8236D920);
+REX_EXTERN(__imp__sub_8222EAC8);
+REX_EXTERN(__imp__sub_8236DE80);
+REX_EXTERN(__imp__sub_825BF2B8);
+REX_EXTERN(__imp__sub_825BF3E8);
+REX_EXTERN(__imp__sub_82366F78);
+REX_EXTERN(__imp__sub_8236C700);
+REX_EXTERN(__imp__sub_821E6928);
 
 namespace {
 
@@ -745,8 +747,8 @@ REX_HOOK_RAW(sub_8211F448) {
 // from the login reply's NEWS_URL. With a server, its news beside its Locker:
 // the address is the client's own (LockerHost), as the server may not know
 // the one players reach it at.
-extern "C" void __imp__sub_8236D428(PPCContext& __restrict, uint8_t*);
-extern "C" void sub_821F04B8(PPCContext& __restrict, uint8_t*);
+REX_EXTERN(__imp__sub_8236D428);
+REX_EXTERN(sub_821F04B8);
 REX_HOOK_RAW(sub_8236D428) {
   const std::string host = LockerHost();
   if (Online() && !host.empty() && ctx.r4.u32 && ctx.r5.u32 > 1) {
@@ -1956,10 +1958,10 @@ REX_HOOK_RAW(sub_822302E8) {
 // download done as it does it: the text as UTF-16 into its buffer (+820),
 // that as the custom string NewsText, the flags cleared, and the screen told
 // (_level0.gMainScreen.RefreshText()). Returns 2, done.
-extern "C" void __imp__sub_821F0690(PPCContext& __restrict, uint8_t*);
-extern "C" void sub_821F04B8(PPCContext& __restrict, uint8_t*);
-extern "C" void sub_821F5FA8(PPCContext& __restrict, uint8_t*);
-extern "C" void sub_82427C40(PPCContext& __restrict, uint8_t*);
+REX_EXTERN(__imp__sub_821F0690);
+REX_EXTERN(sub_821F04B8);
+REX_EXTERN(sub_821F5FA8);
+REX_EXTERN(sub_82427C40);
 REX_HOOK_RAW(sub_821F0690) {
   const uint32_t service = ctx.r3.u32;
   const std::string host = LockerHost();
@@ -2023,7 +2025,7 @@ void RequestGameMenu(uint32_t item) { g_game_menu_item.store(int32_t(item), std:
 int64_t LastPopupMs() { return g_last_popup_ms.load(std::memory_order_relaxed); }
 }  // namespace burnout::mp
 
-extern "C" void __imp__sub_8211A320(PPCContext& __restrict, uint8_t*);
+REX_EXTERN(__imp__sub_8211A320);
 REX_HOOK_RAW(sub_8211A320) {
   const uint32_t self = ctx.r3.u32;
   const int user = self ? int(int8_t(*xerenge::GuestPointer(base, self + 219))) : -1;

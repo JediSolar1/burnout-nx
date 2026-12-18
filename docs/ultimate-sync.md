@@ -9,6 +9,7 @@ base commit the port has taken, so the next sync knows where to start (the base'
 | 2026-11-25 | `07d61ae8` | 190 to 283 | `cf4767c9` (branch `base-sync`) | 22 base commits. `hooks/shader.cpp` (port 190) and `hooks/state.cpp` (port 264) not ported. |
 | 2026-11-27 | `b724b9f6` | 284 to 393 | branch `claude/base-sync-393` | 11 base commits, 238 files. See below. |
 | 2026-12-02 | `e2bded0c` | 394 to 512 | `7e1a8d2f` (branch `claude/beta-050`) | One step from the base's archive, 222 base files. See "The 2026-12-02 sync". |
+| 2026-12-18 | `14672d47` | 764 to 948 | branch `claude/base-sync-948` | 17 base commits. 513 to 763 are the dated sections below. See "2026-12-18". |
 
 ## The 2026-12-02 sync (ports 394 to 512)
 
@@ -128,3 +129,84 @@ trimmed to 0 while the heap is short), `switch_thread_stack_pool` (4).
 - The generator is rebuilt by the PC build, not by `tools\build_host.bat` (that folder does not exist here). Then:
   code generation, the whole post-codegen pass, the shader packages (the release shader file came out byte for byte
   the same), guard, recording and optimised builds.
+
+## 2026-12-18: ports 764-948 (base 14672d47), branch `claude/base-sync-948`
+
+**Range.** `9c65be3c` to `14672d47`, 17 commits, all taken, none skipped. Made in a worktree from `origin/main`
+(`1ad17ad0`). Pull requests 14 and 20 are not in it. The base's own `tools/ult_port_sync.py --range` ran once for each
+commit, oldest first (one run over the whole range writes conflict blocks into files that later commits change again);
+the tool's output for every commit was read.
+
+**Conflicts (8 files, 11 blocks).**
+
+| File | Resolution |
+| --- | --- |
+| `app/CMakeLists.txt` (767) | This port's author and version of the NRO. |
+| `gpu/backend/queued.cpp` (796) | Both: this XDK's pending constant groups, and port 834's unmarked groups. |
+| `sdk/.../xam/apps/xmp_app.cpp` (796) | This port's music player, with port 896's key `xmp_create_title_playlist_enumerator`. |
+| `tools/deko3d_host_shader.py` (796) | This port's `--dxc-dll` branch beside port 837's form of `--dxc`. |
+| `tools/switch_shaders.ps1` (796, 910) | Python from `PY`, then the user's 3.13, then the base's path, then `python`; `-PcBuild` (918) taken. |
+| `cpu/hot/banjo_hand_natives.h` (908) | This port's own file. |
+| `sdk/src/kernel/xam/xam_info.cpp` (910) | Port 935's two keys; its pause of the host threads and its code-block restore put into `ReloadNroNow`, which the in-game updater shares. |
+
+**By hand.** The only file the tool listed is `app/src/me/banjo_d3d_native.h`, which this port does not have. No
+per-XDK renderer file was changed by the base. `THIRD_PARTY_NOTICES.md`: the base's new rows added.
+`RENUT_DEKO3D_HAND_GLSL` is on now, as in the base: the build-time uam is the patched one (BUILDING.md section 6).
+After the merge every file the base changed was compared with the base's: the differences left are the ones this port
+had before. Katamari's own data (`banjo_hot_opt.inc`, its prefetch lists, its toml) stays out; its SDK natives headers
+(906, 907) came in and nothing here includes them.
+
+**Run-ahead rules.** `tools/runahead_rules.py` found 603 candidates for this game in 371 functions. Of the first 64, the
+31 with any recorded wait behind them are in `app/src/cpu/hot/prefetch_ahead.txt` (the best covers 0.39 % of the waits).
+The trail's list (128 loads, made from the recordings, checked on a held-out one: -0.3 % and -2.6 % waits on the two
+threads for 17 % more memory lines) is kept out of the build: the base wants a list timed on the console first.
+
+**A fault the sync brought, fixed.** The player's car broke into large black shapes after its first hit.
+`tools/ssasr_native_gen.py` did not count `REX_STACK_FWD4` as a write of its register, so `sub_8216C000` stored a stale
+vector. Fixed in the tool, with a test; no base commit was taken out. Details in `burnout-notes.md` (2026-12-18). The base
+has the same gap.
+
+**Keys turned on in `app/burnout_switch_defaults.toml`.**
+
+| Key | Evidence |
+| --- | --- |
+| `banjo_xma_frame_cache_mb = 128` | Console logs: 75 to 89 % answered, under the prompt's nine in ten, 377 to 10,787 thrown out. PC with 128 MB: 60.7 MB used, none thrown out. |
+| `banjo_renut_smaa_after_ps = "60317FA3D40229AC"` | The last full-screen draw before the HUD in a race's draw log. SMAA ran in two PC races: smoother edges, HUD unchanged. The GPU cost on the console is not measured. |
+
+**This port's own guest calls.** `tools/fixed_ctx_check.py` (game-code idea 267) found 97 host functions that entered the
+game without setting its register, all from `app/src/mp/burnout_online.cpp`: its 107 declarations were plain `extern "C"`.
+They are `REX_EXTERN` now, and one call from a hook to another hook in `burnout_menu_patch.cpp` goes through
+`rex::ppc::CallGuest`. The check says 0 and 0 on the everyday Switch build. The guard build cannot show this fault
+(`RENUT_FIXED_CTX` is off in it).
+
+**Made again.**
+
+- Code generation from the raw output, every post step once; after the generator's fix, once more.
+- The build-time uam (patches to 19), the shader package (128 of 128: 62 vertex, 66 pixel), the DKSH cache (425 stage
+  variants from 1290 recorded pipelines, 0 failed, 0 without GLSL; from PC and emulator lists, shipped shaders only).
+- The PC build, the Switch guard build and the everyday Switch build.
+
+**Checked.**
+
+- Tests: the 74 Python tests the range added or changed. `resolve_clears_held_test`, `pgr3_gpu_round_test` and
+  `prefetch_ab_test` fail here and fail the same way in the untouched base. `hand_b16_test`,
+  `katamari_composite_hook_test`, `localize_batch1_test` and `port_natives_test` test Katamari's own data. The others
+  pass. The 31 C++ and CMake tests pass. `unhooked_d3d_check`: no hook missing.
+- PC, two races of 400 s after the generator's fix, with `RENUT_LATE_FORMS_CHECK=ON`, the second with the poison keys:
+  pictures right to the end, no error, 2.4 billion vector addresses and 321 million lanes compared, 0 differences;
+  native copies 0 differences.
+- Emulator, guard build: four runs: boot, movies, menus, garage, car select, loading; the last drives a Traffic Attack to
+  its end, with the crash and the replay. Pictures right, no error, 164 of 242 copies reached, 2,667,484 calls compared,
+  0 differences (3.2 million calls cannot be compared, which is how the torn car got past the guard: look at pictures).
+- `banjo_renut_snapshot_deltas_verify` on in the emulator: nothing reported. "ring draw runs" 10.3 draws a run, so not 0.
+- Emulator, a Switch build of its own with `RENUT_FIXED_CTX_CHECK=ON`: two races, results and a replay in 520 s; the check
+  stops the game at a mismatch and never did, no error. Online play was not entered, so its calls were checked in the
+  program file only.
+- PC once more after the register fix (345 s): race, crash and replay right, no error, 0 differences.
+- The emulator is slow (about 7 frames a second) and says nothing about speed.
+
+**Left for the console (no run was authorized).** The run-ahead rules ("[runahead] rule N" lines, A/B 660; drop what stays
+under a tenth), the trail's list against `memory_trail=false`, "ring draw runs" (A/B 530) and "conversions handed to the
+ring cleaner" not 0, the NRO reload and the updater after port 935, SMAA's GPU time, the 128 MB audio cache, online play
+after the register fix, and the synced build against the one before it. A GPU number counts only from a log without
+"blocking (prebuild waits)" lines.
