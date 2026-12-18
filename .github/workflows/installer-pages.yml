@@ -117,6 +117,7 @@ jobs:
           sparse-checkout: |
             mods
             plugins
+            sdk/thirdparty/stb
       - name: Build the Jukebox module (devkitA64)
         run: |
           set -euo pipefail
