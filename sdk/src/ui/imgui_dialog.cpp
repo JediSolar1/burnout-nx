@@ -72,6 +72,8 @@ bool GameInputBlocked() {
   return false;
 }
 
+void* CurrentImGuiContext() { return ImGui::GetCurrentContext(); }
+
 ImGuiDialog::ImGuiDialog(ImGuiDrawer* imgui_drawer) : imgui_drawer_(imgui_drawer) {
   imgui_drawer_->AddDialog(this);
 }

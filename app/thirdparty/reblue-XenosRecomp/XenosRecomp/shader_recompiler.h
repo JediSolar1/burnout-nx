@@ -111,6 +111,9 @@ struct ShaderRecompiler : StringBuffer
     // vivapinata-nx (2026-11-03): the vertex shader fetches by r1.y or r1.z: a tessellated list's control points, which the
     // host gives it through renutControlPoints (shader_common.h).
     bool fetchesControlPoints = false;
+    // Port 916 (hardened at the merge): a setGradientsH / setGradientsV or a fetch with register gradients; only such a shader
+    // declares gradH and gradV (REG_GRADIENTS_PLACEHOLDER), so the other shaders' text stays as it was.
+    bool usesRegGradients = false;
     // vivapinata-nx (2026-11-03): a cube instruction, and a cube fetch: without a fetch the shader reads the cube's numbers itself.
     bool hasCubeOp = false;
     bool hasCubeFetch = false;
@@ -122,6 +125,8 @@ struct ShaderRecompiler : StringBuffer
     // The alpha test and banjoBlendSkip are the draw's (the renderer knows them); memexport is memExportConstants.
     static constexpr uint32_t SHADER_FLAG_PIXEL_KILL = 1;
     static constexpr uint32_t SHADER_FLAG_PIXEL_DEPTH = 2;
+    // tekken6-nx (2026-11-25): bit SHADER_FLAG_CUBE_SHIFT + i: fetch constant i is sampled as a cube.
+    static constexpr uint32_t SHADER_FLAG_CUBE_SHIFT = 4;
     uint32_t shaderFlags = 0;
     // banjo-nx (banjo_gpu_output_trim, package 28): the pixel shader's PIXEL_SHADER_OUTPUT_* (its declared outputs).
     uint32_t pixelOutputs = 0;

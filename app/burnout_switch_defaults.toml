@@ -3,10 +3,18 @@ banjo_renderer = "renut"
 renut_gpu_backend = "deko3d"
 msaa_level = 1
 banjo_renut_smaa = true
-banjo_renut_smaa_after_ps = ""
+# The race's last full-screen draw before the HUD (a draw log, 2026-12-18): SMAA runs after it, the HUD stays sharp.
+# "" turns the anti-aliasing off again. Its GPU cost is not measured on the console yet.
+banjo_renut_smaa_after_ps = "60317FA3D40229AC"
+# Console logs answered 75 to 89 % of the audio frames from the 24 MB cache and threw thousands out; with 128 MB a race
+# needs 61 MB and throws none out (PC, 2026-12-18).
+banjo_xma_frame_cache_mb = 128
 banjo_renut_render_height_handheld = 720
 banjo_renut_render_height_docked = 720
 banjo_renut_display_height_docked = 720
 banjo_renut_dynamic_resolution = false
-input_xbox_layout = true
 banjo_forwarder_program_id = ""
+
+# The run-ahead helper (port 908), off: console A/B 660, 2026-12-18 (V1, three cores, stock clocks), in a still 3D scene of
+# 988 draws: render thread 11.20 ms a frame with it, 11.22 without. On three cores it runs on the game's own cores.
+memory_runahead = false

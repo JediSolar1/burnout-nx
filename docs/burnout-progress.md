@@ -808,3 +808,103 @@ Read from the owner's files (copies); nothing was deployed or driven by me.
   `api.github.com` and the asset host through the console's ssl service; the socket's 20 s timeouts under that
   service; renaming the running NRO on the card (exFAT and FAT32); `envSetNextLoad` from a forwarder; the Y button
   as F24 on the popup; the popup's look in the console's own font; that the main menu's screen id gates it as meant.
+
+## 2026-12-17: base sync 9c65be3c to 14672d47 (ports 764-948), what came
+
+Read before any file was changed. The fetched `main` (`1ad17ad0`) records ports 513 to 763 as taken (2026-12-09, 12-11 and
+12-14 above). The 12-14 entry of `ultimate-sync.md` names `6e6a3cf0`, which is `9c65be3c` plus one commit of the
+rebasing prompt only, so `9c65be3c` is a safe start. 17 commits, oldest first:
+
+| Commit | What |
+| --- | --- |
+| `6e6a3cf0` | The rebasing prompt (already covered) |
+| `a9af3967` | 764-765: game-code batch 4, polls without the wait layers |
+| `225f7fa4` | 766: the LTO link after 764 |
+| `67a15767` | 767-773: ReXGlue 0.15.0's fixes, game-code batch 5, the unbound Direct3D hook check |
+| `a822b289` | 774-790: game code, the trail, the render thread round, fixes |
+| `21f24c88` | 791: smaller trail tables |
+| `82908e86` | 792-793: exact profile intervals, the trail judges itself |
+| `f4ee8fea` | 794-795: the GPU round, three profile tools |
+| `c9cc4171` | 796-901: tiled resolves, the trail cheaper, natives library, peer ports |
+| `16a656e8` | 902: LSFG's GPU work |
+| `e25bae25` | The natives library's own copies |
+| `f0d4fb1a` | 903: LSFG docked copies |
+| `8f48c3d5` | 904-905: shared D-form address, LSFG menu rows |
+| `4b09b30e` | 906-907: game-code batch 8, Katamari's SDK natives |
+| `906d6a25` | 908-909: the run-ahead helper, two fixes to 906 |
+| `d800cb15` | 910-948: peer fixes, MAKO Scaler, uam patch 19 |
+| `14672d47` | The sync prompt, `ult_port_sync.py --range` for every commit |
+
+Steps they ask of this port: a full code generation from raw output (764, 768, 771, 778, 786, 789, 891, 904, 906); the uam
+tool, then the shader package and DKSH cache (794, 861, 862, 890, 915, 916, 946); the `unhooked_d3d_check` line of the
+code generation; a PC build with `RENUT_LATE_FORMS_CHECK=ON` and the poison run; `fixed_ctx_check.py` on every Switch
+build and one `RENUT_FIXED_CTX_CHECK=ON` run; `rex::ppc::CallGuest` in this port's own guest calls; run-ahead and
+trail rules made from this game's recordings; Katamari's `banjo_hot_opt.inc` and prefetch lists left out; a look at the
+pictures for what is on by default. For the console, later: the trail, the run-ahead rules, the draw runs line.
+
+## 2026-12-18: base sync to 14672d47, done and checked off the console
+
+All 17 commits are in; the range, conflicts, keys, checks and the console list are in `ultimate-sync.md` (2026-12-18).
+Two faults found by the checks and fixed:
+
+- The car broke into black shapes after its first hit: `ssasr_native_gen.py` did not see `REX_STACK_FWD4` as a write
+  (`sub_8216C000`). Found by halving the bulk copies. The guard had not reported it: that function's calls are in the
+  "not comparable" count.
+- 97 host functions entered the game without setting x27 (`fixed_ctx_check.py`): plain `extern "C"` declarations in
+  `mp/burnout_online.cpp`. `REX_EXTERN` now. A host file of this port must never declare a game function by hand.
+
+Traps: a fresh tree runs the post-codegen twice unless it is configured with `-DREXGLUE_AUTO_CODEGEN=OFF` (BUILDING.md);
+`build_switch*.bat` leave `BUILD_DIR` set, so a `build_pc.bat` called after one in the same shell builds the Switch folder
+and says it is done; in the emulator the event's Continue screen took button presses held 0.6 s, not `@6r` ones.
+No console run was made, nothing was pushed, and no version was changed.
+
+## 2026-12-18: first optimised build of 0.1.1 on the console
+
+Profile from one console session of the recording build (a Traffic Attack with its replay, a crash event, a six-car race);
+PGO + LTO build, 0 build errors. The owner played four events on it, all in handheld, 720p, 0 errors in the last log:
+
+- Render thread 6.2 to 8.4 us a draw in the races, against about 11.3 for the everyday build (docked, other runs of the
+  first event): about 40 % less. Not a same-scene A/B.
+- Traffic Attack about 49 fps and a Motor City race about 57 (SMAA on); a preview lap 59.5 (lowest 10 s 56.9) and one more
+  race 51.9 (lowest 40.9), render thread 8.1 ms a frame in both, GPU 13.9 and 15.5 ms.
+- The GPU nearly fills the 16.7 ms in handheld. That it causes the dips is a guess: not tested. No docked run of this build
+  yet.
+
+Checked: the emulator and the console both load the player file correctly on this build. The file has three slots and the
+cursor starts on the one saved last, so a lower rank on the screen can be another slot, not a lost career.
+
+## 2026-12-19: the CONTROLS screens, per-player settings, the Options hotkey, the new icon (no NRO yet)
+
+PC build and runs only. Seen in the running game: both ways in, both layouts, L / R, scrolling, a binding changed and
+swapped, both sideways warnings (Cancel first), a two-button hotkey refused, the hotkey once per press (held 2.5 s),
+players apart, settings kept over a restart, reset of one player. `player_controls_test`: all passed. The changed
+sources compile for the Switch (objects only). Not tested: anything on a console or in split screen. The owner asked to
+approve the pictures before any NRO is made.
+
+Later the same day: the menus' buttons follow the bindings. PC runs ab2 (A and B swapped, LB on ZL) and ab3 (defaults):
+CONTROLS, ACHIEVEMENTS, CONFIGURATION, MODS and the game's own prompts agree, accept and back as bound. Not driven: the
+updater's window and the green menu. The owner approved the NRO build.
+
+CONFIGURATION, the same day: `WrapLines` put everything left on its last line, so long descriptions ran off the screen; it
+ends in "..." now and the panel's text is sized to fit. Each row has its effect on speed, the fastest and the best looking
+choice and the default (`FindConfigInfo`: this game's shipped values, not the base menu's `default_choice`), and the last
+row resets the page after a question. PC runs cfg1 and cfg2: five changed values reset and written. Not seen: the rows
+only the Switch has (4-core mode, frame generation).
+
+The optimised 0.1.1 NRO was built from this source (32 minutes, 0 errors) and packaged as `release-0.1.1`; the icon, the
+title and the version were read back from the file. Next: the console checks, with the owner's word.
+
+## 2026-12-19: 0.1.1 on the console (the owner's word), and CONFIGURATION > 360 ICONS
+
+Console: V1, stock clocks, default settings. Reproduced on it: both CONTROLS routes (the owner opened the one from Pause),
+the hotkey from the owner's controller (twice in a race, nothing in the menus), the page's reset (6 changed, written),
+accept and back with A and B swapped, 360 ICONS on and off, the rows only the Switch has.
+
+- **Docked, the scripted Traffic Attack, 10 s readings from the start line:** the first optimised build 49 to 60 fps, the one
+  with the new menus 51 to 60; everyday builds of the day before 39 to 60. Render thread 6 to 7 us a draw, GPU about 8 ms.
+- **Handheld, driven by the owner:** a Lone Peak race 23 to 51 fps, a crash event 18 to 55. The render thread took 7 to 18 ms
+  and the GPU 11 to 23 ms of frames of 30 to 50 ms, and the game thread waited for neither: its own work is the limit in
+  these events. That is the next place to look for speed.
+- `burnout_360_icons` (default true): the prompts show the Xbox 360's buttons; false, the Switch's. The game's own menus follow
+  at the next start (`kPatchVersion` 10). The CONTROLS screens always show the Switch's.
+- Seen only on the console: its font is wider, and three titles on CONFIGURATION ended in "...". They may take three lines now.

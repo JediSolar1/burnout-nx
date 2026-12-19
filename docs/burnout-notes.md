@@ -622,3 +622,56 @@ machine copies, a third is the port's per-draw work (2,900 draws a frame), and t
 audio library's lock is the one place where the game thread waits on another thread (up to 4 % of its time); the
 wait ends only when the mixer's hold gets shorter, so the mixer function `sub_8256D640` is a candidate for that
 reason and not for its own CPU share.
+
+## The car torn into black shapes after its first hit: a stale vector in one copy (2026-12-18)
+
+Seen on the PC in the first run of the sync to base `14672d47`: from the player's first hit large black and red shapes
+covered the picture. The build before the sync was right on the same route. Reproduced in every run of the synced
+build, and found as follows:
+
+- The renderer's new keys off: still wrong. `banjo_cpu_native_bulk=false`: right. So a machine copy was wrong.
+- The copies halved by their keys (`banjo_cpu_native_sub_<address>=false`): `sub_8216C000`, the car's deformation.
+- In that copy `tools/ssasr_native_gen.py` keeps a loaded vector's raw bytes (`rraw_l_v9`) for a later store of the same
+  register. `REX_STACK_FWD4(l_v9, ...)` (`tools/stack_forward.py`, port 199) writes the register in between, and the
+  tool did not know that macro as a write. The store put the older load's bytes on the stack. The sync's new passes
+  made this pattern appear; it is the only such store in this game's tree, and there was none before the sync.
+- Fixed in `writes_vector` (the macro ends the span), with two cases in `tools/tests/ssasr_vec_views_test.py`. The base has
+  the same gap: it is worth telling it.
+
+The guard did not see it (0 differences): the function makes real calls, so most of its calls are "not comparable". A
+clean guard report is not a look at the pictures.
+
+## The final composite shader, and the audio frame cache (2026-12-18)
+
+- The last full-screen draw of a race frame before the HUD is pixel shader `60317FA3D40229AC` (vertex shader
+  `87F3DFC014EA4CCC`, 1280x720; it samples the scene's colour, the depth, the LUT and the bloom). The HUD uses
+  `8B8BB602A3FD03D7`. With `banjo_renut_smaa_after_ps` set to the first, SMAA ran on every frame of two PC races, the car's
+  edges are smoother and the HUD text is unchanged. Its GPU cost on the console is not measured.
+- XMA frame cache: this game's console logs show 75 to 89 % of the frames answered, 377 to 10,787 thrown out, and up to
+  1.0 to 1.6 s of decoding in 10 s. On the PC 24 MB filled up (2,555 thrown out, 83.4 % answered); with 128 MB a race used
+  60.7 MB and threw none out. `banjo_xma_frame_cache_mb = 128` in `app/burnout_switch_defaults.toml`.
+
+## The CONTROLS screens and the Options menu hotkey (2026-12-19, PC runs ui5 to ui7, reproduced)
+
+Pages: `app/src/burnout_controls_page.cpp`, opened by `burnout_mod_pages.cpp` (Page::kControls) from Driver Details >
+Settings and Pause > Options. Data: `sdk/include/rex/input/player_controls.h`, one set per player, read by the Switch
+driver and by the page. Artwork: `app/ui/controls`, made by `tools/make_controls_atlas.py`. Test:
+`tools/tests/player_controls_test.cpp`.
+
+**Is the race paused?** The screen's number (manager + 0xE0) is 0x1f in a race, 0x21 in the pause menu and 0x24 in its
+Options, but it stays 0x21 after RESUME. The byte at `0x829242D4` is 0 from the pause to the resume, Options included,
+and 1 in the race, on the start card, in the replay, the results and the front end (every pause of three runs). The
+pause menu's OPTIONS is option 2.
+
+**The menus' draw hook (`sub_82426FC0`) does not run in a race while no menu is up.** A request left for it was acted on
+only at the replay. The hotkey presses Start where the pad is read and the hook goes on once the pause menu draws.
+
+**The port's pages are visible in the PC build now** (replaces the 2026-12-02 note): the program's own Dear ImGui takes
+the SDK's context for the length of a page's draw (`overlay/sdk_context_scope.h`), its current context being per thread.
+`input_live_file` drives the pages too.
+
+**Every menu uses the player's bindings (the owner's request).** The port's pages knew the layout switch only, not the
+bindings. `controls::MenuMap` is now the one rule: the Switch button that presses the Xbox A accepts, the one that presses
+the Xbox B goes back, and so on; accept and back always have a button. `switch_imgui_input.h` feeds it to every dialog
+(`MenuPad` ignores buttons held while the map changes), and the prompts draw the Switch's symbol. The game's own prompts
+are painted in our copies of its bundles (`PaintButtons`, package `b4buttontextures`), for player 1 and at start only.

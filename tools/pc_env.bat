@@ -23,6 +23,9 @@ if not defined RENDERDOC_DIR if exist "%~dp0..\..\RenderDoc_1.46_64\qrenderdoc.e
 call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 set "PATH=%VSROOT%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;%VSROOT%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja;%PATH%"
 set "PATH=%PYTHON_DIR%;%PATH%"
+rem GCC's LTO link runs its parallel jobs (-flto=N) through `make`, and one at a time without a word when it finds none:
+rem devkitPro's, at the end of PATH so that nothing else of MSYS2 comes before the tools above.
+if exist "%DEVKITPRO:/=\%\msys2\usr\bin\make.exe" set "PATH=%PATH%;%DEVKITPRO:/=\%\msys2\usr\bin"
 set "PYTHON_EXE=%PYTHON_DIR%/python.exe"
 set "PYTHON_EXE=%PYTHON_EXE:\=/%"
 set REX_CMAKE_COMPILERS="-DCMAKE_C_COMPILER=%LLVM_BIN%/clang.exe" "-DCMAKE_CXX_COMPILER=%LLVM_BIN%/clang++.exe" -DCMAKE_C_COMPILER_TARGET=x86_64-pc-windows-msvc -DCMAKE_CXX_COMPILER_TARGET=x86_64-pc-windows-msvc -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_RC_COMPILER=%LLVM_BIN%/llvm-rc.exe" "-DCMAKE_AR=%LLVM_BIN%/llvm-ar.exe" "-DCMAKE_C_FLAGS=-march=x86-64-v2" "-DCMAKE_CXX_FLAGS=-march=x86-64-v2" "-DPYTHON_EXECUTABLE=%PYTHON_EXE%" "-DPython3_EXECUTABLE=%PYTHON_EXE%" -DFETCHCONTENT_FULLY_DISCONNECTED=ON

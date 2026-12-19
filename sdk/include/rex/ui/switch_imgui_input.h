@@ -13,6 +13,8 @@
 
 #include <imgui.h>
 
+#include <rex/input/player_controls.h>
+
 /*
  * The SDK menus, with the gamepad and the touch screen
  *
@@ -31,15 +33,15 @@
  *  - L+R and the right stick move the debug overlay (F3) if it is open (debug_overlay.cpp);
  *    meanwhile the game does not see L, R or that stick.
  *
- * Buttons, as in the game's menus (input_xbox_layout, in switch_input_driver.cpp):
+ * Buttons, as in the game's menus: burnout-nx (2026-12-19), the player's own bindings (rex/input/player_controls.h
+ * MenuMap). What presses the Xbox A accepts, what presses the Xbox B goes back ... With the defaults:
  *   A               accept: check, open, choose
  *   B               back: close a dropdown, leave a field
  *   X (top)         activate a text field (without a keyboard it does not type; B leaves)
  *   Y (left)        nothing (see ApplyEntry)
  *   D-pad           move
  *   left stick      scroll
- * With input_xbox_layout = true they go by position, as in 1.0.0: the bottom one (B)
- * accepts and the right one (A) goes back.
+ * With the Xbox button layout they go by position: the bottom one (B) accepts and the right one (A) goes back.
  * Touching the screen is a click.
  */
 
@@ -77,8 +79,8 @@ struct UiEntry {
   // Touched point, already in ImGui logical coordinates.
   float touch_x = 0.0f;
   float touch_y = 0.0f;
-  // input_xbox_layout: face buttons by position instead of by letter.
-  bool per_position = false;
+  // Which Switch buttons press each control (MenuMap of the player whose controller was used last).
+  rex::input::controls::ButtonMap map{};
 };
 
 // What must be remembered from one frame to the next.
@@ -86,6 +88,7 @@ struct StateUiEntry {
   bool touched = false;
   // Buttons of an L+R+... shortcut that are still held.
   uint64_t of_shortcut = 0;
+  rex::input::controls::MenuPad pad;
 };
 
 // In window_switch.cpp; UI thread only. The factors convert from the touch panel
@@ -149,10 +152,9 @@ inline void ApplyEntry(ImGuiIO& io, const UiEntry& e, StateUiEntry& state) {
   } else {
     io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
   }
-  // ImGui reads the buttons by position: it accepts with the bottom one (B on the Switch) and goes
-  // back with the right one (A). Swapped, A accepts and B goes back, as in the game with the mapping
-  // by letter.
-  io.ConfigNavSwapGamepadButtons = !e.per_position;
+  // The keys below are the controls' Xbox letters at the Switch's places (A the right one, B the bottom one): swapped,
+  // ImGui accepts with the A and goes back with the B, whichever buttons press them.
+  io.ConfigNavSwapGamepadButtons = true;
 
   const uint64_t read = e.connected_gamepad ? e.buttons : 0;
   // With L and R held, the D-pad and ZL are input driver shortcuts: they open and close menus or
@@ -165,28 +167,31 @@ inline void ApplyEntry(ImGuiIO& io, const UiEntry& e, StateUiEntry& state) {
   // Y is not passed to ImGui. The left face button is ImGui's menu button: held, it opens the window
   // selector, which on the console moved the F3 overlay with L/R and the stick and took focus away
   // from Settings.
+  using rex::input::controls::Control;
+  const uint32_t controls = state.pad.Update(b, e.map);
+  auto on = [controls](Control c) { return (controls >> uint32_t(c) & 1) != 0; };
   struct Button {
-    uint64_t bit;
+    Control control;
     ImGuiKey keystroke;
   };
   static constexpr Button kButtons[] = {
-      {kButtonB, ImGuiKey_GamepadFaceDown},         {kButtonA, ImGuiKey_GamepadFaceRight},
-      {kButtonX, ImGuiKey_GamepadFaceUp},           {kButtonTop, ImGuiKey_GamepadDpadUp},
-      {kButtonBottom, ImGuiKey_GamepadDpadDown},     {kButtonLeft, ImGuiKey_GamepadDpadLeft},
-      {kButtonRight, ImGuiKey_GamepadDpadRight},  {kButtonL, ImGuiKey_GamepadL1},
-      {kButtonR, ImGuiKey_GamepadR1},               {kButtonStickL, ImGuiKey_GamepadL3},
-      {kButtonStickR, ImGuiKey_GamepadR3},          {kButtonPlus, ImGuiKey_GamepadStart},
-      {kButtonMinus, ImGuiKey_GamepadBack},
+      {Control::kB, ImGuiKey_GamepadFaceDown},     {Control::kA, ImGuiKey_GamepadFaceRight},
+      {Control::kX, ImGuiKey_GamepadFaceUp},       {Control::kUp, ImGuiKey_GamepadDpadUp},
+      {Control::kDown, ImGuiKey_GamepadDpadDown},  {Control::kLeft, ImGuiKey_GamepadDpadLeft},
+      {Control::kRight, ImGuiKey_GamepadDpadRight}, {Control::kLB, ImGuiKey_GamepadL1},
+      {Control::kRB, ImGuiKey_GamepadR1},          {Control::kLS, ImGuiKey_GamepadL3},
+      {Control::kRS, ImGuiKey_GamepadR3},          {Control::kStart, ImGuiKey_GamepadStart},
+      {Control::kBack, ImGuiKey_GamepadBack},
   };
   for (const Button& button : kButtons) {
-    io.AddKeyEvent(button.keystroke, (b & button.bit) != 0);
+    io.AddKeyEvent(button.keystroke, on(button.control));
   }
   // burnout-nx 0.5.2: Y as F24, a key no gamepad navigation reads (so the window selector above stays off), for the
   // pages that show a Y or an X prompt (the Jukebox page's X PAUSE / PLAY was unreachable on the console).
-  io.AddKeyEvent(ImGuiKey_F24, (b & kButtonY) != 0);
+  io.AddKeyEvent(ImGuiKey_F24, on(Control::kY));
   // ZL and ZR are digital on Switch.
-  const bool zl = (b & kButtonZL) != 0;
-  const bool zr = (b & kButtonZR) != 0;
+  const bool zl = on(Control::kLT);
+  const bool zr = on(Control::kRT);
   io.AddKeyAnalogEvent(ImGuiKey_GamepadL2, zl, zl ? 1.0f : 0.0f);
   io.AddKeyAnalogEvent(ImGuiKey_GamepadR2, zr, zr ? 1.0f : 0.0f);
   detail::Stick(io, ImGuiKey_GamepadLStickUp, ImGuiKey_GamepadLStickDown,

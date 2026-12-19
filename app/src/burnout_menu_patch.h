@@ -23,9 +23,15 @@ struct ButtonAtlas {
   uint32_t width = 0, height = 0;
   std::vector<uint8_t> rgba;
   std::map<std::string, Icon> icons;
+  size_t texels = 0;  // where the bundle has them (8_8_8_8, tiled), and their pitch
+  uint32_t pitch = 0;
 };
 // Null until the start has read it, or when the bundle has no such texture.
 const ButtonAtlas* Buttons();
+// burnout_360_icons (2026-12-19, the owner: CONFIGURATION > 360 ICONS, on by default): the prompts of the menus show the
+// Xbox 360's buttons, as the game draws them. Off: the Switch button that presses each. The port's pages follow at once,
+// the game's own menus at the next start (their icons are painted into our copies of its bundles).
+bool Icons360();
 // 0.5.1: the game's own EA TRAX plate (the texture "EATrax" of the player's data\Global.txd: the EA disc on its left
 // half, the plate's black end, gold band and TRAX tab on its right half), read at start as RGBA. Null when the
 // player's file has no such texture: the pages then draw their plain plate.

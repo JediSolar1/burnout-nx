@@ -1,6 +1,7 @@
 /**
  * @file    gpu/overlay/overlay_ui.cpp
  */
+#include "imgui_own_copy.h"
 #include "renut_engine/gpu/overlay/overlay_ui.h"
 
 #include <algorithm>
@@ -33,6 +34,10 @@
 
 #include <windows.h>
 #include <windowsx.h>
+#endif
+
+#if defined(_WIN32)
+thread_local ImGuiContext* g_renut_imgui_context = nullptr;  // burnout-nx (2026-12-19): imgui_own_copy.h
 #endif
 
 namespace renut::gpu::overlay {

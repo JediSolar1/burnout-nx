@@ -94,6 +94,9 @@ unsigned char g_rex_site_cache_dirty = 0;
 #if defined(__SWITCH__)
 extern uint64_t __start_rex_site_cache[] __attribute__((weak));
 extern uint64_t __stop_rex_site_cache[] __attribute__((weak));
+// Game-code idea 244 (tools/indirect_calls.py, REX_INDIRECT_SHARED): the targets no site's word holds, by address. In the sites'
+// section, so that SetFunction clears it with them.
+__attribute__((section("rex_site_cache"), used, visibility("hidden"), aligned(64))) uint64_t rex_targets[2048] = {};
 #endif
 }
 
@@ -218,6 +221,7 @@ u8* g_store_cards = nullptr;  // banjo-nx (2026-10-19): the store cards (xmemory
 #if REX_PLATFORM_SWITCH  // port 655: the Switch's only (xmemory.h)
 extern "C" {
 alignas(64) u8 rex_card_groups[0x4000] = {};
+extern __attribute__((visibility("hidden"))) unsigned char* rex_quiet_base;
 }
 #endif
 
@@ -288,6 +292,9 @@ bool Memory::Initialize() {
   }
 #endif
   virtual_membase_ = mapping_base_;
+#if REX_PLATFORM_SWITCH
+  rex_quiet_base = mapping_base_;  // game-code idea 245 (core/quiet_calls_switch.cpp)
+#endif
   physical_membase_ = mapping_base_ + 0x100000000ull;
 
   REXSYS_INFO("Guest memory arena mapped: virtual base 0x{:016X}, physical base 0x{:016X}",
@@ -1226,7 +1233,10 @@ uint32_t FromPageAccess(rex::memory::PageAccess protect) {
   return memory::kMemoryProtectNoAccess;
 }
 
-BaseHeap::BaseHeap() : membase_(nullptr), heap_base_(0), heap_size_(0), page_size_(0) {}
+BaseHeap::BaseHeap() : membase_(nullptr), heap_base_(0), heap_size_(0), page_size_(0) {
+  for (auto& generation : chunk_access_gen_)
+    generation.store(1, std::memory_order_relaxed);  // port 863
+}
 
 BaseHeap::~BaseHeap() = default;
 
@@ -1236,19 +1246,48 @@ namespace {
 // that can take read access starts and again when it returns, its page changes made: a readable answer a query found
 // while the operation ran (before its changes, under the heap mutex) carries a value from before the second raise, so
 // it goes with it (raised only at the start, such an answer could carry the new value and outlive the change).
+//
+// Port 863 (watchdogs-nx 2026-12-05; rex/system/access_gen_rule.h): with a heap, the operation raises that heap's
+// generation and those of the chunks [first, last] too, at the same two moments. `global` false: the heap's alone (the
+// caller already holds a global one around the whole operation).
 struct PageAccessChange {
   bool on;
+  bool global = true;
+  BaseHeap* heap = nullptr;
+  uint32_t first = 0, last = 0;
   explicit PageAccessChange(bool raise = true) : on(raise) {
     if (on)
+      Raise();
+  }
+  PageAccessChange(bool raise, BaseHeap* heap_, uint32_t first_, uint32_t last_, bool global_ = true)
+      : on(raise), global(global_), heap(heap_), first(first_), last(last_) {
+    if (on)
+      Raise();
+  }
+  void Raise() {
+    if (global)
       g_page_access_generation.fetch_add(1, std::memory_order_acq_rel);
+    if (heap)
+      heap->RaiseAccessGenerations(first, last);
   }
   ~PageAccessChange() {
     if (on)
-      g_page_access_generation.fetch_add(1, std::memory_order_acq_rel);
+      Raise();
   }
   PageAccessChange(const PageAccessChange &) = delete;
   PageAccessChange &operator=(const PageAccessChange &) = delete;
 };
+
+// Port 863: the chunks bytes [address, address + size) of `heap` touch (an address below the heap's base: all of them),
+// widened by one page for an operation whose last page is only known as a page count.
+inline void AccessChunksOf(const BaseHeap& heap, uint32_t address, uint64_t size, uint32_t* first, uint32_t* last) {
+  if (address < heap.heap_base()) {
+    *first = 0;
+    *last = kAccessGenChunks - 1;
+    return;
+  }
+  AccessGenChunks(uint64_t(address) - heap.heap_base(), size, heap.page_size(), first, last);
+}
 }  // namespace
 
 std::unique_lock<std::recursive_mutex> BaseHeap::AcquireHostPageReconcileLock() const {
@@ -1524,7 +1563,7 @@ bool BaseHeap::Save(stream::ByteStream* stream) {
 }
 
 bool BaseHeap::Restore(stream::ByteStream* stream) {
-  const PageAccessChange page_access_change;  // sasrt-nx (2026-11-20, sasrt_rt2_readable_memo)
+  const PageAccessChange page_access_change(true, this, 0, kAccessGenChunks - 1);  // sasrt-nx (2026-11-20, sasrt_rt2_readable_memo)
   REXSYS_DEBUG("Heap {:08X}-{:08X}", heap_base_, heap_base_ + (heap_size_ - 1));
 
   const uint32_t host_page_size = memory_->system_page_size_;
@@ -1604,7 +1643,7 @@ bool BaseHeap::Restore(stream::ByteStream* stream) {
 }
 
 void BaseHeap::Reset() {
-  const PageAccessChange page_access_change;  // sasrt-nx (2026-11-20, sasrt_rt2_readable_memo)
+  const PageAccessChange page_access_change(true, this, 0, kAccessGenChunks - 1);  // sasrt-nx (2026-11-20, sasrt_rt2_readable_memo)
   // TODO(DrChat): protect pages.
   std::memset(page_table_.data(), 0, sizeof(PageEntry) * page_table_.size());
   RebuildUsedBits();  // port 474
@@ -1653,7 +1692,9 @@ bool BaseHeap::AllocFixed(uint32_t base_address, uint32_t size, uint32_t alignme
                           uint32_t allocation_type, uint32_t protect) {
   // sasrt-nx (2026-11-20, sasrt_rt2_readable_memo): a commit over pages already committed sets their protection (it
   // can take read access away): the readable answers go when the new one has no read.
-  const PageAccessChange page_access_change(!(protect & memory::kMemoryProtectRead));
+  uint32_t access_first = 0, access_last = kAccessGenChunks - 1;
+  AccessChunksOf(*this, base_address, size, &access_first, &access_last);  // port 863
+  const PageAccessChange page_access_change(!(protect & memory::kMemoryProtectRead), this, access_first, access_last);
   alignment = rex::round_up(alignment, page_size_);
   if (base_address % alignment != 0) {
     if (base_address % page_size_ != 0) {
@@ -2043,7 +2084,9 @@ bool BaseHeap::AllocRange(uint32_t low_address, uint32_t high_address, uint32_t 
 }
 
 bool BaseHeap::Decommit(uint32_t address, uint32_t size) {
-  const PageAccessChange page_access_change;  // sasrt-nx (2026-11-20, sasrt_rt2_readable_memo)
+  uint32_t access_first = 0, access_last = kAccessGenChunks - 1;
+  AccessChunksOf(*this, address, size, &access_first, &access_last);  // port 863
+  const PageAccessChange page_access_change(true, this, access_first, access_last);  // sasrt-nx (2026-11-20, sasrt_rt2_readable_memo)
   uint32_t page_count = get_page_count(size, page_size_, page_size_shift_);
   uint32_t start_page_number = (address - heap_base_) >> page_size_shift_;
   uint32_t end_page_number = start_page_number + page_count - 1;
@@ -2099,6 +2142,13 @@ bool BaseHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
     return false;
   }
 
+  // Port 863: the region's chunks only (its size is known here, under the heap's lock: the heap's and the chunks'
+  // generations rise now and before the lock goes, the global one around the whole call above).
+  uint32_t access_first = 0, access_last = kAccessGenChunks - 1;
+  AccessGenChunks(uint64_t(base_page_number) << page_size_shift_,
+                  uint64_t(base_page_entry.region_page_count) << page_size_shift_, 0, &access_first, &access_last);
+  const PageAccessChange chunk_access_change(true, this, access_first, access_last, false);
+
   if (out_region_size) {
     *out_region_size = (base_page_entry.region_page_count << page_size_shift_);
   }
@@ -2145,7 +2195,9 @@ bool BaseHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
 }
 
 bool BaseHeap::Protect(uint32_t address, uint32_t size, uint32_t protect, uint32_t* old_protect) {
-  const PageAccessChange page_access_change;  // sasrt-nx (2026-11-20, sasrt_rt2_readable_memo)
+  uint32_t access_first = 0, access_last = kAccessGenChunks - 1;
+  AccessChunksOf(*this, address, size, &access_first, &access_last);  // port 863
+  const PageAccessChange page_access_change(true, this, access_first, access_last);  // sasrt-nx (2026-11-20, sasrt_rt2_readable_memo)
   if (!size) {
     REXSYS_ERROR("BaseHeap::Protect failed due to zero size");
     return false;

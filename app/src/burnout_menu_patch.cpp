@@ -31,6 +31,7 @@
 #include <string>
 #include <vector>
 
+#include <rex/cvar.h>
 #include <rex/filesystem.h>
 #include <rex/filesystem/devices/host_path_device.h>
 #include <rex/filesystem/entry.h>
@@ -38,16 +39,24 @@
 #include <rex/filesystem/mods.h>
 #include <rex/graphics/pipeline/texture/util.h>
 #include <rex/hook.h>
+#include <rex/input/player_controls.h>  // 2026-12-19: the Options menu hotkey
 #include <rex/logging.h>
 #include <rex/platform.h>
 #include <rex/ppc/func.h>
 
+#include "burnout_controls_page.h"  // GlyphCoverage
 #include "burnout_mod_pages.h"
 #include <rex/kernel/xam/online_provider.h>  // MP-B 0.3.2 (the test script's B)
 #include "mp/mp_online.h"  // MP-B 0.3.2: OnlineMenuReady (the online main menu movie is not drawn)
 #include "game_menu.h"
 
+REXCVAR_DEFINE_BOOL(burnout_360_icons, true, "Burnout/Menus",
+                    "The menus' prompts show the Xbox 360's buttons. false: the Switch button that presses each one now. The "
+                    "port's pages change at once, the game's own menus at the next start");
+
 namespace burnout::menu_patch {
+
+bool Icons360() { return REXCVAR_GET(burnout_360_icons); }
 
 // Guest memory as the hooks see it (the PC build maps 0xE0000000 and up a page further, as burnout_dlc_unlock.cpp).
 static uint8_t* GuestHost(uint8_t* base, uint32_t va) {
@@ -655,10 +664,9 @@ std::string Identity(rex::filesystem::HostPathDevice* device, const std::string&
 // ---- The game's button icons (b4buttontextures: an Apt movie of one 8888 texture, "Buttons.tif") ----
 std::atomic<const ButtonAtlas*> g_buttons{nullptr};  // made once at start, kept for the run
 
-// Reads the package from one bundle without reading the whole bundle: its table, then the package's bytes.
-std::unique_ptr<ButtonAtlas> ReadButtons(rex::filesystem::HostPathDevice* device, const std::string& bundle) {
-  std::vector<uint8_t> head;
-  if (!ReadDeviceFile(device, bundle, &head, 0, 0x10000) || head.size() < 16 || U32(head, 0) != 0x9592E537) throw Fail{"step 1"};
+// The texture of one bundle's package (`head` is the whole bundle).
+std::unique_ptr<ButtonAtlas> ReadButtons(const std::vector<uint8_t>& head) {
+  if (head.size() < 16 || U32(head, 0) != 0x9592E537) throw Fail{"step 1"};
   const uint32_t count = U32(head, 8), table = U32(head, 12);
   if (table + count * 4 > head.size()) throw Fail{"step 2"};
   size_t pkg = 0, next = SIZE_MAX;
@@ -669,10 +677,10 @@ std::unique_ptr<ButtonAtlas> ReadButtons(rex::filesystem::HostPathDevice* device
     starts.push_back(U32(head, e + 4));
     if (CStr(head, U32(head, e)) == "b4buttontextures") pkg = U32(head, e + 4);
   }
-  if (!pkg) throw Fail{"step 4"};
+  if (!pkg || pkg >= head.size()) throw Fail{"step 4"};
   for (size_t s : starts)
     if (s > pkg && s < next) next = s;
-  std::vector<uint8_t> b;
+  const std::vector<uint8_t> b(head.begin() + pkg, next < head.size() ? head.begin() + next : head.end());
   auto R32 = [&](size_t o) {
     if (o + 4 > b.size()) throw Fail{"short"};
     return U32(b, o);
@@ -681,10 +689,6 @@ std::unique_ptr<ButtonAtlas> ReadButtons(rex::filesystem::HostPathDevice* device
     if (o + 4 > b.size()) throw Fail{"short"};
     return F32(b, o);
   };
-  // The whole bundle (a few MB), then the package's bytes alone.
-  if (!ReadDeviceFile(device, bundle, &b) || pkg >= b.size()) throw Fail{"step 5a"};
-  b.erase(b.begin(), b.begin() + pkg);
-  if (next != SIZE_MAX && next - pkg < b.size()) b.resize(next - pkg);
   if (b.size() < 0x3000)
     throw Fail{"step 5"};
   const size_t apt = R32(12), con = R32(16), con_end = R32(20), size = R32(8);
@@ -704,6 +708,8 @@ std::unique_ptr<ButtonAtlas> ReadButtons(rex::filesystem::HostPathDevice* device
   auto atlas = std::make_unique<ButtonAtlas>();
   atlas->width = w;
   atlas->height = h;
+  atlas->texels = pkg + texels;
+  atlas->pitch = pitch;
   atlas->rgba.resize(size_t(w) * h * 4);
   for (uint32_t y = 0; y < h; ++y)
     for (uint32_t x = 0; x < w; ++x) {
@@ -752,6 +758,78 @@ std::unique_ptr<ButtonAtlas> ReadButtons(rex::filesystem::HostPathDevice* device
   }
   if (!atlas->icons.count("LT")) throw Fail{"step 10"};
   return atlas;
+}
+std::unique_ptr<ButtonAtlas> ReadButtons(rex::filesystem::HostPathDevice* device, const std::string& bundle) {
+  std::vector<uint8_t> whole;
+  if (!ReadDeviceFile(device, bundle, &whole)) throw Fail{"step 5a"};
+  return ReadButtons(whole);
+}
+
+// The game's icon and the Switch button that presses it now for player 1 ("A=B LB=L ..."), as the stamp has them.
+std::vector<std::pair<std::string, std::string>> SwitchIcons() {
+  namespace ctl = rex::input::controls;
+  std::vector<std::pair<std::string, std::string>> out;
+  const ctl::ButtonMap map = ctl::MenuMap(0);
+  for (const char* icon : {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Start"}) {
+    const std::string names = ctl::ButtonsText(map[size_t(ctl::ControlByXboxName(icon))], " ");
+    if (!names.empty()) out.emplace_back(icon, names.substr(0, names.find(' ')));
+  }
+  out.emplace_back("R", "RS");  // the right stick
+  return out;
+}
+
+// 2026-12-19 (the owner: the prompts of all the menus show the Switch's buttons and follow the bindings): the game's own
+// icons in our copy of a bundle painted over with the port's symbols (white on dark, app/ui/controls). Only the texels
+// inside each icon's own rectangle change. Returns how many were painted.
+int PaintButtons(std::vector<uint8_t>& bundle) {
+  const std::unique_ptr<ButtonAtlas> atlas = ReadButtons(bundle);
+  int painted = 0;
+  for (const auto& [icon, button] : SwitchIcons()) {
+    const auto it = atlas->icons.find(icon);
+    const std::vector<uint8_t> shape = burnout::controls_page::GlyphCoverage(button);
+    if (it == atlas->icons.end() || shape.empty()) continue;
+    const ButtonAtlas::Icon& ic = it->second;
+    const float w = float(atlas->width), h = float(atlas->height);
+    const int x0 = std::max(0, int(std::lround(std::min(ic.u0, ic.u1) * w))), x1 = std::min(int(w), int(std::lround(std::max(ic.u0, ic.u1) * w)));
+    const int y0 = std::max(0, int(std::lround(std::min(ic.v0, ic.v1) * h))), y1 = std::min(int(h), int(std::lround(std::max(ic.v0, ic.v1) * h)));
+    if (x1 - x0 < 8 || y1 - y0 < 8) continue;
+    // Inside the symbol's outline but not on it (the letter): dark, so that it reads on any background.
+    std::vector<uint8_t> inside(64 * 64);
+    for (int y = 0; y < 64; ++y)
+      for (int x = 0; x < 64; ++x) {
+        bool l = false, r = false, u = false, d = false;
+        for (int k = 0; k <= x; ++k) l |= shape[size_t(y) * 64 + k] > 127;
+        for (int k = x; k < 64; ++k) r |= shape[size_t(y) * 64 + k] > 127;
+        for (int k = 0; k <= y; ++k) u |= shape[size_t(k) * 64 + x] > 127;
+        for (int k = y; k < 64; ++k) d |= shape[size_t(k) * 64 + x] > 127;
+        inside[size_t(y) * 64 + x] = l && r && u && d ? 255 : 0;
+      }
+    auto sample = [](const std::vector<uint8_t>& v, float x, float y, float step) {  // the mean over a texel of the icon
+      float sum = 0.0f;
+      int n = 0;
+      for (int j = 0; j < 4; ++j)
+        for (int i = 0; i < 4; ++i, ++n) {
+          const int sx = int(x + (float(i) + 0.5f) * step * 0.25f), sy = int(y + (float(j) + 0.5f) * step * 0.25f);
+          if (sx >= 0 && sy >= 0 && sx < 64 && sy < 64) sum += v[size_t(sy) * 64 + sx];
+        }
+      return sum / float(n) / 255.0f;
+    };
+    // The symbol's 48 units of a round button fill the icon's shorter side.
+    const float step = 50.0f / float(std::min(x1 - x0, y1 - y0));
+    const float cx = float(x0 + x1) * 0.5f, cy = float(y0 + y1) * 0.5f;
+    for (int y = y0; y < y1; ++y)
+      for (int x = x0; x < x1; ++x) {
+        const float sx = 32.0f + (float(x) - cx) * step, sy = 32.0f + (float(y) - cy) * step;
+        const float white = sample(shape, sx, sy, step), alpha = std::max(white, sample(inside, sx, sy, step));
+        const uint8_t level = alpha > 0.0f ? uint8_t(24.0f + 231.0f * std::min(1.0f, white / alpha)) : 0;
+        const size_t o = atlas->texels + size_t(rex::graphics::texture_util::GetTiledOffset2D(x, y, atlas->pitch, 2));
+        if (o + 4 > bundle.size()) throw Fail{"the icons' texels run past the bundle"};
+        bundle[o] = uint8_t(alpha * 255.0f + 0.5f);  // A R G B
+        bundle[o + 1] = bundle[o + 2] = bundle[o + 3] = level;
+      }
+    ++painted;
+  }
+  return painted;
 }
 
 // ---- The game's EA TRAX plate (0.5.1): data\Global.txd, texture "EATrax", 256 x 128 DXT3, tiled ----
@@ -825,7 +903,7 @@ std::unique_ptr<PlateArt> ReadPlate(rex::filesystem::HostPathDevice* device, con
   throw Fail{"no EATrax texture"};
 }
 
-constexpr int kPatchVersion = 8;  // 0.4.1: constants in walk order; four rows; Driver Details > Settings.
+constexpr int kPatchVersion = 10;  // 10: burnout_360_icons. 9: the Switch's buttons on the prompts. 0.4.1: constants in walk order; four rows; Driver Details > Settings.
                                   // 8 (0.5.2): MODS, CONFIGURATION, ACHIEVEMENTS, CONTROLS; no plugin rows
                                   // 0.5.1 (7): Driver Details > Settings has JUKEBOX and MODS too (its package moves).
                                   // 6 (0.5.1): Driver Details > Settings has the plugins' rows and MODS
@@ -966,6 +1044,11 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
   for (const Row& r : front_rows) stamp += " " + r.name + "=" + r.label;
   stamp += "\n";
   for (const Job& j : jobs) stamp += std::string(j.bundle) + " " + Identity(device, std::string("fe\\") + j.bundle) + "\n";
+  stamp += "buttons";  // another binding or layout of player 1: the prompts are painted again at the next start
+  if (Icons360()) stamp += " 360";
+  else
+    for (const auto& [icon, button] : SwitchIcons()) stamp += " " + icon + "=" + button;
+  stamp += "\n";
   // MP-B 0.3.0: the text table's swaps, with the multiplayer mod only.
   bool online_mod = false;
   for (const rex::filesystem::ModInfo& mod : rex::filesystem::ListMods())
@@ -1046,6 +1129,11 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
     }
     try {
       PatchMenu(data, *j.spec, *j.rows);
+      try {
+        if (!Icons360()) REXLOG_INFO("[menu] fe/{}: {} prompt icon(s) are the Switch's buttons", j.bundle, PaintButtons(data));
+      } catch (const Fail& f) {
+        REXLOG_WARN("[menu] fe/{}: its prompt icons stay the game's ({})", j.bundle, f.why);
+      }
     } catch (const Fail& f) {
       REXLOG_WARN("[menu] fe/{}: {}; its {} menu stays the game's", j.bundle, f.why, j.spec->package);
       if (std::filesystem::exists(root / "fe" / j.bundle, ec)) {
@@ -1103,7 +1191,11 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
 
 }  // namespace
 
-void Install() { rex::filesystem::SetGeneratedFiles(&MakeFiles); }
+void OnOptionsHotkey(int player);  // below
+void Install() {
+  rex::filesystem::SetGeneratedFiles(&MakeFiles);
+  rex::input::controls::SetOptionsHotkeyHook(&OnOptionsHotkey);
+}
 
 const ButtonAtlas* Buttons() { return g_buttons.load(); }
 const PlateArt* TraxPlate() { return g_plate.load(); }
@@ -1173,9 +1265,12 @@ REX_HOOK_RAW(sub_821EC580) {
       return;
     case mp::kControlsOption:
     case mp::kControlsFrontOption:
-      // 0.5.2: the players' button maps (the game menu's P1 to P4 tabs, the working ones since 0.1).
+      // 2026-12-19: the owner's CONTROLS screens (burnout_controls_page.cpp), one page for both of the game's menus (was
+      // the game menu's P1 to P4 tabs). The game's menu under it keeps its screen and its chosen row.
       REXLOG_INFO("[menu] CONTROLS chosen ({})", option == mp::kControlsFrontOption ? "Driver Details" : "Pause");
-      blur::RequestGameMenu(blur::GameMenuPage::kControls);
+      burnout::mod_pages::Open(burnout::mod_pages::Page::kControls, option == mp::kControlsFrontOption
+                                                                        ? burnout::mod_pages::From::kDriverDetails
+                                                                        : burnout::mod_pages::From::kPause);
       return;
     case mp::kAchievementsOption:
     case mp::kAchievementsFrontOption:
@@ -1319,6 +1414,59 @@ void DiagNode(uint8_t* base, uint32_t node, int depth, int max_depth, int* budge
 }
 }  // namespace
 bool FrontEndShown() { return g_front_end.load(std::memory_order_relaxed); }
+
+// ---- The Options menu hotkey (2026-12-19) ----
+// It goes the way the player's hands go: Start pauses the race, then the pause menu's own OPTIONS (option 2 on its
+// screen 0x21) is dispatched as its A does; Options is screen 0x24. Read on the PC, 2026-12-19: the screen's number
+// stays 0x21 after RESUME, so it does not say whether the race is paused; the byte at 0x829242D4 does. It was 0 from
+// the pause to the resume (Options included) at every one of 12 pauses, and 1 in the race, on the start card, in
+// the replay (paused too), the results and the front end.
+namespace {
+constexpr uint32_t kRunningFlag = 0x829242D4, kScreenRace = 0x1f, kScreenPause = 0x21, kOptionOptions = 2;
+std::atomic<int64_t> g_hotkey_ms{0};  // when the hotkey pressed Start (0: nothing waits)
+int64_t NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+bool Paused(uint8_t* base) { return *GuestHost(base, kRunningFlag) == 0; }
+bool MenuUp() { return burnout::mod_pages::IsOpen() || blur::GameMenuShown() || PopupUp(); }
+// Once a drawn frame of the game's menus. True: the pause menu the hotkey asked for is up, choose its OPTIONS now.
+bool OptionsHotkeyStep(uint8_t* base) {
+  static int64_t paused_ms = 0;
+  const int64_t asked = g_hotkey_ms.load(), now = NowMs();
+  if (!asked) return false;
+  if (MenuUp() || now - asked > 2500) {  // the game did not pause (a start card, a crash's camera)
+    REXLOG_INFO("[menu] options hotkey: the game did not pause, given up");
+    g_hotkey_ms.store(0);
+    paused_ms = 0;
+    return false;
+  }
+  if (!Paused(base) || CurrentScreen() != kScreenPause) {
+    paused_ms = 0;
+    return false;
+  }
+  if (!paused_ms) paused_ms = now;
+  if (now - paused_ms < 350) return false;  // the pause menu comes in first
+  g_hotkey_ms.store(0);
+  paused_ms = 0;
+  REXLOG_INFO("[menu] options hotkey: the pause menu's OPTIONS");
+  return true;
+}
+}  // namespace
+// On the thread that read the pad. The menus' draw hook does not run in a race without a menu (PC, 2026-12-19: a request
+// left for it was found at the replay), so Start is pressed here and the hook goes on from the pause menu.
+void OnOptionsHotkey(int player) {
+  uint8_t* base = g_guest_base.load(std::memory_order_relaxed);
+  if (!base) return;
+  const uint32_t screen = CurrentScreen();
+  // In a race that runs; a menu that is up (the pause menu too) keeps the controllers.
+  if (MenuUp() || Paused(base) || (screen != kScreenRace && screen != kScreenPause)) {
+    REXLOG_INFO("[menu] options hotkey (player {}): not in a running race (screen {:#x}), nothing done", player + 1, screen);
+    return;
+  }
+  REXLOG_INFO("[menu] options hotkey (player {}): pausing", player + 1);
+  g_hotkey_ms.store(NowMs());
+  rex::kernel::xam::InjectFirstControllerButtons(0x0010, 6);  // Start
+}
 }  // namespace burnout::menu_patch
 
 // While a page or the game menu opened from a row covers the screen, the game's menus are not drawn: only the paused
@@ -1379,12 +1527,19 @@ REX_HOOK_RAW(sub_82426FC0) {
           const PPCContext saved = ctx;
           ctx.r3.u64 = mp::g_screen_manager.load(std::memory_order_relaxed);
           ctx.r4.u64 = option;
-          sub_821EC580(ctx, base);
+          rex::ppc::CallGuest(&sub_821EC580, ctx, base);  // (a hook wraps it: tools/fixed_ctx_check.py wants none called plainly)
           ctx = saved;
         }
         }
       }
     }
+  }
+  if (mp::OptionsHotkeyStep(base)) {  // 2026-12-19: the Options menu hotkey
+    const PPCContext saved = ctx;
+    ctx.r3.u64 = mp::g_screen_manager.load(std::memory_order_relaxed);
+    ctx.r4.u64 = mp::kOptionOptions;
+    rex::ppc::CallGuest(&sub_821EC580, ctx, base);
+    ctx = saved;
   }
   static bool was_covering = false;
   {

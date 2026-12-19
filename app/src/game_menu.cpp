@@ -15,6 +15,7 @@
 #include <imgui.h>
 
 #include <rex/cvar.h>
+#include <rex/input/player_controls.h>  // burnout-nx (2026-12-19)
 #include <rex/logging.h>
 #include <rex/platform.h>
 #include <rex/runtime.h>
@@ -26,6 +27,7 @@
 #include <rex/ui/keybinds.h>
 #include <rex/ui/overlay/achievement_icon_cache.h>
 
+#include "renut_engine/gpu/overlay/sdk_context_scope.h"
 #include "burnout_mod_pages.h"  // burnout-nx 0.5.0: the one ACHIEVEMENTS screen
 #include "game_menu_fonts.h"
 #include "renut_engine/gpu/banjo_renut_tuning.h"  // port 540: MsaaPerMode / SmaaPerMode
@@ -432,6 +434,95 @@ inline const ThrottleText kThrottleText[blur::kMenuLanguages] = {
     {"右搖桿油門", "向右推右搖桿加速：推到底為全油門，推一半為一半油門。右搖桿不再控制鏡頭；ZR 仍為全油門。"},
 };
 
+// The user (2026-12-17): "Give an option in the in-game menu to edit the LFSG flow scale, and the resolution of the
+// generated frame for both handheld and docked invidually spereately": the three rows' text (renut_lsfg_flow,
+// renut_lsfg_height_handheld / _docked), in the menu's twelve languages.
+struct LsfgRowsText {
+  const char *flow, *flow_help, *full, *half, *quarter, *size, *size_help;
+};
+inline const LsfgRowsText kLsfgRowsText[blur::kMenuLanguages] = {
+    {"LSFG motion detail",
+     "How finely frame generation follows motion (its flow scale). Quarter: the lightest, the default. Half and Full "
+     "follow small and fast things better and cost more GPU work. Applies when this menu closes.",
+     "Full", "Half", "Quarter", "LSFG frame size",
+     "The size frame generation works at in this console mode. Smaller is less GPU work and a softer generated frame "
+     "(it is scaled up to the screen); the real frames are not changed. Never above the screen's own size. Applies "
+     "when this menu closes."},
+    {"Détail du mouvement LSFG",
+     "Finesse avec laquelle la génération d'images suit le mouvement (son échelle de flux). Quart : le plus léger, par "
+     "défaut. Moitié et Complet suivent mieux les objets petits ou rapides et demandent plus de travail au GPU. "
+     "Appliqué à la fermeture de ce menu.",
+     "Complet", "Moitié", "Quart", "Taille d'image LSFG",
+     "Taille à laquelle la génération d'images travaille dans ce mode de la console. Plus petit : moins de travail pour "
+     "le GPU et une image générée plus douce (elle est agrandie à l'écran) ; les images réelles ne changent pas. Jamais "
+     "au-dessus de la taille de l'écran. Appliqué à la fermeture de ce menu."},
+    {"LSFG-Bewegungsdetail",
+     "Wie fein die Zwischenbildberechnung Bewegung verfolgt (ihre Fluss-Skalierung). Viertel: am leichtesten, die "
+     "Voreinstellung. Halb und Voll folgen kleinen und schnellen Objekten besser und kosten mehr GPU-Arbeit. Gilt, "
+     "sobald dieses Menü geschlossen wird.",
+     "Voll", "Halb", "Viertel", "LSFG-Bildgröße",
+     "Die Größe, mit der die Zwischenbildberechnung in diesem Konsolenmodus arbeitet. Kleiner bedeutet weniger "
+     "GPU-Arbeit und ein weicheres erzeugtes Bild (es wird auf den Bildschirm hochskaliert); die echten Bilder bleiben "
+     "unverändert. Nie größer als der Bildschirm. Gilt, sobald dieses Menü geschlossen wird."},
+    {"Dettaglio del movimento LSFG",
+     "Con quale finezza la generazione di fotogrammi segue il movimento (la sua scala di flusso). Un quarto: la più "
+     "leggera, predefinita. Metà e Completa seguono meglio gli oggetti piccoli e veloci e richiedono più lavoro alla "
+     "GPU. Si applica alla chiusura di questo menu.",
+     "Completa", "Metà", "Un quarto", "Dimensione fotogramma LSFG",
+     "La dimensione a cui lavora la generazione di fotogrammi in questa modalità della console. Più piccola: meno lavoro "
+     "per la GPU e un fotogramma generato più morbido (viene ingrandito allo schermo); i fotogrammi reali non cambiano. "
+     "Mai oltre la dimensione dello schermo. Si applica alla chiusura di questo menu."},
+    {"Detalle de movimiento LSFG",
+     "Con qué finura la generación de fotogramas sigue el movimiento (su escala de flujo). Un cuarto: la más ligera, por "
+     "defecto. Mitad y Completa siguen mejor los objetos pequeños y rápidos y exigen más trabajo a la GPU. Se aplica al "
+     "cerrar este menú.",
+     "Completa", "Mitad", "Un cuarto", "Tamaño de fotograma LSFG",
+     "El tamaño al que trabaja la generación de fotogramas en este modo de la consola. Más pequeño: menos trabajo para "
+     "la GPU y un fotograma generado más suave (se amplía a la pantalla); los fotogramas reales no cambian. Nunca por "
+     "encima del tamaño de la pantalla. Se aplica al cerrar este menú."},
+    {"Szczegółowość ruchu LSFG",
+     "Jak dokładnie generowanie klatek śledzi ruch (skala przepływu). Ćwierć: najlżejsza, domyślna. Połowa i Pełna "
+     "lepiej śledzą małe i szybkie obiekty i wymagają więcej pracy GPU. Stosowane po zamknięciu tego menu.",
+     "Pełna", "Połowa", "Ćwierć", "Rozmiar klatki LSFG",
+     "Rozmiar, w jakim działa generowanie klatek w tym trybie konsoli. Mniejszy: mniej pracy GPU i bardziej miękka "
+     "wygenerowana klatka (jest skalowana do ekranu); prawdziwe klatki się nie zmieniają. Nigdy powyżej rozmiaru "
+     "ekranu. Stosowane po zamknięciu tego menu."},
+    {"Детализация движения LSFG",
+     "Насколько точно генерация кадров отслеживает движение (масштаб потока). Четверть: самый лёгкий вариант, по "
+     "умолчанию. Половина и Полная лучше отслеживают мелкие и быстрые объекты и требуют больше работы GPU. "
+     "Применяется при закрытии этого меню.",
+     "Полная", "Половина", "Четверть", "Размер кадра LSFG",
+     "Размер, в котором работает генерация кадров в этом режиме консоли. Меньше — меньше работы GPU и более мягкий "
+     "сгенерированный кадр (он растягивается до экрана); настоящие кадры не меняются. Не больше размера экрана. "
+     "Применяется при закрытии этого меню."},
+    {"Detalhe de movimento LSFG",
+     "Com que finura a geração de fotogramas segue o movimento (a sua escala de fluxo). Um quarto: a mais leve, "
+     "predefinida. Metade e Completa seguem melhor os objetos pequenos e rápidos e exigem mais trabalho da GPU. "
+     "Aplica-se ao fechar este menu.",
+     "Completa", "Metade", "Um quarto", "Tamanho do fotograma LSFG",
+     "O tamanho a que a geração de fotogramas trabalha neste modo da consola. Mais pequeno: menos trabalho da GPU e um "
+     "fotograma gerado mais suave (é ampliado para o ecrã); os fotogramas reais não mudam. Nunca acima do tamanho do "
+     "ecrã. Aplica-se ao fechar este menu."},
+    {"LSFG 動きの細かさ",
+     "フレーム生成が動きを追う細かさ（フロースケール）です。1/4：最も軽く、初期設定です。1/2 とフルは小さく速い物をよりよく追いますが、GPUの負荷が増えます。このメニューを閉じると適用されます。",
+     "フル", "1/2", "1/4", "LSFG フレームサイズ",
+     "この本体モードでフレーム生成が動作するサイズです。小さいほどGPUの負荷が減り、生成フレームはやわらかくなります（画面サイズに拡大されます）。実際のフレームは変わりません。画面のサイズを超えることはありません。このメニューを閉じると適用されます。"},
+    {"LSFG 움직임 세밀도",
+     "프레임 생성이 움직임을 얼마나 세밀하게 따라가는지(플로 스케일)입니다. 1/4: 가장 가볍고 기본값입니다. 1/2과 전체는 작고 빠른 물체를 더 잘 따라가지만 GPU "
+     "작업이 늘어납니다. 이 메뉴를 닫으면 적용됩니다.",
+     "전체", "1/2", "1/4", "LSFG 프레임 크기",
+     "이 본체 모드에서 프레임 생성이 작동하는 크기입니다. 작을수록 GPU 작업이 줄고 생성된 프레임이 더 부드러워집니다(화면 크기로 확대됨). 실제 프레임은 바뀌지 "
+     "않습니다. 화면 크기를 넘지 않습니다. 이 메뉴를 닫으면 적용됩니다."},
+    {"LSFG 运动细节",
+     "帧生成跟踪运动的精细程度（其光流比例）。四分之一：最轻，默认。二分之一和完整能更好地跟踪小而快的物体，但需要更多 GPU 工作。关闭此菜单后生效。",
+     "完整", "二分之一", "四分之一", "LSFG 帧尺寸",
+     "在此主机模式下帧生成工作的尺寸。越小 GPU 工作越少，生成的帧越柔和（会放大到屏幕）；真实帧不变。不会超过屏幕本身的尺寸。关闭此菜单后生效。"},
+    {"LSFG 動態細節",
+     "畫格生成追蹤動態的精細程度（其光流比例）。四分之一：最輕，預設。二分之一和完整能更好地追蹤小而快的物體，但需要更多 GPU 工作。關閉此選單後生效。",
+     "完整", "二分之一", "四分之一", "LSFG 畫格尺寸",
+     "在此主機模式下畫格生成運作的尺寸。越小 GPU 工作越少，生成的畫格越柔和（會放大到螢幕）；真實畫格不變。不會超過螢幕本身的尺寸。關閉此選單後生效。"},
+};
+
 // A row as two, one per console mode (the keys msaa_level_handheld / _docked, banjo_renut_smaa_handheld / _docked): each
 // its own value, both with the single row's default (the per-mode keys' defaults are the single keys'). Only when the
 // per-mode keys rule (banjo_renut_tuning.cpp: not for a config that sets only the single key, where the single row
@@ -526,8 +617,19 @@ std::vector<Setting> MakeSettings(const std::string& file) {
     add(T_AA_HANDHELD, "renut_aa_handheld", false, aa(), 1, Tr(H_AA_HANDHELD));
     add(T_AA_DOCKED, "renut_aa_docked", false, aa(), 1, Tr(H_AA_DOCKED));
     add(T_UPSCALE, "banjo_renut_upscale_filter", false,
-        {C("Nearest", "3", "3"), C("Bilinear", "0", "0"), C("FSR Full", "2", "2"), C("FSR Lite", "5", "5")}, 1,
+        {C("Nearest", "3", "3"), C("Bilinear", "0", "0"), C("FSR Full", "2", "2"), C("FSR Lite", "5", "5"),
+         C("MAKO", "6", "6")}, 1,  // the user (2026-12-18): MAKO Scaler
         Tr(H_UPSCALE));
+    // The user (2026-12-18, "add an option to change mako sharpness in the config"; "it doesn't need to be conditional"):
+    // renut_mako_sharpness, 0.0 to 1.0 in tenths (MAKO's 0.8 by default), live; in the file only when changed.
+    {
+      std::vector<Choice> sharp;
+      for (int t = 0; t <= 10; ++t) {
+        const std::string v = t == 10 ? "1.0" : "0." + std::to_string(t);
+        sharp.push_back(C(v, v, v));
+      }
+      add(T_MAKO_SHARP, "renut_mako_sharpness", false, std::move(sharp), 8, Tr(H_MAKO_SHARP), false);
+    }
   } else {
     add(T_SMAA, "banjo_renut_smaa", false, on_off(), 0, Tr(H_SMAA));
   }
@@ -539,6 +641,33 @@ std::vector<Setting> MakeSettings(const std::string& file) {
         {C("30 x2", "1", "1"), C("25 x2", "2", "2"), C("20 x2", "3", "3"), C(Tr(C_OFF), "0", "0")}, 3, Tr(H_LSFG));
     add(T_LSFGQ, "renut_lsfg_performance", false,
         {C(Tr(C_LSFG_PERF), "true", "true"), C(Tr(C_LSFG_QUAL), "false", "false")}, 0, Tr(H_LSFGQ));
+    // The user (2026-12-17): the flow scale, and the generated frame's size for each console mode on its own
+    // (kLsfgRowsText). The defaults are the keys' (quarter; the size renut_lsfg_max_height gives, 1280x720), and a
+    // row at its default writes no line, so a file that never had these keys keeps none until a player picks
+    // another value. All three are taken when the menu closes (frame generation pauses while it is open, and makes
+    // its generator anew for what it finds). Rows only where the build has the keys.
+    const int lang = g_lang >= 0 && g_lang < kMenuLanguages ? g_lang : 0;
+    const LsfgRowsText& lt = kLsfgRowsText[lang];
+    const ModeText& mode = kModeText[lang];
+    const auto row = [&](std::string label, const char* key, std::vector<Choice> choices, int def, const char* help) {
+      if (!rex::cvar::GetFlagInfo(key))
+        return;
+      Setting x;
+      x.label = std::move(label);
+      x.key = key;
+      x.choices = std::move(choices);
+      x.default_choice = def;
+      x.help = help;
+      x.always_in_file = false;
+      s.push_back(std::move(x));
+    };
+    row(lt.flow, "renut_lsfg_flow", {C(lt.full, "1", "1"), C(lt.half, "2", "2"), C(lt.quarter, "4", "4")}, 2, lt.flow_help);
+    row(std::string(lt.size) + " (" + mode.handheld + ")", "renut_lsfg_height_handheld",
+        {C("640x360", "360", "360"), C("960x540", "540", "540"), C("1280x720", "720", "720")}, 2, lt.size_help);
+    row(std::string(lt.size) + " (" + mode.docked + ")", "renut_lsfg_height_docked",
+        {C("640x360", "360", "360"), C("960x540", "540", "540"), C("1280x720", "720", "720"),
+         C("1920x1080", "1080", "1080")},
+        2, lt.size_help);
   }
   // katamari-nx (2026-11-24, the user: "Make sure 4xmsaa is on by default"): Katamari's default is 4x (its toml and
   // built-in settings), so the menu's reset gives 4x there; the base's default stays off (port 118).
@@ -571,9 +700,20 @@ std::vector<Setting> MakeSettings(const std::string& file) {
              "is kept in the settings file for the next start.";
     s.push_back(std::move(x));
   }
-  add(T_XBOXLAYOUT, "input_xbox_layout", false, on_off(), 0, Tr(H_XBOXLAYOUT));
-  add(T_SIDEWAYS, "input_joycon_sideways", false, on_off(), 0, Tr(H_SIDEWAYS));
-  add(T_SIDEWAYS_STICK, "input_joycon_sideways_stick", false, on_off(), 0, Tr(H_SIDEWAYS_STICK));
+  // burnout-nx (2026-12-19, the owner): the menus' prompts, the Xbox 360's buttons or the Switch's (burnout_menu_patch.h).
+  if (rex::cvar::GetFlagInfo("burnout_360_icons")) {
+    Setting x;
+    x.label = "360 Icons";
+    x.key = "burnout_360_icons";
+    x.choices = on_off();
+    x.default_choice = 0;
+    x.help = "On: the menus show the Xbox 360's button icons. Off: the Switch buttons you press. The game's own menus "
+             "change at the next start.";
+    s.push_back(std::move(x));
+  }
+  add(T_XBOXLAYOUT, "input_xbox_layout", false, on_off(), 1, Tr(H_XBOXLAYOUT));
+  add(T_SIDEWAYS, "input_joycon_sideways", false, on_off(), 1, Tr(H_SIDEWAYS));
+  add(T_SIDEWAYS_STICK, "input_joycon_sideways_stick", false, on_off(), 1, Tr(H_SIDEWAYS_STICK));
   // Port 540 (pgr3-nx): the right stick as the accelerator (input_right_stick_throttle; off by default; live). Only where
   // the key is defined (the Switch's input driver).
   if (rex::cvar::GetFlagInfo("input_right_stick_throttle")) {
@@ -687,6 +827,24 @@ std::string CurrentRaw(const Setting& s) {
     const int fps = BlurFrameCapNow();
     return fps <= 0 ? "Off" : std::to_string(fps);
   }
+  // The LSFG rows (2026-12-17): the value in force. A size key at 0 (never picked) follows renut_lsfg_max_height;
+  // the flow scale's 3 runs as 4.
+  if (s.key == "renut_lsfg_height_handheld" || s.key == "renut_lsfg_height_docked") {
+    const int lines = std::atoi(rex::cvar::GetFlagByName(s.key).c_str());
+    if (lines < 360 || lines > 1080)
+      return rex::cvar::GetFlagByName("renut_lsfg_max_height");
+  }
+  if (s.key == "renut_lsfg_flow" && rex::cvar::GetFlagByName(s.key) == "3")
+    return "4";
+  // The user (2026-12-18): MAKO's sharpness as its row writes it (a tenth, one decimal): the key's own text may be 0.800000.
+  if (s.key == "renut_mako_sharpness") {
+    const std::string raw = rex::cvar::GetFlagByName(s.key);
+    const double v = std::strtod(raw.c_str(), nullptr);
+    const long tenths = std::lround(v * 10.0);
+    if (tenths >= 0 && tenths <= 10 && std::fabs(v * 10.0 - double(tenths)) < 1e-6)
+      return tenths == 10 ? "1.0" : "0." + std::to_string(tenths);
+    return raw;  // another value: shown as it is (the row's custom text)
+  }
   return rex::cvar::GetFlagByName(s.key);
 }
 
@@ -723,6 +881,8 @@ std::vector<GameMenuDialog::Setting> GameMenuSettingsRows(int language_row, cons
 std::string GameMenuCurrentRaw(const GameMenuDialog::Setting& s) { return CurrentRaw(s); }
 
 // ---- Fonts ----------------------------------------------------------------------------------------------------------
+
+static std::vector<std::pair<float, ImFont*>> g_controls_fonts;  // ControlsFont
 
 void AddGameMenuFonts(ImFontAtlas* atlas) {
   if (!atlas)
@@ -822,6 +982,34 @@ void AddGameMenuFonts(ImFontAtlas* atlas) {
   g_font_small_text = add(sizes[2]);
   g_font_large = g_cjk_sizes_once ? g_font_small : add(sizes[1]);
   g_font_large_text = g_cjk_sizes_once ? g_font_small_text : add(sizes[3]);
+  // The CONTROLS screens: their texts' sizes for 720 and 1080 lines, the Latin letters only (about 0.3 Mpixel).
+  static const ImWchar kPlain[] = {0x0020, 0x007E, 0};
+  ImFontConfig plain;
+  plain.FontDataOwnedByAtlas = false;
+  plain.OversampleH = 2;
+  plain.OversampleV = 1;
+  g_controls_fonts.clear();
+  for (float px : {13.4f, 15.7f, 18.0f, 20.2f, 23.5f, 27.0f, 32.5f, 40.3f, 48.7f, 60.5f})
+    g_controls_fonts.emplace_back(px, atlas->AddFontFromMemoryTTF(const_cast<unsigned char*>(kMenuFontRoboto),
+                                                                  int(sizeof(kMenuFontRoboto)), px, &plain, kPlain));
+}
+
+bool GameMenuIsEnglish() { return g_lang <= 0; }
+
+ImFont* ControlsFont(float px) {
+  ImFont* best = nullptr;
+  float distance = 1e9f;
+  for (const auto& [size, font] : g_controls_fonts)
+    if (const float d = std::abs(size - px); font && d < distance) distance = d, best = font;
+  return best ? best : ImGui::GetFont();
+}
+
+bool WriteConfigKeys(const std::vector<ConfigKey>& keys) {
+  GameMenuDialog* menu = GameMenuDialog::Instance();
+  if (!menu) return false;
+  std::vector<FileEdit> edits;
+  for (const ConfigKey& k : keys) edits.push_back({k.key, k.toml.empty(), k.toml});
+  return UpdateConfigFile(menu->config_path(), edits);
 }
 
 // ---- The dialog -----------------------------------------------------------------------------------------------------
@@ -854,6 +1042,14 @@ std::vector<GameMenuDialog::Setting>* GameMenuDialog::ConfigBegin() {
 void GameMenuDialog::ConfigChange(size_t row, int step) {
   if (row < settings_.size())
     Change(settings_[row], step);
+}
+void GameMenuDialog::ConfigSet(size_t row, int choice) {
+  if (row >= settings_.size() || choice < 0 || choice >= int(settings_[row].choices.size())) return;
+  Setting& s = settings_[row];
+  if (s.value == choice) return;
+  s.value = choice;
+  s.dirty = true;
+  if (!s.apply_on_close) Apply(s);
 }
 void GameMenuDialog::ConfigEnd() {
   for (Setting& s : settings_)
@@ -1027,10 +1223,8 @@ void GameMenuDialog::Apply(Setting& s) {
   }
   if (!rex::cvar::SetFlagByName(s.key, c.raw))
     REXLOG_WARN("game menu: {} = {} not taken", s.key, c.raw);
-#if REX_PLATFORM_SWITCH
   if (s.key.rfind("input_p", 0) == 0)
-    rex::input::nx::RebuildButtonMaps();
-#endif
+    rex::input::controls::Rebuild();
 }
 
 void GameMenuDialog::Save() {
@@ -1085,6 +1279,7 @@ int GameMenuDialog::RowCount() const {
 }
 
 void GameMenuDialog::OnDraw(ImGuiIO& io) {
+  const SdkContextScope context;  // 2026-12-19: the PC build shows the menu too
   if (const int want = g_game_request.exchange(0)) {
     controls_only_ = want == int(GameMenuPage::kControls) + 1;
     tab_ = want == int(GameMenuPage::kAchievements) + 1 ? kAchievements : controls_only_ ? kP1 : kSettings;
@@ -1346,7 +1541,7 @@ void GameMenuDialog::DrawSettingsRows(std::vector<Setting>& rows, bool controls,
   const float value_x = width * 0.52f;
   const float value_w = width - value_x - pad;
   const float arrow_w = font * 1.6f;
-  const bool by_position = rex::cvar::GetFlagByName("input_xbox_layout") == "true";
+  const bool by_position = rex::input::controls::GetSettings(player).xbox_layout;
   int& selected = row_[tab_];
   for (size_t i = 0; i < rows.size(); ++i) {
     Setting& s = rows[i];
@@ -1440,8 +1635,20 @@ void GameMenuDialog::DrawAchievements() {
 namespace {
 // The footer's texts, in the menu's language.
 #define kNote Tr(F_NOTE)
-#define kKeysList Tr(F_KEYS)
-#define kKeysScroll Tr(F_KEYS_SCROLL)
+// 2026-12-19: with the buttons of the player's bindings in place of "L/R" and "+", as every menu's prompts.
+static std::string KeysText(const char* text) {
+  namespace ctl = rex::input::controls;
+  std::string s = text;
+  auto swap = [&s](const std::string& from, const std::string& to) {
+    if (const size_t at = s.rfind(from); from != to && at != std::string::npos) s.replace(at, from.size(), to);
+  };
+  const std::string start = ctl::MenuButton(ctl::Control::kStart);
+  swap("+", start == "PLUS" ? std::string("+") : start);
+  swap("L/R", ctl::MenuButton(ctl::Control::kLB) + "/" + ctl::MenuButton(ctl::Control::kRB));
+  return s;
+}
+#define kKeysList KeysText(Tr(F_KEYS)).c_str()
+#define kKeysScroll KeysText(Tr(F_KEYS_SCROLL)).c_str()
 }  // namespace
 
 // The chosen row's help (and whether it is the four-core warning).
@@ -1494,7 +1701,8 @@ void GameMenuDialog::DrawFooter(float height) {
     dl->AddText(g_text_font, g_text_size, ImVec2(p.x + font * 0.3f, p.y + font * 0.45f),
                 U32(warning ? kWarn : kTextDim), help->c_str(), nullptr, width - font * 0.6f);
   // The * note and the buttons, at the bottom.
-  const char* keys = tab_ == kAchievements ? kKeysScroll : kKeysList;
+  const std::string keys_text = KeysText(tab_ == kAchievements ? Tr(F_KEYS_SCROLL) : Tr(F_KEYS));
+  const char* keys = keys_text.c_str();
   const bool note = tab_ == kSettings;
   const bool one_line = TextSize(kNote).x + TextSize(kKeysList).x + font * 1.5f <= width;
   const float keys_y = p.y + height - line + (line - g_text_size) * 0.5f;

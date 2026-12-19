@@ -46,6 +46,14 @@ namespace blur {
 void AddGameMenuFonts(ImFontAtlas* atlas);
 // burnout-nx (2026-11-30): the menu's font and its size for this display (the mod pages draw with it).
 ImFont* GameMenuFont(const ImGuiIO& io, float* size);
+// burnout-nx (2026-12-19): the CONTROLS screens' font (Roboto), the baked size nearest to `px` pixels.
+ImFont* ControlsFont(float px);
+// burnout-nx (2026-12-19): keys written to the player's file as the menu writes its own (a value as the file has it:
+// true, "L, R"; empty: the key's line is taken out). False when the file could not be written.
+struct ConfigKey {
+  std::string key, toml;
+};
+bool WriteConfigKeys(const std::vector<ConfigKey>& keys);
 
 // burnout-nx (2026-11-30, 0.4.1): the game's own menus open this one on a tab (their EXTERNAL SETTINGS and
 // ACHIEVEMENTS rows). Any thread; it opens at the next frame, or changes tab when already open. Opened this way, B
@@ -77,8 +85,10 @@ class GameMenuDialog : public rex::ui::ImGuiDialog {
   std::vector<Setting>* ConfigBegin();
   std::vector<Setting>* ConfigRows() { return loaded_ ? &settings_ : nullptr; }  // as they are (each frame)
   void ConfigChange(size_t row, int step);
+  void ConfigSet(size_t row, int choice);  // 2026-12-19: one choice by its number (the page's reset)
   void ConfigEnd();
   static GameMenuDialog* Instance();
+  const std::filesystem::path& config_path() const { return config_path_; }  // the player's file (WriteConfigKeys)
 
   // One choice of a setting: its text, its value as the key takes it (SetFlagByName) and as the file writes it.
   struct Choice {
@@ -152,6 +162,7 @@ using GameMenuRowsHook = void (*)(std::vector<GameMenuDialog::Setting>& settings
 void SetGameMenuRows(GameMenuRowsHook hook);
 // The menu's own text (game_menu_text.h's MenuText ids: On, Off, System ...) in the menu's language.
 const char* GameMenuText(int id);
+bool GameMenuIsEnglish();  // the menu's own language is English
 // The Settings tab's rows as the menu makes them in a language row (game hook included), for a check without the UI.
 std::vector<GameMenuDialog::Setting> GameMenuSettingsRows(int language_row, const std::string& file);
 // The value the menu shows for a row's key now (as the row's choices' raw values are written).

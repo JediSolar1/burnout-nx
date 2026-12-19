@@ -14,6 +14,11 @@
 // are the game's own button icons (its Buttons texture, burnout_menu_patch.cpp), plain drawn buttons without it.
 #include "burnout_mod_pages.h"
 
+#include "renut_engine/gpu/overlay/sdk_context_scope.h"
+#include <rex/input/player_controls.h>
+#include <rex/platform.h>
+#include "burnout_controls_page.h"  // 2026-12-19: the CONTROLS screens
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -129,7 +134,7 @@ const char* const kConfigKeys[] = {"language", "frame_cap", "banjo_renut_render_
                                    // (Nearest / Bilinear / FSR Full / FSR Lite), frame generation and its network.
                                    "renut_aa_handheld", "renut_aa_docked", "banjo_renut_upscale_filter",
                                    "renut_lsfg_mode", "renut_lsfg_performance",
-                                   "msaa_level", "four_core_mode", "banjo_show_fps"};
+                                   "msaa_level", "four_core_mode", "banjo_show_fps", "burnout_360_icons"};
 // The concept's names for them (upper case, as the game's menus).
 const char* ConfigLabel(const std::string& key, const std::string& fallback) {
   static const std::pair<const char*, const char*> kNames[] = {
@@ -142,10 +147,69 @@ const char* ConfigLabel(const std::string& key, const std::string& fallback) {
       {"renut_aa_handheld", "HANDHELD ANTI-ALIASING"}, {"renut_aa_docked", "DOCKED ANTI-ALIASING"},
       {"banjo_renut_upscale_filter", "UPSCALE FILTER"}, {"renut_lsfg_mode", "FRAME GENERATION (LSFG)"},
       {"renut_lsfg_performance", "FRAME GENERATION MODEL"},
-      {"banjo_show_fps", "FPS COUNTER"}};
+      {"banjo_show_fps", "FPS COUNTER"}, {"burnout_360_icons", "360 ICONS"}};
   for (const auto& [k, n] : kNames)
     if (key == k) return n;
   return fallback.c_str();
+}
+
+// 2026-12-19 (the owner: "simple details below descriptions for what each option does ... how it affects performance,
+// whats best for performance, quality and whats default"): in plain words, for each row. The values are the keys' own
+// (as GameMenuDialog::Choice::raw). `def` is what this game ships with (app/burnout_switch*.toml, else the key's own
+// default), which is not always the base menu's default_choice. Empty: no such line.
+struct ConfigInfo {
+  const char *key, *what, *speed;
+  const char *fastest, *best, *def;
+};
+const ConfigInfo* FindConfigInfo(const std::string& key) {
+  static const ConfigInfo kInfo[] = {
+      {"language", "The game's language. System uses the language of your Switch.", "No effect.", "", "", "System"},
+      {"frame_cap", "The most frames per second the game may show.",
+       "A cap does not make the game faster. A low cap can feel steadier.", "Off", "", "Off"},
+      {"banjo_renut_render_height_handheld",
+       "Size of the 3D picture in handheld mode. Used while handheld dynamic resolution is off.",
+       "Lower is faster but blurrier.", "540", "720", "720"},
+      {"banjo_renut_dynamic_resolution_handheld",
+       "Makes the 3D picture smaller for a moment when the game gets busy.",
+       "On is steadier but can look blurrier.", "true", "false", "false"},
+      {"banjo_renut_render_height_docked",
+       "Size of the 3D picture on the TV. Used while docked dynamic resolution is off.",
+       "Lower is faster but blurrier.", "720", "1080", "720"},
+      {"banjo_renut_dynamic_resolution_docked",
+       "Lets the 3D picture change size on the TV, always near full size.",
+       "On is sharper but slower than the fixed 1280x720.", "false", "true", "false"},
+      {"ssasr_brightness", "Makes the picture darker or brighter. 0 is the game's own look.", "No effect.", "", "", "0"},
+      {"renut_aa_handheld", "Smooths jagged edges in handheld mode.",
+       "SMAA costs the most, FXAA costs less, Off is free.", "Off", "SMAA", "SMAA"},
+      {"renut_aa_docked", "Smooths jagged edges on the TV.", "SMAA costs the most, FXAA costs less, Off is free.", "Off",
+       "SMAA", "SMAA"},
+      {"banjo_renut_smaa", "Smooths jagged edges.", "On costs a little speed.", "false", "true", "true"},
+      {"banjo_renut_upscale_filter", "How a small 3D picture is stretched to fill the screen.",
+       "Only matters when the resolution is lower than the screen. FSR Full costs the most.", "3", "2", "0"},
+      {"renut_lsfg_mode",
+       "Adds generated frames between the real ones, so motion looks smoother. Needs files from your own copy of "
+       "Lossless Scaling.",
+       "Costs speed, and the controls react a little later.", "0", "1", "0"},
+      {"renut_lsfg_performance", "How carefully the generated frames are made. Only used with frame generation.",
+       "Quality costs more speed.", "true", "false", "true"},
+      {"msaa_level", "The game's own edge smoothing.", "Higher is smoother but slower.", "1", "4", "1"},
+      {"four_core_mode", "Lets the game use all four processor cores when started from its Home Menu icon.",
+       "On is much faster. Leave it on.", "true", "", "true"},
+      {"banjo_show_fps", "Shows the frames per second in the top left corner.", "Almost no effect.", "", "", "true"},
+      {"burnout_360_icons",
+       "On shows Xbox 360 button icons in the menus. Off shows the Switch buttons you press. The game's own menus change "
+       "at the next start.",
+       "No effect.", "", "", "true"},
+  };
+  for (const ConfigInfo& i : kInfo)
+    if (key == i.key) return &i;
+  return nullptr;
+}
+// The choice of a row with this value, or -1.
+int ChoiceOf(const blur::GameMenuDialog::Setting& st, const std::string& raw) {
+  for (size_t i = 0; i < st.choices.size(); ++i)
+    if (st.choices[i].raw == raw) return int(i);
+  return -1;
 }
 
 ImGuiKey ButtonKey(const std::string& name) {
@@ -200,6 +264,10 @@ bool Pressed(ImGuiKey a, ImGuiKey b = ImGuiKey_None, bool repeat = true) {
   return press(a) || (b != ImGuiKey_None && press(b));
 }
 bool AnyDown() {
+#if !REX_PLATFORM_SWITCH
+  rex::input::controls::PublishTestPad();
+  if (rex::input::controls::PadHeld(0)) return true;  // the PC's test pad (input_live_file)
+#endif
   for (ImGuiKey k : {ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceRight, ImGuiKey_GamepadFaceUp,
                      ImGuiKey_GamepadFaceLeft, ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadDpadDown,
                      ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadStart, ImGuiKey_GamepadL2,
@@ -207,6 +275,30 @@ bool AnyDown() {
     if (ImGui::IsKeyDown(k)) return true;
   return false;
 }
+
+#if !REX_PLATFORM_SWITCH
+// The PC's test pad (input_live_file) as the window's pad, by the same rule as the Switch's (switch_imgui_input.h).
+void FeedTestPad(ImGuiIO& io) {
+  namespace ctl = rex::input::controls;
+  static ctl::MenuPad pad;
+  static uint32_t was = 0;
+  static const bool on = !rex::cvar::GetFlagByName("input_live_file").empty();
+  if (!on) return;
+  io.BackendFlags |= ImGuiBackendFlags_HasGamepad;  // without it ImGui lets go of every gamepad key each frame
+  ctl::PublishTestPad();
+  const uint32_t now = pad.Update(ctl::PadHeld(0), ctl::MenuMap(ctl::ActivePlayer()));
+  static constexpr std::pair<ctl::Control, ImGuiKey> kKeys[] = {
+      {ctl::Control::kA, ImGuiKey_GamepadFaceDown},   {ctl::Control::kB, ImGuiKey_GamepadFaceRight},
+      {ctl::Control::kX, ImGuiKey_GamepadFaceLeft},   {ctl::Control::kY, ImGuiKey_GamepadFaceUp},
+      {ctl::Control::kLB, ImGuiKey_GamepadL1},        {ctl::Control::kRB, ImGuiKey_GamepadR1},
+      {ctl::Control::kLT, ImGuiKey_GamepadL2},        {ctl::Control::kUp, ImGuiKey_GamepadDpadUp},
+      {ctl::Control::kDown, ImGuiKey_GamepadDpadDown}, {ctl::Control::kLeft, ImGuiKey_GamepadDpadLeft},
+      {ctl::Control::kRight, ImGuiKey_GamepadDpadRight}};
+  for (const auto& [control, key] : kKeys)
+    if (const uint32_t bit = 1u << uint32_t(control); (now ^ was) & bit) io.AddKeyEvent(key, (now & bit) != 0);
+  was = now;
+}
+#endif
 
 std::string Upper(std::string s) {
   for (char& c : s)
@@ -280,6 +372,9 @@ void Chevrons(ImDrawList* dl, ImVec2 a, ImVec2 b) {
 // The game's button icon `name` (A, B, LT ...) with its top left at `at`, `h` high: its width, 0 when there is none.
 ImTextureID g_icons = ImTextureID{};
 float GameIcon(ImDrawList* dl, const char* name, ImVec2 at, float h) {
+  // 2026-12-19 (the owner: the menus' buttons follow the bindings "and display as such following the switch's controller
+  // layout"): the Switch button that presses it now; the game's own icon only for what has none (the D-pad).
+  if (const float w = burnout::controls_page::PromptGlyph(dl, name, at, h)) return w;
   const auto* atlas = burnout::menu_patch::Buttons();
   if (!atlas || !g_icons) return 0.0f;
   auto it = atlas->icons.find(name);
@@ -292,6 +387,7 @@ float GameIcon(ImDrawList* dl, const char* name, ImVec2 at, float h) {
 
 // The room a prompt takes (Prompt below returns the same).
 float PromptWidth(ImFont* font, float size, const char* button, const char* action) {
+  if (burnout::controls_page::HasPromptGlyph(button)) return size * 1.5f + 14.0f + TextW(font, size, action) + 28.0f;
   const auto* atlas = burnout::menu_patch::Buttons();
   if (atlas && g_icons) {
     auto it = atlas->icons.find(button);
@@ -310,6 +406,10 @@ float Prompt(ImDrawList* dl, ImFont* font, float size, ImVec2 at, const char* bu
   }
   const float r = size * 0.55f;
   const ImVec2 c(at.x + r, at.y + size * 0.55f);
+  std::string named = burnout::menu_patch::Icons360()
+                          ? std::string()
+                          : rex::input::controls::MenuButton(rex::input::controls::ControlByXboxName(button));
+  if (!named.empty()) button = named.c_str();
   dl->AddCircleFilled(c, r, IM_COL32(40, 40, 40, 255));
   dl->AddCircle(c, r, kWhite, 0, 2.0f);
   const float bw = TextW(font, size * 0.8f, button);
@@ -318,7 +418,7 @@ float Prompt(ImDrawList* dl, ImFont* font, float size, ImVec2 at, const char* bu
   return 2.0f * r + 14.0f + TextW(font, size, action) + 28.0f;
 }
 
-// `text` in lines no wider than `max_w`, `max_lines` at most (the last takes what is left; ItalicText shortens it).
+// `text` in lines no wider than `max_w`, `max_lines` at most (a text that needs more ends in "...").
 std::vector<std::string> WrapLines(ImFont* font, float size, const std::string& text, float max_w, size_t max_lines) {
   std::vector<std::string> lines;
   std::string line;
@@ -330,11 +430,17 @@ std::vector<std::string> WrapLines(ImFont* font, float size, const std::string& 
     at = end + 1;
     if (word.empty()) continue;
     const std::string tried = line.empty() ? word : line + " " + word;
-    if (!line.empty() && lines.size() + 1 < max_lines && TextW(font, size, tried) > max_w) {
+    if (TextW(font, size, tried) <= max_w || (line.empty() && lines.size() + 1 < max_lines)) {
+      line = tried;
+    } else if (lines.size() + 1 < max_lines) {
       lines.push_back(line);
       line = word;
-    } else {
+    } else {  // 2026-12-19: the last line ends in "..." inside the room (all the rest went on it, off the screen)
       line = tried;
+      while (!line.empty() && TextW(font, size, line + "...") > max_w) line.pop_back();
+      while (!line.empty() && line.back() == ' ') line.pop_back();
+      line += "...";
+      break;
     }
   }
   if (!line.empty()) lines.push_back(line);
@@ -913,6 +1019,8 @@ struct ModPagesDialog::State {
   std::vector<ArtTexture> art;
   // 0.5.2: CONFIGURATION: indexes into the game menu's Settings rows
   std::vector<size_t> cfg;
+  int cfg_ask = 0;             // the question before the reset: 1 on Cancel, 2 on Reset, 0 not asked
+  bool cfg_was_reset = false;  // the reset was done (its note, until another row is chosen)
   int cfg_scroll = 0;
   // MP-B 0.3.1
   bool inject_back = false;         // the page closed for the game's own Back: pressed for the game once it is closed
@@ -952,6 +1060,8 @@ bool ModPagesDialog::WantsFrame() const {
 }
 
 void ModPagesDialog::OnDraw(ImGuiIO& io) {
+  const SdkContextScope context;  // 2026-12-19: the PC build shows the pages too
+  burnout::controls_page::LoadArt(immediate_drawer_ ? immediate_drawer_() : nullptr);
   State& s = *s_;
   if (!s.test_opened && ImGui::GetTime() > double(REXCVAR_GET(mod_pages_test_open_at))) {  // mod_pages_test_open
     s.test_opened = true;
@@ -959,7 +1069,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     if (test == "mods") Open(Page::kMods, From::kDriverDetails);
     else if (test == "achievements") OpenAchievements(From::kDriverDetails);
     else if (test == "config") Open(Page::kConfig, From::kDriverDetails);
-    else if (test == "controls") blur::RequestGameMenu(blur::GameMenuPage::kControls);
+    else if (test == "controls") Open(Page::kControls, From::kDriverDetails);
     else if (!test.empty()) OpenPlugin(test, test, From::kDriverDetails);
   }
   // MP-B 0.3.1 (emulator run emu_mpb031_b): IsOpen() is the request OR the open flag, and the request was taken
@@ -994,6 +1104,8 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     if (s.page == Page::kMods) s.mods = rex::filesystem::ListMods();
     if (s.page == Page::kConfig) {
       s.cfg.clear();
+      s.cfg_ask = 0;
+      s.cfg_was_reset = false;
       s.cfg_scroll = 0;
       if (auto* menu = blur::GameMenuDialog::Instance())
         if (auto* rows = menu->ConfigBegin())
@@ -1002,6 +1114,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
               if ((*rows)[i].key == key) s.cfg.push_back(i);
     }
     s.from = From(g_request_from.load());
+    if (s.page == Page::kControls) burnout::controls_page::Open();
     if (s.page == Page::kOptions) s.row = s.hub_row;
     else if (s.page == Page::kPlugin && !s.hub_return) s.hub = false;  // a page opened by anything else ends OPTIONS
     if (s.page == Page::kAchievements) {
@@ -1015,6 +1128,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
                                      : s.page == Page::kAchievements ? std::string("ACHIEVEMENTS")
                                      : s.page == Page::kOptions ? std::string("OPTIONS")
                                      : s.page == Page::kNotice ? std::string("a notice")
+                                     : s.page == Page::kControls ? std::string("CONTROLS")
                                      : s.page == Page::kConfig ? "CONFIGURATION (" + std::to_string(s.cfg.size()) + " rows)"
                                                                : std::string("MODS"));
   }
@@ -1090,6 +1204,9 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     }
   }
   if (s.phase == State::Phase::kClosed) return;
+#if !REX_PLATFORM_SWITCH
+  FeedTestPad(io);
+#endif
   if (s.phase == State::Phase::kClosing) {
     if (!AnyDown()) {  // the game gets its pad back once every button is up (the B that closed the page too)
       if (s.hub && s.hub_return && g_request.load() == 0) {  // MP-B 0.3.2: one level up: back to OPTIONS, its row chosen
@@ -1176,6 +1293,29 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoInputs |
                    ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
   ImDrawList* dl = ImGui::GetWindowDrawList();
+  if (s.page == Page::kControls) {  // 2026-12-19: the CONTROLS screens draw everything themselves
+    burnout::controls_page::Keys keys;
+    const bool active = s.phase == State::Phase::kOpen;
+    if (active) {
+      keys.up = Pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_UpArrow) || Pressed(ImGuiKey_GamepadLStickUp);
+      keys.down = Pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_DownArrow) || Pressed(ImGuiKey_GamepadLStickDown);
+      keys.left = Pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow, false) || Pressed(ImGuiKey_GamepadLStickLeft, ImGuiKey_None, false);
+      keys.right = Pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_RightArrow, false) || Pressed(ImGuiKey_GamepadLStickRight, ImGuiKey_None, false);
+      const bool swapped = io.ConfigNavSwapGamepadButtons;  // the navigation's accept and back, as the other pages'
+      keys.confirm = Pressed(g_test_key || !swapped ? ImGuiKey_GamepadFaceDown : ImGuiKey_GamepadFaceRight, ImGuiKey_Enter, false);
+      keys.back = Pressed(g_test_key || !swapped ? ImGuiKey_GamepadFaceRight : ImGuiKey_GamepadFaceDown, ImGuiKey_Escape, false);
+      keys.previous = Pressed(ImGuiKey_GamepadL1, ImGuiKey_PageUp, false);
+      keys.next = Pressed(ImGuiKey_GamepadR1, ImGuiKey_PageDown, false);
+    }
+    if (!burnout::controls_page::Draw(io, dl, immediate_drawer_ ? immediate_drawer_() : nullptr, keys, active)) {
+      burnout::controls_page::Close();
+      REXLOG_INFO("[pages] CONTROLS closed");
+      s.phase = State::Phase::kClosing;
+    }
+    ImGui::End();
+    g_test_key = 0;
+    return;
+  }
   dl->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 150));  // the game's picture, dimmed
 
   // ---- The title: the hazard strip, PAUSED, [JUKEBOX] / [MODS] ----
@@ -1284,7 +1424,8 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         s.hub_row = s.row;
         REXLOG_INFO("[pages] OPTIONS: {}", it.text);
         if (it.kind == 4) {
-          blur::RequestGameMenu(blur::GameMenuPage::kControls);  // its own menu, over this one; B there closes it alone
+          s.hub_return = true;
+          Open(Page::kControls, s.from);
         } else if (it.kind == 5 || it.kind == 6) {
           s.hub = false;
           s.hold_until_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2217,8 +2358,30 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     // ---- 0.5.2: CONFIGURATION (concept 04): the game menu's Settings rows that apply here, and FPS COUNTER ----
     blur::GameMenuDialog* menu = blur::GameMenuDialog::Instance();
     std::vector<blur::GameMenuDialog::Setting>* all = menu ? menu->ConfigRows() : nullptr;
-    const int rows = all ? int(s.cfg.size()) : 0;
-    if (open) {
+    const int settings = all ? int(s.cfg.size()) : 0;
+    const int rows = settings ? settings + 1 : 0;  // 2026-12-19: the last row resets them all
+    if (open && s.cfg_ask) {
+      const bool side = Pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow) || Pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_RightArrow) ||
+                        Pressed(ImGuiKey_GamepadLStickLeft) || Pressed(ImGuiKey_GamepadLStickRight);
+      if (Pressed(back, ImGuiKey_Escape, false)) {
+        s.cfg_ask = 0;
+      } else if (Pressed(confirm, ImGuiKey_Enter, false)) {
+        if (s.cfg_ask == 2) {
+          int changed = 0;
+          for (const size_t at : s.cfg)
+            if (const ConfigInfo* info = FindConfigInfo((*all)[at].key))
+              if (const int def = ChoiceOf((*all)[at], info->def); def >= 0 && def != (*all)[at].value) {
+                menu->ConfigSet(at, def);
+                ++changed;
+              }
+          s.cfg_was_reset = true;
+          REXLOG_INFO("[pages] CONFIGURATION: all settings reset to default ({} changed)", changed);
+        }
+        s.cfg_ask = 0;
+      } else if (side) {
+        s.cfg_ask = 3 - s.cfg_ask;
+      }
+    } else if (open) {
       if (Pressed(back, ImGuiKey_Escape, false)) {
         if (menu) menu->ConfigEnd();  // the heavy ones taken, the player's file written (changed keys only)
         s.phase = State::Phase::kClosing;
@@ -2230,10 +2393,13 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         if (Pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_UpArrow) || Pressed(ImGuiKey_GamepadLStickUp)) s.row = (s.row + rows - 1) % rows;
         if (Pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_DownArrow) || Pressed(ImGuiKey_GamepadLStickDown)) s.row = (s.row + 1) % rows;
         s.row = std::clamp(s.row, 0, rows - 1);
+        if (s.row != settings) s.cfg_was_reset = false;
         int step = 0;
         if (Pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_RightArrow) || Pressed(confirm, ImGuiKey_Enter, false)) step = 1;
         else if (Pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow)) step = -1;
-        if (step) {
+        if (s.row == settings) {
+          if (Pressed(confirm, ImGuiKey_Enter, false)) s.cfg_ask = 1;
+        } else if (step) {
           const size_t at = s.cfg[size_t(s.row)];
           menu->ConfigChange(at, step);
           const auto& st = (*all)[at];
@@ -2250,7 +2416,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     dl->AddRect(ImVec2(rx0, top), ImVec2(rx1, bottom), kYellow, 10 * u, 0, 2.5f * u);
     if (!rows)
       ItalicText(dl, font, mid, ImVec2(lx0 + 30 * u, top + 20 * u), kGrey, "THE SETTINGS ARE NOT AVAILABLE");
-    const float crow = std::min(mid * 1.62f, (bottom - top - 24 * u) / float(std::max(1, std::min(rows, 11))));
+    const float crow = std::min(mid * 1.62f, (bottom - top - 24 * u) / float(std::max(1, std::min(rows, 12))));
     const int visible = std::max(1, int((bottom - top - 24 * u) / crow));
     if (s.row < s.cfg_scroll) s.cfg_scroll = s.row;
     if (s.row >= s.cfg_scroll + visible) s.cfg_scroll = s.row - visible + 1;
@@ -2258,7 +2424,6 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     const float val_c = lx0 + (lx1 - lx0) * 0.78f;  // the values' centre
     bool restart_rows = false;
     for (int i = s.cfg_scroll; i < std::min(rows, s.cfg_scroll + visible); ++i) {
-      const auto& st = (*all)[s.cfg[size_t(i)]];
       const float y = top + 12 * u + float(i - s.cfg_scroll) * crow;
       const bool chosen = i == s.row;
       if (chosen)
@@ -2268,6 +2433,11 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         dl->AddLine(ImVec2(lx0 + 20 * u, y + crow - 2 * u), ImVec2(lx1 - 20 * u, y + crow - 2 * u), IM_COL32(246, 186, 18, 90), 1.0f * u);
       const ImU32 col = chosen ? kCardInk : kWhite;
       const float ty = y + (crow - mid) * 0.45f;
+      if (i == settings) {
+        ItalicText(dl, font, mid, ImVec2(lx0 + 34 * u, ty), chosen ? kCardInk : kYellow, "RESET ALL TO DEFAULT");
+        continue;
+      }
+      const auto& st = (*all)[s.cfg[size_t(i)]];
       ItalicText(dl, font, mid, ImVec2(lx0 + 34 * u, ty), col, ConfigLabel(st.key, Upper(st.label)), val_c - lx0 - 160 * u);
       std::string value = st.value >= 0 && st.value < int(st.choices.size()) ? Upper(st.choices[size_t(st.value)].label)
                                                                            : Upper(st.custom);
@@ -2285,25 +2455,88 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       const float t0 = float(s.cfg_scroll) / float(rows), t1 = float(s.cfg_scroll + visible) / float(rows);
       dl->AddRectFilled(ImVec2(lx1 - 10 * u, b0 + (b1 - b0) * t0), ImVec2(lx1 - 5 * u, b0 + (b1 - b0) * t1), kYellow);
     }
-    // The description of the chosen row.
+    // The chosen row: its description, what it does to the speed, the best choices and the default. Laid out first; text
+    // that would be taller than the panel is made smaller, never drawn past it.
     if (rows) {
-      const auto& st = (*all)[s.cfg[size_t(s.row)]];
-      const float hx = rx0 + 28 * u;
-      float hy = top + 22 * u;
-      ItalicText(dl, font, big * 0.95f, ImVec2(hx, hy), kWhite, ConfigLabel(st.key, Upper(st.label)), rx1 - hx - 30 * u);
-      hy += big * 0.95f + 8 * u;
-      dl->AddQuadFilled(ImVec2(hx, hy), ImVec2(rx1 - 26 * u, hy - 2 * u), ImVec2(rx1 - 28 * u, hy + 3 * u), ImVec2(hx, hy + 5 * u), kYellow);
-      hy += 20 * u;
-      const float ts = small_sz * 0.95f;
-      for (const auto& line : WrapLines(font, ts, st.help, rx1 - hx - 40 * u, 9)) {
-        dl->AddText(font, ts, ImVec2(hx, hy), kWhite, line.c_str());
-        hy += ts * 1.3f;
+      const bool reset = s.row == settings;
+      const auto* st = reset ? nullptr : &(*all)[s.cfg[size_t(s.row)]];
+      const ConfigInfo* info = st ? FindConfigInfo(st->key) : nullptr;
+      const float hx = rx0 + 26 * u, room = rx1 - 22 * u - hx;
+      auto label_of = [&](const char* raw) {
+        const int at = raw && raw[0] ? ChoiceOf(*st, raw) : -1;
+        return at >= 0 ? Upper(st->choices[size_t(at)].label) : std::string();
+      };
+      auto layout = [&](float ts, bool draw) {
+        float hy = top + 20 * u;
+        auto text = [&](const std::string& t, float size_, ImU32 col, bool italic, size_t max) {
+          for (const auto& line : WrapLines(font, size_, t, room - 6 * u, max)) {
+            if (draw && italic) ItalicText(dl, font, size_, ImVec2(hx, hy), col, line);
+            else if (draw) dl->AddText(font, size_, ImVec2(hx, hy), col, line.c_str());
+            hy += size_ * 1.28f;
+          }
+        };
+        text(reset ? std::string("RESET ALL TO DEFAULT") : std::string(ConfigLabel(st->key, Upper(st->label))), ts * 1.45f, kWhite, true, 3);  // three lines: the Switch's font is wide
+        if (draw)
+          dl->AddQuadFilled(ImVec2(hx, hy + 2 * u), ImVec2(hx + room, hy), ImVec2(hx + room - 2 * u, hy + 4 * u), ImVec2(hx, hy + 6 * u), kYellow);
+        hy += 18 * u;
+        if (reset) {
+          text("Puts every setting on this page back to its default. Your controls, saves and mods stay as they are.", ts, kWhite, false, 8);
+          if (s.cfg_was_reset) {
+            hy += ts * 0.7f;
+            text("DONE: ALL SETTINGS ARE DEFAULT", ts, kYellow, true, 2);
+          }
+          return hy;
+        }
+        // (the simple words are English; a menu in another language keeps its own description)
+        const bool english = blur::GameMenuIsEnglish();
+        text(info && english ? std::string(info->what) : st->help, ts, kWhite, false, 12);
+        if (info) {
+          hy += ts * 0.6f;
+          text("PERFORMANCE", ts * 0.92f, kYellow, true, 1);
+          text(info->speed, ts, kWhite, false, 5);
+          const std::pair<const char*, std::string> lines[] = {{"FASTEST", label_of(info->fastest)},
+                                                               {st->key == "renut_lsfg_mode" ? "SMOOTHEST" : "BEST LOOKING", label_of(info->best)},
+                                                               {"DEFAULT", label_of(info->def)}};
+          hy += ts * 0.6f;
+          for (const auto& [name, value] : lines) {
+            if (value.empty()) continue;
+            if (draw) {
+              dl->AddLine(ImVec2(hx, hy - ts * 0.18f), ImVec2(hx + room, hy - ts * 0.18f), IM_COL32(246, 186, 18, 70), 1.0f * u);
+              ItalicText(dl, font, ts, ImVec2(hx, hy), kYellow, name);
+              ItalicText(dl, font, ts, ImVec2(hx + room - TextW(font, ts, value) - 6 * u, hy), kWhite, value);
+            }
+            hy += ts * 1.5f;
+          }
+        }
+        if (st->restart) {
+          hy += ts * 0.3f;
+          text(st->value != st->running ? "CHANGED: TAKES EFFECT AT THE NEXT START" : "TAKES EFFECT AT THE NEXT START", ts * 0.92f, kYellow, true, 2);
+        }
+        return hy;
+      };
+      float ts = small_sz * 1.22f;
+      while (ts > small_sz * 0.6f && layout(ts, false) > bottom - 10 * u) ts *= 0.96f;
+      dl->PushClipRect(ImVec2(rx0, top), ImVec2(rx1, bottom), true);
+      layout(ts, true);
+      dl->PopClipRect();
+    }
+    if (s.cfg_ask) {  // the question, on Cancel
+      dl->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 150));
+      const float qx0 = W * 0.5f - 300 * u, qx1 = W * 0.5f + 300 * u, qy0 = H * 0.5f - 105 * u, qy1 = H * 0.5f + 105 * u;
+      dl->AddRectFilled(ImVec2(qx0, qy0), ImVec2(qx1, qy1), IM_COL32(14, 14, 14, 250), 8 * u);
+      dl->AddRect(ImVec2(qx0, qy0), ImVec2(qx1, qy1), kYellow, 8 * u, 0, 2.5f * u);
+      ItalicText(dl, font, big * 0.9f, ImVec2(qx0 + 30 * u, qy0 + 22 * u), kWhite, "RESET ALL SETTINGS?", 540 * u);
+      float qy = qy0 + 70 * u;
+      for (const auto& line : WrapLines(font, small_sz, "Every setting on this page goes back to its default.", 535 * u, 2)) {
+        dl->AddText(font, small_sz, ImVec2(qx0 + 30 * u, qy), kWhite, line.c_str());
+        qy += small_sz * 1.3f;
       }
-      if (st.restart) {
-        hy += ts * 0.6f;
-        ItalicText(dl, font, ts, ImVec2(hx, hy), kYellow,
-                   st.value != st.running ? "CHANGED: TAKES EFFECT AT THE NEXT START" : "TAKES EFFECT AT THE NEXT START",
-                   rx1 - hx - 30 * u);
+      for (int k = 1; k <= 2; ++k) {
+        const bool on = s.cfg_ask == k;
+        const float bx = k == 1 ? qx0 + 30 * u : qx1 - 250 * u, by = qy1 - 64 * u;
+        dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + 220 * u, by + 40 * u), on ? kYellow : IM_COL32(45, 45, 45, 255), 4 * u);
+        const char* t = k == 1 ? "CANCEL" : "RESET";
+        ItalicText(dl, font, mid, ImVec2(bx + 110 * u - TextW(font, mid, t) * 0.5f, by + 20 * u - mid * 0.55f), on ? kCardInk : kWhite, t);
       }
     }
     // The footer: the restart rule, then B (the prompts below).
@@ -2479,7 +2712,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     prompts.push_back({"A", "MOD OPTIONS"});
     prompts.push_back({"Y", "ENABLE / DISABLE"});
   } else if (s.page == Page::kConfig) {
-    prompts.push_back({"A", "CHANGE"});
+    prompts.push_back({"A", s.cfg_ask ? "SELECT" : !s.cfg.empty() && s.row == int(s.cfg.size()) ? "RESET" : "CHANGE"});
   } else if (panel_page) {
     prompts.push_back({"A", s.view.row_action.empty() ? "CHANGE" : s.view.row_action.c_str()});
     if (s.view.player_show)

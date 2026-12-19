@@ -39,6 +39,8 @@
  * libraries, and the wrappers have to be defined before libnx.a enters the link.
  */
 
+#include <rex/sys_counters.h>  // game-code batch 4, idea 260
+#include <rex/perf/report_interval.h>  // port 792
 #include <algorithm>
 #include <atomic>
 #include <cinttypes>
@@ -96,6 +98,11 @@ void __real_svcSleepThread(s64 nano);
 }
 
 // banjo-nx (as futari-nx): declared here rather than through rex/cvar.h (this file is built without fmt's include path).
+// Game-code batch 4, idea 260: rex/sys_counters.h.
+namespace rex::syscount {
+std::atomic<bool> g_switch_counting{true};
+}  // namespace rex::syscount
+
 namespace rex::cvar {
 std::string GetFlagByName(std::string_view name);
 }  // namespace rex::cvar
@@ -158,7 +165,8 @@ namespace {
 // banjo-nx (2026-11-01, the public build; port 230): whether rex_profile.log is written (logging on, or stack
 // sampling).
 bool g_write_reports = true;
-std::atomic<bool> g_perf_add_on{true};  // port 459: RexSwitchPerfAdd's counting, g_write_reports once latched
+// port 459: RexSwitchPerfAdd's counting, g_write_reports once latched (rex/sys_counters.h's since idea 260)
+std::atomic<bool>& g_perf_add_on = rex::syscount::g_switch_counting;
 
 // In <NRO folder>/logs/rex/ (switch_crash_hooks.c computes it at startup).
 std::string ReportPath() {
@@ -799,8 +807,14 @@ void AddressCensus(FILE* f, const std::vector<Sample>& samples, const std::vecto
   }
 }
 
+// Port 792 (pgr3-nx's finding): the interval from the last read of the ticks and counters, not from the end of the
+// last report (rex/perf/report_interval.h); the key switch_profile_exact_interval = false gives the old figure.
+rex::perf::ReportInterval g_report_interval;
+bool g_report_exact_interval = true;
+
 void Report(u64 elapsed_ticks, u64 tick_freq, u64 counters_last[kCounterCount],
             const char* mode) {
+  elapsed_ticks = g_report_interval.Take(elapsed_ticks, armGetSystemTick(), g_report_exact_interval);
   const double seconds = double(elapsed_ticks) / double(tick_freq);
 
   u64 counters_now[kCounterCount];
@@ -1537,6 +1551,10 @@ void ProfilerMain(void*) {
     if (value == "true" || value == "1") sample_stacks = true;
   }
   g_stacks_active.store(sample_stacks, std::memory_order_relaxed);  // asura-nx (RexSwitchPerfStacksActive)
+  {  // port 792: the reports' interval from the last read (default), or from the end of the last report (false)
+    const std::string value = rex::cvar::GetFlagByName("switch_profile_exact_interval");
+    g_report_exact_interval = !(value == "false" || value == "0");
+  }
   {  // ssasr-nx (2026-11-27, loads batch M1): the address census (the title's cvar switch_profile_addresses)
     const std::string value = rex::cvar::GetFlagByName("switch_profile_addresses");
     g_addr_census = sample_stacks && (value == "true" || value == "1");
@@ -1555,6 +1573,10 @@ void ProfilerMain(void*) {
     const long ms = value.empty() ? 0 : std::strtol(value.c_str(), nullptr, 10);
     if (ms >= 1 && ms <= 100) sample_interval_ns = u64(ms) * 1000000ULL;
   }
+  // renut-ultimate (2026-12-14, game-code batch 6): switch_profile_stacks_thread (the title's cvar): every sample from the
+  // threads whose name starts so, for a thread whose instructions are to be told apart (a thousand a second instead of
+  // a share of them).
+  const std::string sample_thread = rex::cvar::GetFlagByName("switch_profile_stacks_thread");
 
   u64 counters_last[kCounterCount]{};
   for (unsigned i = 0; i < kCounterCount; ++i) {
@@ -1606,6 +1628,9 @@ void ProfilerMain(void*) {
       Slot& s = g_slots[idx];
       const u32 h = s.handle.load();
       if (!h || !s.busy) {
+        continue;
+      }
+      if (!sample_thread.empty() && std::strncmp(s.name, sample_thread.c_str(), sample_thread.size()) != 0) {
         continue;
       }
       if (R_FAILED(svcSetThreadActivity(h, ThreadActivity_Paused))) {
@@ -2301,6 +2326,25 @@ void RexSwitchPerfSetThreadName(u32 handle, const char* name) {
       return;
     }
   }
+}
+
+/*
+ * Port 935 (mua2-nx d16a208d, 2026-12-14, the second quit-to-main-menu crash; Atmosphere's report 01797272591: an Instruction Abort at
+ * renut + 0x0 of the reloaded NRO, 25 threads alive): port 205's relaunch paused the guest threads only, and the host's
+ * (renderer, audio, log writer, workers, this profiler) ran on while hbloader unmapped the NRO and mapped it again.
+ * Every thread created through threadCreate is in g_slots (the main thread too), plus this profiler's own: each one
+ * but the caller is paused. No lock is taken and nothing allocated (a paused thread may hold the allocator's lock).
+ * Returns how many were paused.
+ */
+unsigned int RexSwitchPauseOtherThreads(void) {
+  const Handle self = threadGetCurHandle();
+  unsigned int paused = 0;
+  const auto pause = [&](Handle h) {
+    if (h && h != self && R_SUCCEEDED(svcSetThreadActivity(h, ThreadActivity_Paused))) ++paused;
+  };
+  pause(g_thread.handle);
+  for (auto& s : g_slots) pause(s.handle.load(std::memory_order_relaxed));
+  return paused;
 }
 
 }  // extern "C"

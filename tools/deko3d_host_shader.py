@@ -67,7 +67,9 @@ def clip_inputs(text):
 
 def main():
     ap = argparse.ArgumentParser()
-    for k in ('dxc', 'spirv-cross', 'uam', 'profile', 'stem', 'src', 'out'):
+    # Port 837 (pes13-nx): --dxc takes a command (`wine dxc.exe` off Windows), not only a path.
+    ap.add_argument('--dxc', nargs='+', required=True)
+    for k in ('spirv-cross', 'uam', 'profile', 'stem', 'src', 'out'):
         ap.add_argument('--' + k, required=True)
     ap.add_argument('--dxc-dll', default='')
     # pgr4-nx (2026-12-11): a hand-written deko3d GLSL (shaders/host/<stem>.deko3d.glsl) in place of the HLSL's DXC,
@@ -88,16 +90,16 @@ def main():
             if '// banjo-dk ' not in glsl:
                 sys.exit(f'deko3d_host_shader: {a.glsl} has no banjo-dk line')
         else:
-            dxc_args = ['-T', a.profile, '-E', 'main', '-HV', '2021', '-all-resources-bound',
+            dxc_args = ['-E', 'main', '-HV', '2021', '-all-resources-bound',
                         '-Wno-ignored-attributes', '-spirv', '-fvk-use-dx-layout', '-DBANJO_DEKO3D']
             if a.dxc_dll:
                 # burnout-nx (2026-11-22): a dxc.exe without SPIR-V (the Windows SDK's): the library's API instead
                 # (tools/dxc_spirv_api.py, with a dxcompiler.dll that has it).
                 api = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dxc_spirv_api.py')
-                command = [sys.executable, api, '--dll', a.dxc_dll] + dxc_args + ['-Fo', spv, a.src]
+                r = subprocess.run([sys.executable, api, '--dll', a.dxc_dll, '-T', a.profile] + dxc_args +
+                                   ['-Fo', spv, a.src], capture_output=True, text=True)
             else:
-                command = [a.dxc] + dxc_args + [a.src, '-Fo', spv]
-            r = subprocess.run(command, capture_output=True, text=True)
+                r = subprocess.run([*a.dxc, '-T', a.profile] + dxc_args + [a.src, '-Fo', spv], capture_output=True, text=True)
             if r.returncode != 0:
                 sys.exit(f'deko3d_host_shader: DXC failed for {a.src}:\n{r.stdout}{r.stderr}')
             r = subprocess.run([a.spirv_cross, spv, '--version', '460', '--vulkan-semantics', '--relax-nan-checks',

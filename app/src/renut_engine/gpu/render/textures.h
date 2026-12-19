@@ -34,6 +34,9 @@ struct HostSurface;
 
 struct HostTexture {
   u32 guest_va = 0;
+  // Port 939 (mua2-nx, 2026-12-14, mua2_fixed16_snorm): the powers of two a fetch of it takes more in its exponent (5 + the
+  // resolve's exponent bias: it holds a 16-bit fixed-point target's value / 32 as the target did). 0: none.
+  int8_t mua2_exp_offset = 0;
   u32 base_page = 0;  // banjo-nx (2026-10-27): its fetch constant's base page as made (BumpTextureBindings)
   u32 desc[6] = {};  // the header fetch constant bits that define the data
   // blur-nx (2026-11-17, audit #4, blur_renut_texture_pool): how Create made 'texture' (a render target only), and the
@@ -90,6 +93,10 @@ struct HostTexture {
     uint32_t slot = UINT32_MAX;
   };
   std::vector<SwizzleView> swizzle_views;
+  // tekken6-nx (2026-11-25): this 2D texture on all six faces of a cube, for shaders that sample it as a cube
+  // (CubeTwinSlotLocked), and the content it was last copied for.
+  std::unique_ptr<HostTexture> cube_twin;
+  uint64_t cube_twin_content = UINT64_MAX;
 
   // pgr4-nx (2026-12-08, the 16.5 ms goal): what a tiled texture's content check reads and writes at the texture's
   // first use in a frame (RefreshBindingLocked, CheckedHash, ExtentClean, LockedSinceCheck: ~174k a 10 s in PGR4's
@@ -229,6 +236,7 @@ struct TextureBinding {
   // Port 569: the bound view's own host format (an integer number format's range, render/texture_int_rule.h); UNKNOWN for
   // a raw-words view, a depth hand-over and the null texture, which read no integer range.
   plume::RenderFormat host_format = plume::RenderFormat::UNKNOWN;
+  int8_t exp_offset = 0;  // port 939 (mua2-nx, mua2_fixed16_snorm): HostTexture::mua2_exp_offset of the bound texture
 };
 
 // Flags on a stacked texture's 3D descriptor index (RENUT_STACKED_TEXTURE,
@@ -395,6 +403,10 @@ void ForgetResolvedTextureVa(u32 texture_va);
 uint32_t RawViewSlotLocked(HostTexture &t);
 
 void ReleaseHostTextureLocked(u32 texture_va);
+// tekken6-nx (2026-11-25, Azazel's crystal body): the bindless cube slot of the 2D texture a texture index word names (its
+// image copied to all six faces of a host cube, made at the first call and copied again when the 2D content changes),
+// for a fetch slot a shader samples as a cube (FillTextures). kNullTextureCubeSlot when the word names no 2D texture.
+uint32_t CubeTwinSlotLocked(uint32_t index_word, const TextureFetch &fetch);
 // Port 506 (dmc_upload_ring_reclaim): UploadRing::AddChunk's callback when a chunk could not be made (render/textures.cpp).
 void ReclaimUploadMemoryLocked();
 

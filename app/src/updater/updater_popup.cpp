@@ -6,6 +6,11 @@
 // between them; the four prompts in the controllers' colours; hazard stripes and a green shield at the foot.
 #include "updater_popup.h"
 
+#include <rex/input/player_controls.h>
+
+#include "../burnout_controls_page.h"  // PromptGlyph
+#include "../burnout_menu_patch.h"  // Icons360
+
 #include <algorithm>
 #include <cfloat>
 #include <cstdio>
@@ -74,6 +79,15 @@ float Prompt(ImDrawList* dl, ImFont* f, float size, ImVec2 at, const char* lette
   const float w = 2.0f * r + size * 0.4f + TextW(f, size, action) + size * 0.4f;
   if (measure_only) return w;
   const ImVec2 c(at.x + r, at.y + size * 0.5f);
+  // 2026-12-19: the Switch button that presses it, as on every page (the player's bindings).
+  if (burnout::controls_page::PromptGlyph(dl, letter, ImVec2(c.x - r * 1.1f, c.y - r * 1.1f), r * 2.2f) > 0.0f) {
+    Italic(dl, f, size, ImVec2(at.x + 2.0f * r + size * 0.4f, at.y), kWhite, action);
+    return w;
+  }
+  const std::string named = burnout::menu_patch::Icons360()
+                                ? std::string()
+                                : rex::input::controls::MenuButton(rex::input::controls::ControlByXboxName(letter));
+  if (!named.empty()) letter = named.c_str();
   dl->AddCircleFilled(ImVec2(c.x + 1.5f, c.y + 2.0f), r, IM_COL32(0, 0, 0, 160));
   dl->AddCircleFilled(c, r, col);
   dl->AddCircle(c, r, IM_COL32(255, 255, 255, 150), 0, std::max(1.0f, size * 0.07f));

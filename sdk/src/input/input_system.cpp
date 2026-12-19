@@ -15,6 +15,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <cstdio>
 #include <functional>  // port 631
 #include <string>
 #include <utility>  // port 631: std::move
@@ -26,6 +28,7 @@
 #include <rex/input/input_driver.h>
 #include <rex/input/input_system.h>
 #include <rex/input/mnk/mnk_input_driver.h>
+#include <rex/input/player_controls.h>  // burnout-nx (2026-12-19)
 #include <rex/input/nop/nop_input_driver.h>
 #include <rex/input/rumble_shaper.h>  // port 543
 #if REX_PLATFORM_SWITCH
@@ -37,6 +40,10 @@
 #include <rex/input/xinput/xinput_input_driver.h>
 #include <rex/logging.h>
 #include <rex/kernel/xam/online_provider.h>  // burnout-nx MP-B 0.3.0: B presses for the online gate
+
+namespace rex::ui {
+bool GameInputBlocked();  // rex/ui/imgui_dialog.h (not included: this library is below the UI)
+}  // namespace rex::ui
 
 #if REX_PLATFORM_SWITCH
 REXCVAR_DEFINE_STRING(input_backend, "switch", "Input", "Input backend: switch")
@@ -72,6 +79,23 @@ REXCVAR_DEFINE_INT32(input_script_sticks, 0, "Input",
                      "input poll, both analog sticks of user 0 wander at random (a new direction every 1.5 s, eased "
                      "between them): the left stick moves the player, the right turns the camera. 0: off")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// pgr3-nx (2026-12-03, the PGO training race: tools/make_pgo_train_toml.py): which axes wander and how far.
+REXCVAR_DEFINE_INT32(input_script_sticks_axes, 15, "Input",
+                     "input_script_sticks: the axes that wander, a bit each (1 left x, 2 left y, 4 right x, 8 right y); "
+                     "the others stay centred. 15: all four, as before (1: steering alone, for a race)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(input_script_sticks_amp, 28000, "Input",
+                     "input_script_sticks: the wander's largest deflection (of 32767). 28000 as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+#if !defined(__SWITCH__)
+// pgr3-nx (2026-12-14, from pgr4-nx, 2026-12-13; the memory predictor's recordings): a pad driven while the game runs, by another program. The
+// recorder runs at a few frames a second, so no script of seconds reaches a place on the track.
+REXCVAR_DEFINE_STRING(input_live_file, "", "Input",
+                      "Test automation with input_script (PC): a text file read every 20 ms, 'BUTTONS LX LY RX RY LT RT' "
+                      "(the buttons as XInput's bits in hex, the sticks -32767 to 32767, the triggers 0 to 255), on top of "
+                      "the script's presses for user 0. Empty: off")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+#endif
 // culdcept-nx (2026-11-19, a second local player for a test route: Culdcept Saga's Versus join): user 1's presses.
 REXCVAR_DEFINE_STRING(input_script_p2, "", "Input",
                       "Test automation: as input_script, for user 1 (the second controller): while set, user 1 always "
@@ -557,26 +581,83 @@ void ScriptedSticks(X_INPUT_GAMEPAD& pad) {
   const uint64_t k = uint64_t(t / 1.5);
   const double f = t / 1.5 - double(k);
   const double ease = f * f * (3.0 - 2.0 * f);
+  // pgr3-nx (2026-12-03): input_script_sticks_axes / _amp (the defaults: all four axes, +-28000, as before).
+  static const uint32_t mask = uint32_t(REXCVAR_GET(input_script_sticks_axes)) & 15u;
+  static const int64_t amp = std::clamp<int64_t>(REXCVAR_GET(input_script_sticks_amp), 0, 32767);
   auto target = [](uint64_t segment, uint32_t axis) {
     uint64_t h = (segment * 4 + axis + 1) * 0x9E3779B97F4A7C15ull;
     h ^= h >> 31;
     h *= 0xBF58476D1CE4E5B9ull;
     h ^= h >> 27;
-    return double(int64_t(h % 56001) - 28000);
+    return double(int64_t(h % uint64_t(2 * amp + 1)) - amp);
   };
   int16_t axes[4];
   for (uint32_t axis = 0; axis < 4; ++axis)
-    axes[axis] = int16_t(target(k, axis) + (target(k + 1, axis) - target(k, axis)) * ease);
+    axes[axis] = ((mask >> axis) & 1u) ? int16_t(target(k, axis) + (target(k + 1, axis) - target(k, axis)) * ease)
+                                       : int16_t(0);
   pad.thumb_lx = axes[0];
   pad.thumb_ly = axes[1];
   pad.thumb_rx = axes[2];
   pad.thumb_ry = axes[3];
 }
+#if !defined(__SWITCH__)
+// burnout-nx (2026-12-19): an Xbox pad's buttons as the Switch buttons of the same names (the PC has the Options menu
+// hotkey and the CONTROLS page's captures this way too).
+uint64_t PadAsSwitchButtons(uint16_t buttons, int left_trigger, int right_trigger) {
+  namespace b = controls::button;
+  static constexpr std::pair<uint16_t, uint64_t> kPairs[] = {
+      {X_INPUT_GAMEPAD_A, b::kA}, {X_INPUT_GAMEPAD_B, b::kB}, {X_INPUT_GAMEPAD_X, b::kX}, {X_INPUT_GAMEPAD_Y, b::kY},
+      {X_INPUT_GAMEPAD_LEFT_SHOULDER, b::kL}, {X_INPUT_GAMEPAD_RIGHT_SHOULDER, b::kR},
+      {X_INPUT_GAMEPAD_START, b::kPlus}, {X_INPUT_GAMEPAD_BACK, b::kMinus},
+      {X_INPUT_GAMEPAD_LEFT_THUMB, b::kStickL}, {X_INPUT_GAMEPAD_RIGHT_THUMB, b::kStickR},
+      {X_INPUT_GAMEPAD_DPAD_UP, b::kUp}, {X_INPUT_GAMEPAD_DPAD_DOWN, b::kDown},
+      {X_INPUT_GAMEPAD_DPAD_LEFT, b::kLeft}, {X_INPUT_GAMEPAD_DPAD_RIGHT, b::kRight}};
+  uint64_t held = 0;
+  for (const auto& [from, to] : kPairs)
+    if (buttons & from) held |= to;
+  if (left_trigger > 127) held |= b::kZL;
+  if (right_trigger > 127) held |= b::kZR;
+  return held;
+}
+// input_live_file's last good line (a line caught half written keeps the one before).
+struct LivePad {
+  uint32_t buttons = 0;
+  int axis[6] = {};  // LX LY RX RY LT RT
+};
+LivePad LiveInput() {
+  static const std::string path = REXCVAR_GET(input_live_file);
+  static std::mutex mutex;
+  static LivePad pad;
+  static double read_at = -1.0;
+  if (path.empty()) return {};
+  std::lock_guard<std::mutex> lock(mutex);
+  const double now = ScriptSeconds();
+  // burnout-nx (2026-12-19): a menu of the port's has the pad, as it has a real one.
+  auto shown = [] { return rex::ui::GameInputBlocked() ? LivePad{} : pad; };
+  if (read_at >= 0.0 && now - read_at < 0.02) return shown();
+  read_at = now;
+  if (std::FILE* f = std::fopen(path.c_str(), "r")) {
+    LivePad p;
+    if (std::fscanf(f, "%x %d %d %d %d %d %d", &p.buttons, &p.axis[0], &p.axis[1], &p.axis[2], &p.axis[3], &p.axis[4],
+                    &p.axis[5]) == 7)
+      pad = p;
+    std::fclose(f);
+  }
+  controls::PublishPad(0, PadAsSwitchButtons(uint16_t(pad.buttons), pad.axis[4], pad.axis[5]));
+  return shown();
+}
+}  // namespace
+void controls::PublishTestPad() { LiveInput(); }
+namespace {
+#endif
 // Buttons the script holds now for user 0 (the clock starts at the first poll); culdcept-nx: or user 1's script.
 // pgr3-nx (2026-12-01): 'read' is true for the game's controller read (GetState), which counts towards an '@Nr' press.
 uint16_t ScriptedButtons(const std::vector<ScriptedPress>& script = InputScript(), bool read = false) {
   const double now = ScriptSeconds();
   uint16_t buttons = 0;
+#if !defined(__SWITCH__)
+  if (&script == &InputScript()) buttons = uint16_t(LiveInput().buttons);
+#endif
   for (const ScriptedPress& press : script) {
     if (press.axis < 0 && now >= press.at && now < press.at + press.hold &&
         (press.reads == 0 || press.seen < press.reads)) {
@@ -597,6 +678,20 @@ uint16_t ScriptedButtons(const std::vector<ScriptedPress>& script = InputScript(
 bool ScriptedStickPushes(X_INPUT_GAMEPAD& pad, const std::vector<ScriptedPress>& script = InputScript()) {
   const double now = ScriptSeconds();
   bool any = false;
+#if !defined(__SWITCH__)
+  if (&script == &InputScript()) {
+    const LivePad live = LiveInput();
+    for (int v : live.axis) any |= v != 0;
+    if (any) {
+      pad.thumb_lx = int16_t(live.axis[0]);
+      pad.thumb_ly = int16_t(live.axis[1]);
+      pad.thumb_rx = int16_t(live.axis[2]);
+      pad.thumb_ry = int16_t(live.axis[3]);
+      pad.left_trigger = uint8_t(live.axis[4]);
+      pad.right_trigger = uint8_t(live.axis[5]);
+    }
+  }
+#endif
   for (const ScriptedPress& press : script) {
     if (press.axis < 0 || now < press.at || now >= press.at + press.hold) continue;
     switch (press.axis) {
@@ -686,6 +781,23 @@ X_RESULT InputSystem::GetState(uint32_t user_index, X_INPUT_STATE* out_state) {
   const X_RESULT result = ReadState(user_index, out_state);
   if (result == X_ERROR_SUCCESS && out_state && StateFilter())  // port 631
     StateFilter()(user_index, out_state);
+#if !defined(__SWITCH__)  // burnout-nx (2026-12-19): the Options menu hotkey (on the Switch its driver has it)
+  if (user_index == 0 && result == X_ERROR_SUCCESS && out_state) {
+    static controls::HotkeyLatch latch;
+    const X_INPUT_GAMEPAD& pad = out_state->gamepad;
+    if (latch.Update(PadAsSwitchButtons(pad.buttons, pad.left_trigger, pad.right_trigger),
+                     controls::GetSettings(0).options_combo, !rex::ui::GameInputBlocked()))
+      controls::FireOptionsHotkey(0);
+    if (latch.Hidden()) {
+      uint16_t shown = 0;
+      for (int bit = 0; bit < 16; ++bit) {
+        const uint16_t one = uint16_t(pad.buttons & (1u << bit));
+        if (one && !(PadAsSwitchButtons(one, 0, 0) & latch.Hidden())) shown |= one;
+      }
+      out_state->gamepad.buttons = shown;
+    }
+  }
+#endif
   if (user_index == 0 && result == X_ERROR_SUCCESS && out_state) {  // burnout-nx MP-B 0.3.1: a press made for the title
     uint32_t changes = 0;
     const uint16_t injected = rex::kernel::xam::InjectedFirstControllerButtons(&changes);
