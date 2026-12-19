@@ -893,3 +893,18 @@ only the Switch has (4-core mode, frame generation).
 
 The optimised 0.1.1 NRO was built from this source (32 minutes, 0 errors) and packaged as `release-0.1.1`; the icon, the
 title and the version were read back from the file. Next: the console checks, with the owner's word.
+
+## 2026-12-19: 0.1.1 on the console (the owner's word), and CONFIGURATION > 360 ICONS
+
+Console: V1, stock clocks, default settings. Reproduced on it: both CONTROLS routes (the owner opened the one from Pause),
+the hotkey from the owner's controller (twice in a race, nothing in the menus), the page's reset (6 changed, written),
+accept and back with A and B swapped, 360 ICONS on and off, the rows only the Switch has.
+
+- **Docked, the scripted Traffic Attack, 10 s readings from the start line:** the first optimised build 49 to 60 fps, the one
+  with the new menus 51 to 60; everyday builds of the day before 39 to 60. Render thread 6 to 7 us a draw, GPU about 8 ms.
+- **Handheld, driven by the owner:** a Lone Peak race 23 to 51 fps, a crash event 18 to 55. The render thread took 7 to 18 ms
+  and the GPU 11 to 23 ms of frames of 30 to 50 ms, and the game thread waited for neither: its own work is the limit in
+  these events. That is the next place to look for speed.
+- `burnout_360_icons` (default true): the prompts show the Xbox 360's buttons; false, the Switch's. The game's own menus follow
+  at the next start (`kPatchVersion` 10). The CONTROLS screens always show the Switch's.
+- Seen only on the console: its font is wider, and three titles on CONFIGURATION ended in "...". They may take three lines now.

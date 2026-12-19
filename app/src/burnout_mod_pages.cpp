@@ -134,7 +134,7 @@ const char* const kConfigKeys[] = {"language", "frame_cap", "banjo_renut_render_
                                    // (Nearest / Bilinear / FSR Full / FSR Lite), frame generation and its network.
                                    "renut_aa_handheld", "renut_aa_docked", "banjo_renut_upscale_filter",
                                    "renut_lsfg_mode", "renut_lsfg_performance",
-                                   "msaa_level", "four_core_mode", "banjo_show_fps"};
+                                   "msaa_level", "four_core_mode", "banjo_show_fps", "burnout_360_icons"};
 // The concept's names for them (upper case, as the game's menus).
 const char* ConfigLabel(const std::string& key, const std::string& fallback) {
   static const std::pair<const char*, const char*> kNames[] = {
@@ -147,7 +147,7 @@ const char* ConfigLabel(const std::string& key, const std::string& fallback) {
       {"renut_aa_handheld", "HANDHELD ANTI-ALIASING"}, {"renut_aa_docked", "DOCKED ANTI-ALIASING"},
       {"banjo_renut_upscale_filter", "UPSCALE FILTER"}, {"renut_lsfg_mode", "FRAME GENERATION (LSFG)"},
       {"renut_lsfg_performance", "FRAME GENERATION MODEL"},
-      {"banjo_show_fps", "FPS COUNTER"}};
+      {"banjo_show_fps", "FPS COUNTER"}, {"burnout_360_icons", "360 ICONS"}};
   for (const auto& [k, n] : kNames)
     if (key == k) return n;
   return fallback.c_str();
@@ -196,6 +196,10 @@ const ConfigInfo* FindConfigInfo(const std::string& key) {
       {"four_core_mode", "Lets the game use all four processor cores when started from its Home Menu icon.",
        "On is much faster. Leave it on.", "true", "", "true"},
       {"banjo_show_fps", "Shows the frames per second in the top left corner.", "Almost no effect.", "", "", "true"},
+      {"burnout_360_icons",
+       "On shows Xbox 360 button icons in the menus. Off shows the Switch buttons you press. The game's own menus change "
+       "at the next start.",
+       "No effect.", "", "", "true"},
   };
   for (const ConfigInfo& i : kInfo)
     if (key == i.key) return &i;
@@ -402,7 +406,9 @@ float Prompt(ImDrawList* dl, ImFont* font, float size, ImVec2 at, const char* bu
   }
   const float r = size * 0.55f;
   const ImVec2 c(at.x + r, at.y + size * 0.55f);
-  std::string named = rex::input::controls::MenuButton(rex::input::controls::ControlByXboxName(button));
+  std::string named = burnout::menu_patch::Icons360()
+                          ? std::string()
+                          : rex::input::controls::MenuButton(rex::input::controls::ControlByXboxName(button));
   if (!named.empty()) button = named.c_str();
   dl->AddCircleFilled(c, r, IM_COL32(40, 40, 40, 255));
   dl->AddCircle(c, r, kWhite, 0, 2.0f);
@@ -2469,7 +2475,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
             hy += size_ * 1.28f;
           }
         };
-        text(reset ? std::string("RESET ALL TO DEFAULT") : std::string(ConfigLabel(st->key, Upper(st->label))), ts * 1.45f, kWhite, true, 2);
+        text(reset ? std::string("RESET ALL TO DEFAULT") : std::string(ConfigLabel(st->key, Upper(st->label))), ts * 1.45f, kWhite, true, 3);  // three lines: the Switch's font is wide
         if (draw)
           dl->AddQuadFilled(ImVec2(hx, hy + 2 * u), ImVec2(hx + room, hy), ImVec2(hx + room - 2 * u, hy + 4 * u), ImVec2(hx, hy + 6 * u), kYellow);
         hy += 18 * u;

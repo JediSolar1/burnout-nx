@@ -700,6 +700,17 @@ std::vector<Setting> MakeSettings(const std::string& file) {
              "is kept in the settings file for the next start.";
     s.push_back(std::move(x));
   }
+  // burnout-nx (2026-12-19, the owner): the menus' prompts, the Xbox 360's buttons or the Switch's (burnout_menu_patch.h).
+  if (rex::cvar::GetFlagInfo("burnout_360_icons")) {
+    Setting x;
+    x.label = "360 Icons";
+    x.key = "burnout_360_icons";
+    x.choices = on_off();
+    x.default_choice = 0;
+    x.help = "On: the menus show the Xbox 360's button icons. Off: the Switch buttons you press. The game's own menus "
+             "change at the next start.";
+    s.push_back(std::move(x));
+  }
   add(T_XBOXLAYOUT, "input_xbox_layout", false, on_off(), 1, Tr(H_XBOXLAYOUT));
   add(T_SIDEWAYS, "input_joycon_sideways", false, on_off(), 1, Tr(H_SIDEWAYS));
   add(T_SIDEWAYS_STICK, "input_joycon_sideways_stick", false, on_off(), 1, Tr(H_SIDEWAYS_STICK));

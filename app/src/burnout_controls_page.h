@@ -34,7 +34,8 @@ void Close();
 // The artwork as a texture; once, the first time there is a drawer.
 void LoadArt(rex::ui::ImmediateDrawer* drawer);
 // The symbol of the Switch button that presses the Xbox button `name` ("A", "LB" ...) in the menus, `h` high with its top
-// left at `at`: the room it takes. 0 when there is no such button, or no artwork yet.
+// left at `at`: the room it takes. 0 when there is no such button, no artwork yet, or
+// the prompts show the Xbox 360's buttons (menu_patch::Icons360). The CONTROLS screens themselves always show the Switch's.
 float PromptGlyph(ImDrawList* dl, const char* name, ImVec2 at, float h, ImU32 tint = IM_COL32_WHITE);
 bool HasPromptGlyph(const char* name);
 // A symbol's shape ("A", "ZR", "PLUS", "RS" ...), 64 x 64 bytes of coverage; empty when there is none. Any thread.

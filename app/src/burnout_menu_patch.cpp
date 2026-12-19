@@ -31,6 +31,7 @@
 #include <string>
 #include <vector>
 
+#include <rex/cvar.h>
 #include <rex/filesystem.h>
 #include <rex/filesystem/devices/host_path_device.h>
 #include <rex/filesystem/entry.h>
@@ -49,7 +50,13 @@
 #include "mp/mp_online.h"  // MP-B 0.3.2: OnlineMenuReady (the online main menu movie is not drawn)
 #include "game_menu.h"
 
+REXCVAR_DEFINE_BOOL(burnout_360_icons, true, "Burnout/Menus",
+                    "The menus' prompts show the Xbox 360's buttons. false: the Switch button that presses each one now. The "
+                    "port's pages change at once, the game's own menus at the next start");
+
 namespace burnout::menu_patch {
+
+bool Icons360() { return REXCVAR_GET(burnout_360_icons); }
 
 // Guest memory as the hooks see it (the PC build maps 0xE0000000 and up a page further, as burnout_dlc_unlock.cpp).
 static uint8_t* GuestHost(uint8_t* base, uint32_t va) {
@@ -896,7 +903,7 @@ std::unique_ptr<PlateArt> ReadPlate(rex::filesystem::HostPathDevice* device, con
   throw Fail{"no EATrax texture"};
 }
 
-constexpr int kPatchVersion = 9;  // 9: the Switch's buttons on the prompts. 0.4.1: constants in walk order; four rows; Driver Details > Settings.
+constexpr int kPatchVersion = 10;  // 10: burnout_360_icons. 9: the Switch's buttons on the prompts. 0.4.1: constants in walk order; four rows; Driver Details > Settings.
                                   // 8 (0.5.2): MODS, CONFIGURATION, ACHIEVEMENTS, CONTROLS; no plugin rows
                                   // 0.5.1 (7): Driver Details > Settings has JUKEBOX and MODS too (its package moves).
                                   // 6 (0.5.1): Driver Details > Settings has the plugins' rows and MODS
@@ -1038,7 +1045,9 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
   stamp += "\n";
   for (const Job& j : jobs) stamp += std::string(j.bundle) + " " + Identity(device, std::string("fe\\") + j.bundle) + "\n";
   stamp += "buttons";  // another binding or layout of player 1: the prompts are painted again at the next start
-  for (const auto& [icon, button] : SwitchIcons()) stamp += " " + icon + "=" + button;
+  if (Icons360()) stamp += " 360";
+  else
+    for (const auto& [icon, button] : SwitchIcons()) stamp += " " + icon + "=" + button;
   stamp += "\n";
   // MP-B 0.3.0: the text table's swaps, with the multiplayer mod only.
   bool online_mod = false;
@@ -1121,7 +1130,7 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
     try {
       PatchMenu(data, *j.spec, *j.rows);
       try {
-        REXLOG_INFO("[menu] fe/{}: {} prompt icon(s) are the Switch's buttons", j.bundle, PaintButtons(data));
+        if (!Icons360()) REXLOG_INFO("[menu] fe/{}: {} prompt icon(s) are the Switch's buttons", j.bundle, PaintButtons(data));
       } catch (const Fail& f) {
         REXLOG_WARN("[menu] fe/{}: its prompt icons stay the game's ({})", j.bundle, f.why);
       }

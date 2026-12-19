@@ -9,6 +9,7 @@
 #include <rex/input/player_controls.h>
 
 #include "../burnout_controls_page.h"  // PromptGlyph
+#include "../burnout_menu_patch.h"  // Icons360
 
 #include <algorithm>
 #include <cfloat>
@@ -83,7 +84,9 @@ float Prompt(ImDrawList* dl, ImFont* f, float size, ImVec2 at, const char* lette
     Italic(dl, f, size, ImVec2(at.x + 2.0f * r + size * 0.4f, at.y), kWhite, action);
     return w;
   }
-  const std::string named = rex::input::controls::MenuButton(rex::input::controls::ControlByXboxName(letter));
+  const std::string named = burnout::menu_patch::Icons360()
+                                ? std::string()
+                                : rex::input::controls::MenuButton(rex::input::controls::ControlByXboxName(letter));
   if (!named.empty()) letter = named.c_str();
   dl->AddCircleFilled(ImVec2(c.x + 1.5f, c.y + 2.0f), r, IM_COL32(0, 0, 0, 160));
   dl->AddCircleFilled(c, r, col);

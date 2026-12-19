@@ -25,6 +25,7 @@
 #include <rex/ui/image_decode.h>
 #include <rex/ui/immediate_drawer.h>
 
+#include "burnout_menu_patch.h"  // Icons360
 #include "controls_art.h"  // the atlas, embedded by CMake (app/CMakeLists.txt)
 #include "game_menu.h"
 
@@ -973,7 +974,9 @@ void LoadArt(rex::ui::ImmediateDrawer* drawer) {
   REXLOG_INFO("[controls] the artwork {} ({} x {})", s.texture ? "is loaded" : "is not available: names instead", w, h);
 }
 
-bool HasPromptGlyph(const char* name) { return s.texture && ctl::ControlByXboxName(name) != Control::kCount; }
+bool HasPromptGlyph(const char* name) {
+  return !burnout::menu_patch::Icons360() && s.texture && ctl::ControlByXboxName(name) != Control::kCount;
+}
 
 float PromptGlyph(ImDrawList* dl, const char* name, ImVec2 at, float h, ImU32 tint) {
   if (!HasPromptGlyph(name)) return 0.0f;
