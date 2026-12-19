@@ -23,6 +23,8 @@ struct ButtonAtlas {
   uint32_t width = 0, height = 0;
   std::vector<uint8_t> rgba;
   std::map<std::string, Icon> icons;
+  size_t texels = 0;  // where the bundle has them (8_8_8_8, tiled), and their pitch
+  uint32_t pitch = 0;
 };
 // Null until the start has read it, or when the bundle has no such texture.
 const ButtonAtlas* Buttons();

@@ -33,6 +33,9 @@ bool GameInputBlocked();
 // from the game unseen. Until a menu has called it once, the block holds as before (a port's own menu that does not
 // call it keeps its controllers). Any thread.
 void NoteGameInputBlockDrawn();
+// burnout-nx (2026-12-19): the ImGuiContext this library draws the dialogs in (a program with a Dear ImGui of its own
+// takes it for its dialogs' draws).
+void* CurrentImGuiContext();
 
 class ImGuiDialog {
  public:

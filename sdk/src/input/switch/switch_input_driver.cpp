@@ -27,6 +27,7 @@
 
 #include <rex/chrono/clock.h>
 #include <rex/frame_latency.h>  // port 695: input_switch_latch_presses (the frame)
+#include <rex/input/player_controls.h>  // burnout-nx (2026-12-19): the players' settings and button maps
 #include <rex/input/right_stick_throttle_rule.h>  // port 540
 #include <rex/input/switch/switch_pairing_plan.h>  // port 694
 #include <rex/cvar.h>
@@ -43,43 +44,8 @@
 // handheld and players No1-No4 as separate controllers, single Joy-Cons held sideways and the controller applet
 // (L+R+ZR). Banjo's previous driver merged the handheld with No1 and went by letter.
 
-// Face buttons. By position (the default since 2026-10-07, the user's choice): as on the Xbox 360 pad the game was
-// made for, the bottom button (B on Switch controllers) acts as A, the right one (A) as B, the left one (Y) as X and
-// the top one (X) as Y. false = by letter (the Switch's A acts as A), as in other Switch games. It applies at once;
-// the settings menu reads it too (window_switch.cpp). input_p1_* ... input_p4_* below override single buttons.
-REXCVAR_DEFINE_BOOL(input_xbox_layout, true, "Input",
-                    "Face buttons by position, as on an Xbox 360 pad (the bottom button, B, acts as A). "
-                    "false = by letter: the Switch's A acts as A");
-
-// Remapping, per player: which Switch buttons press each Xbox 360 button, read at start (renut.toml sections
-// [input_p1] to [input_p4]: a = "B, ZR" there is input_p1_a). Empty = the default (the layout above for A/B/X/Y; for
-// the rest, the button in the same place). A comma-separated list of: A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK UP
-// DOWN LEFT RIGHT SL SR, or NONE. Players 3 and 4 have their own maps (port 55, from feedingfrenzy2-nx's SDK, which
-// had them from peggle2-nx; before, player 1's map served them). Single Joy-Cons held sideways name their
-// four face buttons by the place they take there (the right one is A, the bottom one B, the top one X, the left one Y),
-// as two-handed controllers do.
-#define REX_INPUT_MAP_CVARS(P, WHO)                                                                                 \
-  REXCVAR_DEFINE_STRING(input_##P##_a, "", "Input", WHO ": Switch buttons for the Xbox A button (empty = default)"); \
-  REXCVAR_DEFINE_STRING(input_##P##_b, "", "Input", WHO ": Switch buttons for the Xbox B button");                  \
-  REXCVAR_DEFINE_STRING(input_##P##_x, "", "Input", WHO ": Switch buttons for the Xbox X button");                  \
-  REXCVAR_DEFINE_STRING(input_##P##_y, "", "Input", WHO ": Switch buttons for the Xbox Y button");                  \
-  REXCVAR_DEFINE_STRING(input_##P##_lb, "", "Input", WHO ": Switch buttons for the left bumper (default L)");       \
-  REXCVAR_DEFINE_STRING(input_##P##_rb, "", "Input", WHO ": Switch buttons for the right bumper (default R)");      \
-  REXCVAR_DEFINE_STRING(input_##P##_lt, "", "Input", WHO ": Switch buttons for the left trigger (default ZL)");     \
-  REXCVAR_DEFINE_STRING(input_##P##_rt, "", "Input", WHO ": Switch buttons for the right trigger (default ZR)");    \
-  REXCVAR_DEFINE_STRING(input_##P##_start, "", "Input", WHO ": Switch buttons for Start (default PLUS)");           \
-  REXCVAR_DEFINE_STRING(input_##P##_back, "", "Input", WHO ": Switch buttons for Back (default MINUS)");            \
-  REXCVAR_DEFINE_STRING(input_##P##_ls, "", "Input", WHO ": Switch buttons for the left stick click (LSTICK)");     \
-  REXCVAR_DEFINE_STRING(input_##P##_rs, "", "Input", WHO ": Switch buttons for the right stick click (RSTICK)");    \
-  REXCVAR_DEFINE_STRING(input_##P##_up, "", "Input", WHO ": Switch buttons for D-pad up (default UP)");             \
-  REXCVAR_DEFINE_STRING(input_##P##_down, "", "Input", WHO ": Switch buttons for D-pad down (default DOWN)");       \
-  REXCVAR_DEFINE_STRING(input_##P##_left, "", "Input", WHO ": Switch buttons for D-pad left (default LEFT)");       \
-  REXCVAR_DEFINE_STRING(input_##P##_right, "", "Input", WHO ": Switch buttons for D-pad right (default RIGHT)")
-REX_INPUT_MAP_CVARS(p1, "Player 1");
-REX_INPUT_MAP_CVARS(p2, "Player 2");
-REX_INPUT_MAP_CVARS(p3, "Player 3");
-REX_INPUT_MAP_CVARS(p4, "Player 4");
-#undef REX_INPUT_MAP_CVARS
+// burnout-nx (2026-12-19): the face buttons' layout, the players' button maps, the sideways Joy-Cons and the right stick
+// throttle are rex/input/player_controls.h's, one set per player (the Controls screens show the same data).
 
 // blur-nx (2026-11-18, the user: "add an option to the config please exposed to the user to change the button config
 // combo to open the menu"): the game menu's buttons (DispatchMenuShortcuts), and the gate in Poll follows them.
@@ -144,29 +110,6 @@ REXCVAR_DEFINE_BOOL(asura_input_menu_combo_whole_hidden, true, "Input",
                     "While every button of input_menu_combo is held, none of them reach the game (asura-nx). false: "
                     "only the shoulder rule (two or more of L, R, ZL, ZR held first), as before. Read at start")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-// Single Joy-Cons (one per player, for multiplayer) are held sideways: the system is told so (it then turns the
-// stick for that grip), and the four buttons under the player's right thumb become the face buttons. SL and SR are
-// the triggers (ZL / ZR), the minus or plus button is Start, the stick is the left
-// stick. false = held upright (the system's default; no remapping).
-// blur-nx (2026-11-18, the game menu): both apply at once (Poll reads them; the hold type is told again on a change).
-REXCVAR_DEFINE_BOOL(input_joycon_sideways, true, "Input",
-                    "Single Joy-Cons are held sideways, one per player (face buttons, stick and SL/SR turned "
-                    "accordingly)");
-// futari-nx (2026-10-22, guwange-nx's fix): the horizontal hold type turns the buttons' meaning for the system's own
-// menus, but padGetStickPos still gives the stick as the Joy-Con is built (up = towards its L / R button). The stick
-// is turned a quarter here.
-REXCVAR_DEFINE_BOOL(input_joycon_sideways_stick, true, "Input",
-                    "With input_joycon_sideways: a single Joy-Con's stick turned a quarter for the sideways grip (left "
-                    "Joy-Con: its top points left; right Joy-Con: its top points right); false = as the Joy-Con "
-                    "reports it");
-// Port 540 (pgr3-nx, its 2026-12-03 hand-off; hardened): the right stick pushed right is the right trigger, as far as it
-// is pushed (the Switch's ZR is digital: full or nothing), for a racing game whose throttle is a trigger. The game then
-// gets a centred right stick (its camera). Off by default: it takes the camera off the right stick.
-// Live (the game menu's row).
-REXCVAR_DEFINE_BOOL(input_right_stick_throttle, false, "Input",
-                    "The right stick pushed right is the right trigger (RT), as far as it is pushed: all the way is the "
-                    "whole trigger, halfway half (a 6 % dead zone at the centre); the game then gets no right stick. ZR "
-                    "still gives the whole trigger. Applied at once (the game menu's row)");
 // sasrt-nx (2026-11-03; port 52): a pad HID reports absent for a moment (a Bluetooth hiccup, a style change) reached the
 // game as a disconnect at once, and Sonic Transformed stops a race for it about once a race; shipped games wait before
 // they say so.
@@ -236,6 +179,8 @@ REXCVAR_DECLARE(bool, input_rumble_shaped);  // input_system.cpp (port 543)
 namespace rex::ui {
 // rex/ui/overlay/debug_overlay.h (not included here because it pulls in ImGui).
 bool DebugOverlayOpen();
+// rex/ui/imgui_dialog.h (the same): a menu owns the controllers.
+bool GameInputBlocked();
 }  // namespace rex::ui
 
 namespace rex::input::nx {
@@ -251,138 +196,24 @@ constexpr uint32_t kRepeatRateMs = 100;
 // counter, so a pad that reconnects never gets an id it had before.
 constexpr uint64_t kDeviceIdTag = 0x4E5800;  // "NX"
 
-// Which Switch buttons press each Xbox 360 button: per player (1 to 4), one table per face-button layout
-// (input_xbox_layout), that player's overrides (input_p1_* ... input_p4_*) applied to both. Built at Setup, and again
-// when the game menu changes a map (RebuildButtonMaps, blur-nx 2026-11-18): under g_tables_mutex, which Poll holds
-// while it copies its player's table.
-struct ButtonTable {
-  std::array<uint64_t, 16> buttons{};  // per XInput button bit (X_INPUT_GAMEPAD_*: bit i)
-  uint64_t left_trigger = 0, right_trigger = 0;
-};
-std::array<std::array<ButtonTable, 2>, 4> g_tables;  // [player 1 to 4][0 by letter, 1 by position]
-std::mutex g_tables_mutex;
-
-constexpr int BitIndex(uint16_t bit) { return std::countr_zero(bit); }
-
-// One name of input_pN_*: the Switch buttons it stands for (0 for NONE), false when unknown.
-bool SwitchButtonByName(std::string name, uint64_t& out) {
-  for (char& c : name) c = char(std::toupper(static_cast<unsigned char>(c)));
-  static const std::pair<const char*, uint64_t> kNames[] = {
-      {"A", HidNpadButton_A},          {"B", HidNpadButton_B},          {"X", HidNpadButton_X},
-      {"Y", HidNpadButton_Y},          {"L", HidNpadButton_L},          {"R", HidNpadButton_R},
-      {"ZL", HidNpadButton_ZL},        {"ZR", HidNpadButton_ZR},        {"PLUS", HidNpadButton_Plus},
-      {"+", HidNpadButton_Plus},       {"MINUS", HidNpadButton_Minus},  {"-", HidNpadButton_Minus},
-      {"LSTICK", HidNpadButton_StickL}, {"L3", HidNpadButton_StickL},  {"RSTICK", HidNpadButton_StickR},
-      {"R3", HidNpadButton_StickR},    {"UP", HidNpadButton_Up},        {"DOWN", HidNpadButton_Down},
-      {"LEFT", HidNpadButton_Left},    {"RIGHT", HidNpadButton_Right},  {"SL", HidNpadButton_AnySL},
-      {"SR", HidNpadButton_AnySR},     {"NONE", 0},
-  };
-  for (const auto& [n, mask] : kNames)
-    if (name == n) {
-      out = mask;
-      return true;
-    }
-  return false;
-}
-
-// "A, ZR" -> their buttons; false (and logged) when a name is unknown, then the default stays.
-bool ParseButtonList(const char* cvar, const std::string& list, uint64_t& out) {
-  uint64_t mask = 0;
-  std::string token;
-  auto flush = [&]() {
-    if (token.empty()) return true;
-    uint64_t m = 0;
-    if (!SwitchButtonByName(token, m)) {
-      REXLOG_WARN("{}: unknown Switch button \"{}\" (A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK UP DOWN LEFT RIGHT "
-                  "SL SR NONE); the default is kept",
-                  cvar, token);
-      return false;
-    }
-    mask |= m;
-    token.clear();
-    return true;
-  };
-  for (char c : list) {
-    if (c == ',' || c == ';' || c == '|' || c == ' ' || c == '\t') {
-      if (!flush()) return false;
-    } else {
-      token += c;
-    }
-  }
-  if (!flush()) return false;
-  out = mask;
-  return true;
-}
-
-void BuildButtonTables() {
-  std::array<std::array<ButtonTable, 2>, 4> tables;  // blur-nx (2026-11-18): built aside, then swapped in
-  for (auto& player : tables) {
-    for (int layout = 0; layout < 2; ++layout) {
-      ButtonTable& t = player[layout];
-      t = {};
-      const bool by_position = layout == 1;
-      t.buttons[BitIndex(X_INPUT_GAMEPAD_A)] = by_position ? HidNpadButton_B : HidNpadButton_A;
-      t.buttons[BitIndex(X_INPUT_GAMEPAD_B)] = by_position ? HidNpadButton_A : HidNpadButton_B;
-      t.buttons[BitIndex(X_INPUT_GAMEPAD_X)] = by_position ? HidNpadButton_Y : HidNpadButton_X;
-      t.buttons[BitIndex(X_INPUT_GAMEPAD_Y)] = by_position ? HidNpadButton_X : HidNpadButton_Y;
-      t.buttons[BitIndex(X_INPUT_GAMEPAD_DPAD_UP)] = HidNpadButton_Up;
-      t.buttons[BitIndex(X_INPUT_GAMEPAD_DPAD_DOWN)] = HidNpadButton_Down;
-      t.buttons[BitIndex(X_INPUT_GAMEPAD_DPAD_LEFT)] = HidNpadButton_Left;
-      t.buttons[BitIndex(X_INPUT_GAMEPAD_DPAD_RIGHT)] = HidNpadButton_Right;
-      t.buttons[BitIndex(X_INPUT_GAMEPAD_START)] = HidNpadButton_Plus;
-      t.buttons[BitIndex(X_INPUT_GAMEPAD_BACK)] = HidNpadButton_Minus;
-      t.buttons[BitIndex(X_INPUT_GAMEPAD_LEFT_SHOULDER)] = HidNpadButton_L;
-      t.buttons[BitIndex(X_INPUT_GAMEPAD_RIGHT_SHOULDER)] = HidNpadButton_R;
-      t.buttons[BitIndex(X_INPUT_GAMEPAD_LEFT_THUMB)] = HidNpadButton_StickL;
-      t.buttons[BitIndex(X_INPUT_GAMEPAD_RIGHT_THUMB)] = HidNpadButton_StickR;
-      t.left_trigger = HidNpadButton_ZL;
-      t.right_trigger = HidNpadButton_ZR;
-    }
-  }
-  // The overrides: the same in both layouts, since they name Switch buttons.
-  struct Override {
-    const char* name;
-    std::string value;
-    int bit;  // XInput bit index; -1 / -2 = left / right trigger
-  };
-#define REX_INPUT_OVERRIDES(P)                                                                      \
-  {                                                                                                 \
-    {"input_" #P "_a", REXCVAR_GET(input_##P##_a), BitIndex(X_INPUT_GAMEPAD_A)},                  \
-    {"input_" #P "_b", REXCVAR_GET(input_##P##_b), BitIndex(X_INPUT_GAMEPAD_B)},                  \
-    {"input_" #P "_x", REXCVAR_GET(input_##P##_x), BitIndex(X_INPUT_GAMEPAD_X)},                  \
-    {"input_" #P "_y", REXCVAR_GET(input_##P##_y), BitIndex(X_INPUT_GAMEPAD_Y)},                  \
-    {"input_" #P "_lb", REXCVAR_GET(input_##P##_lb), BitIndex(X_INPUT_GAMEPAD_LEFT_SHOULDER)},    \
-    {"input_" #P "_rb", REXCVAR_GET(input_##P##_rb), BitIndex(X_INPUT_GAMEPAD_RIGHT_SHOULDER)},   \
-    {"input_" #P "_lt", REXCVAR_GET(input_##P##_lt), -1},                                         \
-    {"input_" #P "_rt", REXCVAR_GET(input_##P##_rt), -2},                                         \
-    {"input_" #P "_start", REXCVAR_GET(input_##P##_start), BitIndex(X_INPUT_GAMEPAD_START)},      \
-    {"input_" #P "_back", REXCVAR_GET(input_##P##_back), BitIndex(X_INPUT_GAMEPAD_BACK)},         \
-    {"input_" #P "_ls", REXCVAR_GET(input_##P##_ls), BitIndex(X_INPUT_GAMEPAD_LEFT_THUMB)},       \
-    {"input_" #P "_rs", REXCVAR_GET(input_##P##_rs), BitIndex(X_INPUT_GAMEPAD_RIGHT_THUMB)},      \
-    {"input_" #P "_up", REXCVAR_GET(input_##P##_up), BitIndex(X_INPUT_GAMEPAD_DPAD_UP)},          \
-    {"input_" #P "_down", REXCVAR_GET(input_##P##_down), BitIndex(X_INPUT_GAMEPAD_DPAD_DOWN)},    \
-    {"input_" #P "_left", REXCVAR_GET(input_##P##_left), BitIndex(X_INPUT_GAMEPAD_DPAD_LEFT)},    \
-    {"input_" #P "_right", REXCVAR_GET(input_##P##_right), BitIndex(X_INPUT_GAMEPAD_DPAD_RIGHT)}, \
-  }
-  const Override overrides[4][16] = {REX_INPUT_OVERRIDES(p1), REX_INPUT_OVERRIDES(p2), REX_INPUT_OVERRIDES(p3),
-                                     REX_INPUT_OVERRIDES(p4)};
-#undef REX_INPUT_OVERRIDES
-  for (size_t player = 0; player < tables.size(); ++player) {
-    for (const Override& o : overrides[player]) {
-      if (o.value.empty()) continue;
-      uint64_t mask = 0;
-      if (!ParseButtonList(o.name, o.value, mask)) continue;
-      for (ButtonTable& t : tables[player]) {
-        if (o.bit == -1) t.left_trigger = mask;
-        else if (o.bit == -2) t.right_trigger = mask;
-        else t.buttons[o.bit] = mask;
-      }
-      REXLOG_INFO("{} = {}", o.name, o.value);
-    }
-  }
-  std::lock_guard<std::mutex> lock(g_tables_mutex);
-  g_tables = tables;
-}
+// player_controls.h repeats these bits (the menus and the PC build do not include switch.h).
+namespace ctl = rex::input::controls;
+static_assert(ctl::button::kA == HidNpadButton_A && ctl::button::kB == HidNpadButton_B &&
+              ctl::button::kX == HidNpadButton_X && ctl::button::kY == HidNpadButton_Y &&
+              ctl::button::kStickL == HidNpadButton_StickL && ctl::button::kStickR == HidNpadButton_StickR &&
+              ctl::button::kL == HidNpadButton_L && ctl::button::kR == HidNpadButton_R &&
+              ctl::button::kZL == HidNpadButton_ZL && ctl::button::kZR == HidNpadButton_ZR &&
+              ctl::button::kPlus == HidNpadButton_Plus && ctl::button::kMinus == HidNpadButton_Minus &&
+              ctl::button::kLeft == HidNpadButton_Left && ctl::button::kUp == HidNpadButton_Up &&
+              ctl::button::kRight == HidNpadButton_Right && ctl::button::kDown == HidNpadButton_Down &&
+              ctl::button::kSL == HidNpadButton_AnySL && ctl::button::kSR == HidNpadButton_AnySR,
+              "player_controls.h: the bits do not match libnx HidNpadButton");
+// The XInput bit of each control (the triggers have none).
+constexpr uint16_t kControlBits[ctl::kControlCount] = {
+    X_INPUT_GAMEPAD_A,          X_INPUT_GAMEPAD_B,          X_INPUT_GAMEPAD_X,         X_INPUT_GAMEPAD_Y,
+    X_INPUT_GAMEPAD_LEFT_SHOULDER, X_INPUT_GAMEPAD_RIGHT_SHOULDER, 0,                  0,
+    X_INPUT_GAMEPAD_START,      X_INPUT_GAMEPAD_BACK,       X_INPUT_GAMEPAD_LEFT_THUMB, X_INPUT_GAMEPAD_RIGHT_THUMB,
+    X_INPUT_GAMEPAD_DPAD_UP,    X_INPUT_GAMEPAD_DPAD_DOWN,  X_INPUT_GAMEPAD_DPAD_LEFT, X_INPUT_GAMEPAD_DPAD_RIGHT};
 
 // blur-nx (2026-11-18): the game menu's buttons (input_menu_combo; SetGameMenuCombo): 0 until Setup sets them.
 std::atomic<uint64_t> g_game_menu_combo{0};
@@ -398,7 +229,7 @@ uint64_t ParseMenuCombo(const std::string& text) {
   auto flush = [&]() {
     if (token.empty()) return;
     uint64_t m = 0;
-    if (!SwitchButtonByName(token, m) || m == 0) bad = true;
+    if (!ctl::ButtonByName(token, m) || m == 0) bad = true;
     mask |= m;
     ++count;
     token.clear();
@@ -591,6 +422,8 @@ struct SwitchInputDriver::Slot {
   uint64_t menu_shortcuts = 0;
   // Port 934 (input_menu_combo_also): the state of the second set (rex/input/switch/combo_also.h).
   rex::input::switchpad::ComboAlso combo_also;
+  // burnout-nx (2026-12-19): the player's Options hotkey (input_pN_options_combo).
+  ctl::HotkeyLatch options_hotkey;
   // Port 206 (sims3-nx's): ZL and ZR seen during the current L+R hold (the two trigger shortcuts below).
   uint64_t trigger_seen = 0;
 
@@ -1027,6 +860,13 @@ SwitchInputDriver::~SwitchInputDriver() {
   }
 }
 
+// Some player holds a single Joy-Con sideways (the hold type is the system's, one for all).
+static bool AnySideways() {
+  for (int player = 0; player < ctl::kPlayers; ++player)
+    if (ctl::GetSettings(player).sideways) return true;
+  return false;
+}
+
 X_STATUS SwitchInputDriver::Setup() {
   // Reference counted in libnx. MarathonRecomp-NX found that without it the
   // first padUpdate can abort with 2345-0008 when HID was not brought up by
@@ -1039,7 +879,8 @@ X_STATUS SwitchInputDriver::Setup() {
   padConfigureInput(kPlayerCount, HidNpadStyleSet_NpadStandard);
   // Single Joy-Cons are held sideways (input_joycon_sideways): the hold type is for the system's own applets; the
   // stick still comes as the Joy-Con is built and Poll turns it (input_joycon_sideways_stick).
-  if (REXCVAR_GET(input_joycon_sideways)) {
+  ctl::Rebuild();
+  if (AnySideways()) {
     hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);
   }
 
@@ -1062,7 +903,6 @@ X_STATUS SwitchInputDriver::Setup() {
     UpdateConsoleModeLocked();
   }
   g_rex_switch_input_driver.store(this, std::memory_order_release);  // port 694
-  BuildButtonTables();
   // blur-nx (2026-11-18): the game menu's buttons.
   if (!SetGameMenuCombo(REXCVAR_GET(input_menu_combo))) {
     REXLOG_WARN("input_menu_combo = \"{}\": not two or more known buttons; A+B+X+Y+L+R",
@@ -1329,15 +1169,16 @@ void SwitchInputDriver::Poll(size_t index) {
   // (input_joycon_sideways_stick; the stick values are -32767..32767, so the negation stays in range).
   {  // blur-nx (2026-11-18): input_joycon_sideways changed in the game menu: the system is told the new hold type
     static std::atomic<int> told{-1};  // -1: Setup told it (or left the system's upright default)
-    const int want = REXCVAR_GET(input_joycon_sideways) ? 1 : 0;
+    const int want = AnySideways() ? 1 : 0;
     int was = told.load(std::memory_order_relaxed);
     if (was != want && told.compare_exchange_strong(was, want) && was != -1)
       hidSetNpadJoyHoldType(want ? HidNpadJoyHoldType_Horizontal : HidNpadJoyHoldType_Vertical);
   }
-  if (index != 0 && REXCVAR_GET(input_joycon_sideways)) {
+  const ctl::Settings settings = ctl::GetSettings(int(slot.ordinal));  // burnout-nx (2026-12-19): this player's
+  if (index != 0 && settings.sideways) {
     const uint32_t style = padGetStyleSet(&slot.pad);
     const uint32_t whole = HidNpadStyleTag_NpadJoyDual | HidNpadStyleTag_NpadFullKey | HidNpadStyleTag_NpadHandheld;
-    const bool turn = REXCVAR_GET(input_joycon_sideways_stick);  // blur-nx (2026-11-18): live (the game menu)
+    const bool turn = settings.sideways_stick;
     if (!(style & whole) && (style & HidNpadStyleTag_NpadJoyLeft)) {
       held = SidewaysLeftJoyCon(held);
       // Its top (the L button) points left: the Joy-Con's up is left, its right (the rail) is up.
@@ -1378,22 +1219,26 @@ void SwitchInputDriver::Poll(size_t index) {
     held = rex::input::switchpad::ApplyComboAlso(slot.combo_also, held, also, now_ms,
                                                  REXCVAR_GET(input_menu_combo_also_wait_ms));
   }
-  X_INPUT_GAMEPAD gamepad{};
-  ButtonTable table;  // blur-nx (2026-11-18): a copy (the game menu may rebuild the maps meanwhile)
-  {
-    std::lock_guard<std::mutex> lock(g_tables_mutex);
-    table = g_tables[slot.ordinal < g_tables.size() ? slot.ordinal : 0][REXCVAR_GET(input_xbox_layout) ? 1 : 0];
+  // burnout-nx (2026-12-19): the player's Options hotkey, all its buttons down on this one controller. Once per press
+  // (every button up before the next), never while a menu or a binding's capture has the controllers; its buttons stay
+  // from the game until they are up.
+  if (slot.options_hotkey.Update(held, settings.options_combo, !rex::ui::GameInputBlocked())) {
+    REXLOG_INFO("options hotkey: player {} ({})", slot.ordinal + 1, ctl::ButtonsText(settings.options_combo));
+    ctl::FireOptionsHotkey(int(slot.ordinal));
   }
+  held &= ~slot.options_hotkey.Hidden();
+  X_INPUT_GAMEPAD gamepad{};
+  const ctl::ButtonMap map = ctl::GetMap(int(slot.ordinal));
   uint16_t buttons = 0;
-  for (int i = 0; i < 16; ++i) {
-    if (held & table.buttons[i]) {
-      buttons |= uint16_t(1u << i);
+  for (size_t i = 0; i < ctl::kControlCount; ++i) {
+    if (held & map[i]) {
+      buttons |= kControlBits[i];
     }
   }
   gamepad.buttons = buttons;
   // ZL and ZR are digital.
-  gamepad.left_trigger = (held & table.left_trigger) ? 0xFF : 0;
-  gamepad.right_trigger = (held & table.right_trigger) ? 0xFF : 0;
+  gamepad.left_trigger = (held & map[size_t(ctl::Control::kLT)]) ? 0xFF : 0;
+  gamepad.right_trigger = (held & map[size_t(ctl::Control::kRT)]) ? 0xFF : 0;
   // HID reports up as positive Y, like XInput, so no inversion is needed.
   if (const int32_t dz = REXCVAR_GET(input_stick_deadzone); dz > 0) {  // port 195
     auto apply = [dz](HidAnalogStickState& st) {
@@ -1417,7 +1262,7 @@ void SwitchInputDriver::Poll(size_t index) {
   // Port 540 (input_right_stick_throttle): the right stick's push to the right as RT (rex/input/
   // right_stick_throttle_rule.h: 0 to 255 from a 6 % dead zone, ZR's whole trigger kept); the game sees the right stick
   // centred. After the stick's own dead zone and swaps above, so a worn stick's rest position gives no throttle.
-  if (REXCVAR_GET(input_right_stick_throttle)) {
+  if (settings.stick_throttle) {
     gamepad.right_trigger = ::rex::input::ThrottleTrigger(gamepad.right_trigger, right.x);
     gamepad.thumb_rx = 0;
     gamepad.thumb_ry = 0;
@@ -1867,6 +1712,7 @@ void SwitchInputDriver::OnDevicesAssigned(const std::vector<DeviceInfo>& devices
     for (const DeviceInfo& device : devices)
       if (device.id == slot->id) ordinal = device.ordinal, assigned = &device;
     slot->ordinal = ordinal;
+    ctl::PublishPadPlayer(int(i), int(ordinal));
     // banjo-nx (2026-10-21): which controller is which player, in the log (two-player checks).
     if (assigned) {
       REXLOG_INFO("controller: {} ({}) is player {}", assigned->name,
@@ -2125,7 +1971,7 @@ X_RESULT SwitchInputDriver::GetDeviceKeystroke(DeviceId id, uint32_t flags,
 }
 
 // blur-nx (2026-11-18, the game menu): the button maps built again from input_p1_* ... input_p4_* (set them first).
-void RebuildButtonMaps() { BuildButtonTables(); }
+void RebuildButtonMaps() { ctl::Rebuild(); }
 
 // blur-nx (2026-11-18): the game menu's buttons from now on (input_menu_combo's form); false (nothing changed) when the
 // text is not two or more known buttons.

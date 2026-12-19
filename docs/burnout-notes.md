@@ -650,3 +650,28 @@ clean guard report is not a look at the pictures.
 - XMA frame cache: this game's console logs show 75 to 89 % of the frames answered, 377 to 10,787 thrown out, and up to
   1.0 to 1.6 s of decoding in 10 s. On the PC 24 MB filled up (2,555 thrown out, 83.4 % answered); with 128 MB a race used
   60.7 MB and threw none out. `banjo_xma_frame_cache_mb = 128` in `app/burnout_switch_defaults.toml`.
+
+## The CONTROLS screens and the Options menu hotkey (2026-12-19, PC runs ui5 to ui7, reproduced)
+
+Pages: `app/src/burnout_controls_page.cpp`, opened by `burnout_mod_pages.cpp` (Page::kControls) from Driver Details >
+Settings and Pause > Options. Data: `sdk/include/rex/input/player_controls.h`, one set per player, read by the Switch
+driver and by the page. Artwork: `app/ui/controls`, made by `tools/make_controls_atlas.py`. Test:
+`tools/tests/player_controls_test.cpp`.
+
+**Is the race paused?** The screen's number (manager + 0xE0) is 0x1f in a race, 0x21 in the pause menu and 0x24 in its
+Options, but it stays 0x21 after RESUME. The byte at `0x829242D4` is 0 from the pause to the resume, Options included,
+and 1 in the race, on the start card, in the replay, the results and the front end (every pause of three runs). The
+pause menu's OPTIONS is option 2.
+
+**The menus' draw hook (`sub_82426FC0`) does not run in a race while no menu is up.** A request left for it was acted on
+only at the replay. The hotkey presses Start where the pad is read and the hook goes on once the pause menu draws.
+
+**The port's pages are visible in the PC build now** (replaces the 2026-12-02 note): the program's own Dear ImGui takes
+the SDK's context for the length of a page's draw (`overlay/sdk_context_scope.h`), its current context being per thread.
+`input_live_file` drives the pages too.
+
+**Every menu uses the player's bindings (the owner's request).** The port's pages knew the layout switch only, not the
+bindings. `controls::MenuMap` is now the one rule: the Switch button that presses the Xbox A accepts, the one that presses
+the Xbox B goes back, and so on; accept and back always have a button. `switch_imgui_input.h` feeds it to every dialog
+(`MenuPad` ignores buttons held while the map changes), and the prompts draw the Switch's symbol. The game's own prompts
+are painted in our copies of its bundles (`PaintButtons`, package `b4buttontextures`), for player 1 and at start only.

@@ -30,7 +30,8 @@ enum class From { kPause = 0, kDriverDetails = 1, kOverlay = 2, kXboxLive = 3, k
 // MP-B 0.3.2: kOptions, the OPTIONS menu the online menus open (MODS, CONFIGURATION, ACHIEVEMENTS, CONTROLS and the
 // plugins' pages: the rows the port adds to the game's own Options in Driver Details and in a race).
 // MP-B 0.3.4: kNotice, one message with OK (ShowNotice).
-enum class Page { kNone = 0, kPlugin = 1, kMods = 2, kAchievements = 3, kConfig = 4, kOptions = 5, kNotice = 6 };
+enum class Page { kNone = 0, kPlugin = 1, kMods = 2, kAchievements = 3, kConfig = 4, kOptions = 5, kNotice = 6,
+                  kControls = 7 };  // 2026-12-19: the CONTROLS screens (burnout_controls_page.h)
 
 // Any thread: opens the MODS page at the next frame (the game's input is held for the page while it is open).
 void Open(Page page, From from = From::kPause);

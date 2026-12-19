@@ -15,6 +15,7 @@
 #include <imgui.h>
 
 #include <rex/cvar.h>
+#include <rex/input/player_controls.h>  // burnout-nx (2026-12-19)
 #include <rex/logging.h>
 #include <rex/platform.h>
 #include <rex/runtime.h>
@@ -26,6 +27,7 @@
 #include <rex/ui/keybinds.h>
 #include <rex/ui/overlay/achievement_icon_cache.h>
 
+#include "renut_engine/gpu/overlay/sdk_context_scope.h"
 #include "burnout_mod_pages.h"  // burnout-nx 0.5.0: the one ACHIEVEMENTS screen
 #include "game_menu_fonts.h"
 #include "renut_engine/gpu/banjo_renut_tuning.h"  // port 540: MsaaPerMode / SmaaPerMode
@@ -698,9 +700,9 @@ std::vector<Setting> MakeSettings(const std::string& file) {
              "is kept in the settings file for the next start.";
     s.push_back(std::move(x));
   }
-  add(T_XBOXLAYOUT, "input_xbox_layout", false, on_off(), 0, Tr(H_XBOXLAYOUT));
-  add(T_SIDEWAYS, "input_joycon_sideways", false, on_off(), 0, Tr(H_SIDEWAYS));
-  add(T_SIDEWAYS_STICK, "input_joycon_sideways_stick", false, on_off(), 0, Tr(H_SIDEWAYS_STICK));
+  add(T_XBOXLAYOUT, "input_xbox_layout", false, on_off(), 1, Tr(H_XBOXLAYOUT));
+  add(T_SIDEWAYS, "input_joycon_sideways", false, on_off(), 1, Tr(H_SIDEWAYS));
+  add(T_SIDEWAYS_STICK, "input_joycon_sideways_stick", false, on_off(), 1, Tr(H_SIDEWAYS_STICK));
   // Port 540 (pgr3-nx): the right stick as the accelerator (input_right_stick_throttle; off by default; live). Only where
   // the key is defined (the Switch's input driver).
   if (rex::cvar::GetFlagInfo("input_right_stick_throttle")) {
@@ -869,6 +871,8 @@ std::string GameMenuCurrentRaw(const GameMenuDialog::Setting& s) { return Curren
 
 // ---- Fonts ----------------------------------------------------------------------------------------------------------
 
+static std::vector<std::pair<float, ImFont*>> g_controls_fonts;  // ControlsFont
+
 void AddGameMenuFonts(ImFontAtlas* atlas) {
   if (!atlas)
     return;
@@ -967,6 +971,34 @@ void AddGameMenuFonts(ImFontAtlas* atlas) {
   g_font_small_text = add(sizes[2]);
   g_font_large = g_cjk_sizes_once ? g_font_small : add(sizes[1]);
   g_font_large_text = g_cjk_sizes_once ? g_font_small_text : add(sizes[3]);
+  // The CONTROLS screens: their texts' sizes for 720 and 1080 lines, the Latin letters only (about 0.3 Mpixel).
+  static const ImWchar kPlain[] = {0x0020, 0x007E, 0};
+  ImFontConfig plain;
+  plain.FontDataOwnedByAtlas = false;
+  plain.OversampleH = 2;
+  plain.OversampleV = 1;
+  g_controls_fonts.clear();
+  for (float px : {13.4f, 15.7f, 18.0f, 20.2f, 23.5f, 27.0f, 32.5f, 40.3f, 48.7f, 60.5f})
+    g_controls_fonts.emplace_back(px, atlas->AddFontFromMemoryTTF(const_cast<unsigned char*>(kMenuFontRoboto),
+                                                                  int(sizeof(kMenuFontRoboto)), px, &plain, kPlain));
+}
+
+bool GameMenuIsEnglish() { return g_lang <= 0; }
+
+ImFont* ControlsFont(float px) {
+  ImFont* best = nullptr;
+  float distance = 1e9f;
+  for (const auto& [size, font] : g_controls_fonts)
+    if (const float d = std::abs(size - px); font && d < distance) distance = d, best = font;
+  return best ? best : ImGui::GetFont();
+}
+
+bool WriteConfigKeys(const std::vector<ConfigKey>& keys) {
+  GameMenuDialog* menu = GameMenuDialog::Instance();
+  if (!menu) return false;
+  std::vector<FileEdit> edits;
+  for (const ConfigKey& k : keys) edits.push_back({k.key, k.toml.empty(), k.toml});
+  return UpdateConfigFile(menu->config_path(), edits);
 }
 
 // ---- The dialog -----------------------------------------------------------------------------------------------------
@@ -999,6 +1031,14 @@ std::vector<GameMenuDialog::Setting>* GameMenuDialog::ConfigBegin() {
 void GameMenuDialog::ConfigChange(size_t row, int step) {
   if (row < settings_.size())
     Change(settings_[row], step);
+}
+void GameMenuDialog::ConfigSet(size_t row, int choice) {
+  if (row >= settings_.size() || choice < 0 || choice >= int(settings_[row].choices.size())) return;
+  Setting& s = settings_[row];
+  if (s.value == choice) return;
+  s.value = choice;
+  s.dirty = true;
+  if (!s.apply_on_close) Apply(s);
 }
 void GameMenuDialog::ConfigEnd() {
   for (Setting& s : settings_)
@@ -1172,10 +1212,8 @@ void GameMenuDialog::Apply(Setting& s) {
   }
   if (!rex::cvar::SetFlagByName(s.key, c.raw))
     REXLOG_WARN("game menu: {} = {} not taken", s.key, c.raw);
-#if REX_PLATFORM_SWITCH
   if (s.key.rfind("input_p", 0) == 0)
-    rex::input::nx::RebuildButtonMaps();
-#endif
+    rex::input::controls::Rebuild();
 }
 
 void GameMenuDialog::Save() {
@@ -1230,6 +1268,7 @@ int GameMenuDialog::RowCount() const {
 }
 
 void GameMenuDialog::OnDraw(ImGuiIO& io) {
+  const SdkContextScope context;  // 2026-12-19: the PC build shows the menu too
   if (const int want = g_game_request.exchange(0)) {
     controls_only_ = want == int(GameMenuPage::kControls) + 1;
     tab_ = want == int(GameMenuPage::kAchievements) + 1 ? kAchievements : controls_only_ ? kP1 : kSettings;
@@ -1491,7 +1530,7 @@ void GameMenuDialog::DrawSettingsRows(std::vector<Setting>& rows, bool controls,
   const float value_x = width * 0.52f;
   const float value_w = width - value_x - pad;
   const float arrow_w = font * 1.6f;
-  const bool by_position = rex::cvar::GetFlagByName("input_xbox_layout") == "true";
+  const bool by_position = rex::input::controls::GetSettings(player).xbox_layout;
   int& selected = row_[tab_];
   for (size_t i = 0; i < rows.size(); ++i) {
     Setting& s = rows[i];
@@ -1585,8 +1624,20 @@ void GameMenuDialog::DrawAchievements() {
 namespace {
 // The footer's texts, in the menu's language.
 #define kNote Tr(F_NOTE)
-#define kKeysList Tr(F_KEYS)
-#define kKeysScroll Tr(F_KEYS_SCROLL)
+// 2026-12-19: with the buttons of the player's bindings in place of "L/R" and "+", as every menu's prompts.
+static std::string KeysText(const char* text) {
+  namespace ctl = rex::input::controls;
+  std::string s = text;
+  auto swap = [&s](const std::string& from, const std::string& to) {
+    if (const size_t at = s.rfind(from); from != to && at != std::string::npos) s.replace(at, from.size(), to);
+  };
+  const std::string start = ctl::MenuButton(ctl::Control::kStart);
+  swap("+", start == "PLUS" ? std::string("+") : start);
+  swap("L/R", ctl::MenuButton(ctl::Control::kLB) + "/" + ctl::MenuButton(ctl::Control::kRB));
+  return s;
+}
+#define kKeysList KeysText(Tr(F_KEYS)).c_str()
+#define kKeysScroll KeysText(Tr(F_KEYS_SCROLL)).c_str()
 }  // namespace
 
 // The chosen row's help (and whether it is the four-core warning).
@@ -1639,7 +1690,8 @@ void GameMenuDialog::DrawFooter(float height) {
     dl->AddText(g_text_font, g_text_size, ImVec2(p.x + font * 0.3f, p.y + font * 0.45f),
                 U32(warning ? kWarn : kTextDim), help->c_str(), nullptr, width - font * 0.6f);
   // The * note and the buttons, at the bottom.
-  const char* keys = tab_ == kAchievements ? kKeysScroll : kKeysList;
+  const std::string keys_text = KeysText(tab_ == kAchievements ? Tr(F_KEYS_SCROLL) : Tr(F_KEYS));
+  const char* keys = keys_text.c_str();
   const bool note = tab_ == kSettings;
   const bool one_line = TextSize(kNote).x + TextSize(kKeysList).x + font * 1.5f <= width;
   const float keys_y = p.y + height - line + (line - g_text_size) * 0.5f;

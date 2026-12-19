@@ -28,6 +28,7 @@
 #include <rex/input/input_driver.h>
 #include <rex/input/input_system.h>
 #include <rex/input/mnk/mnk_input_driver.h>
+#include <rex/input/player_controls.h>  // burnout-nx (2026-12-19)
 #include <rex/input/nop/nop_input_driver.h>
 #include <rex/input/rumble_shaper.h>  // port 543
 #if REX_PLATFORM_SWITCH
@@ -39,6 +40,10 @@
 #include <rex/input/xinput/xinput_input_driver.h>
 #include <rex/logging.h>
 #include <rex/kernel/xam/online_provider.h>  // burnout-nx MP-B 0.3.0: B presses for the online gate
+
+namespace rex::ui {
+bool GameInputBlocked();  // rex/ui/imgui_dialog.h (not included: this library is below the UI)
+}  // namespace rex::ui
 
 #if REX_PLATFORM_SWITCH
 REXCVAR_DEFINE_STRING(input_backend, "switch", "Input", "Input backend: switch")
@@ -596,6 +601,24 @@ void ScriptedSticks(X_INPUT_GAMEPAD& pad) {
   pad.thumb_ry = axes[3];
 }
 #if !defined(__SWITCH__)
+// burnout-nx (2026-12-19): an Xbox pad's buttons as the Switch buttons of the same names (the PC has the Options menu
+// hotkey and the CONTROLS page's captures this way too).
+uint64_t PadAsSwitchButtons(uint16_t buttons, int left_trigger, int right_trigger) {
+  namespace b = controls::button;
+  static constexpr std::pair<uint16_t, uint64_t> kPairs[] = {
+      {X_INPUT_GAMEPAD_A, b::kA}, {X_INPUT_GAMEPAD_B, b::kB}, {X_INPUT_GAMEPAD_X, b::kX}, {X_INPUT_GAMEPAD_Y, b::kY},
+      {X_INPUT_GAMEPAD_LEFT_SHOULDER, b::kL}, {X_INPUT_GAMEPAD_RIGHT_SHOULDER, b::kR},
+      {X_INPUT_GAMEPAD_START, b::kPlus}, {X_INPUT_GAMEPAD_BACK, b::kMinus},
+      {X_INPUT_GAMEPAD_LEFT_THUMB, b::kStickL}, {X_INPUT_GAMEPAD_RIGHT_THUMB, b::kStickR},
+      {X_INPUT_GAMEPAD_DPAD_UP, b::kUp}, {X_INPUT_GAMEPAD_DPAD_DOWN, b::kDown},
+      {X_INPUT_GAMEPAD_DPAD_LEFT, b::kLeft}, {X_INPUT_GAMEPAD_DPAD_RIGHT, b::kRight}};
+  uint64_t held = 0;
+  for (const auto& [from, to] : kPairs)
+    if (buttons & from) held |= to;
+  if (left_trigger > 127) held |= b::kZL;
+  if (right_trigger > 127) held |= b::kZR;
+  return held;
+}
 // input_live_file's last good line (a line caught half written keeps the one before).
 struct LivePad {
   uint32_t buttons = 0;
@@ -609,7 +632,9 @@ LivePad LiveInput() {
   if (path.empty()) return {};
   std::lock_guard<std::mutex> lock(mutex);
   const double now = ScriptSeconds();
-  if (read_at >= 0.0 && now - read_at < 0.02) return pad;
+  // burnout-nx (2026-12-19): a menu of the port's has the pad, as it has a real one.
+  auto shown = [] { return rex::ui::GameInputBlocked() ? LivePad{} : pad; };
+  if (read_at >= 0.0 && now - read_at < 0.02) return shown();
   read_at = now;
   if (std::FILE* f = std::fopen(path.c_str(), "r")) {
     LivePad p;
@@ -618,8 +643,12 @@ LivePad LiveInput() {
       pad = p;
     std::fclose(f);
   }
-  return pad;
+  controls::PublishPad(0, PadAsSwitchButtons(uint16_t(pad.buttons), pad.axis[4], pad.axis[5]));
+  return shown();
 }
+}  // namespace
+void controls::PublishTestPad() { LiveInput(); }
+namespace {
 #endif
 // Buttons the script holds now for user 0 (the clock starts at the first poll); culdcept-nx: or user 1's script.
 // pgr3-nx (2026-12-01): 'read' is true for the game's controller read (GetState), which counts towards an '@Nr' press.
@@ -752,6 +781,23 @@ X_RESULT InputSystem::GetState(uint32_t user_index, X_INPUT_STATE* out_state) {
   const X_RESULT result = ReadState(user_index, out_state);
   if (result == X_ERROR_SUCCESS && out_state && StateFilter())  // port 631
     StateFilter()(user_index, out_state);
+#if !defined(__SWITCH__)  // burnout-nx (2026-12-19): the Options menu hotkey (on the Switch its driver has it)
+  if (user_index == 0 && result == X_ERROR_SUCCESS && out_state) {
+    static controls::HotkeyLatch latch;
+    const X_INPUT_GAMEPAD& pad = out_state->gamepad;
+    if (latch.Update(PadAsSwitchButtons(pad.buttons, pad.left_trigger, pad.right_trigger),
+                     controls::GetSettings(0).options_combo, !rex::ui::GameInputBlocked()))
+      controls::FireOptionsHotkey(0);
+    if (latch.Hidden()) {
+      uint16_t shown = 0;
+      for (int bit = 0; bit < 16; ++bit) {
+        const uint16_t one = uint16_t(pad.buttons & (1u << bit));
+        if (one && !(PadAsSwitchButtons(one, 0, 0) & latch.Hidden())) shown |= one;
+      }
+      out_state->gamepad.buttons = shown;
+    }
+  }
+#endif
   if (user_index == 0 && result == X_ERROR_SUCCESS && out_state) {  // burnout-nx MP-B 0.3.1: a press made for the title
     uint32_t changes = 0;
     const uint16_t injected = rex::kernel::xam::InjectedFirstControllerButtons(&changes);

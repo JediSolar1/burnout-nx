@@ -6,6 +6,7 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+#include <rex/input/player_controls.h>  // burnout-nx (2026-12-19)
 #include <rex/ui/window_switch.h>
 
 #include <rex/cvar.h>
@@ -18,7 +19,6 @@
 
 #include "rex/ui/switch_saltynx.h"
 
-REXCVAR_DECLARE(bool, input_xbox_layout);  // defined in switch_input_driver.cpp
 
 namespace rex::ui {
 
@@ -215,7 +215,21 @@ void ReadUiEntry(UiEntry& output, float touch_to_logical_x, float touch_to_logic
   }
 
   output = UiEntry{};
-  output.per_position = REXCVAR_GET(input_xbox_layout);
+  // burnout-nx (2026-12-19): each controller on its own too (the Controls screens' captures take one controller's
+  // buttons), and the menu's accept and back follow the player whose controller was used last.
+  {
+    static constexpr HidNpadIdType kIds[rex::input::controls::kPads] = {
+        HidNpadIdType_Handheld, HidNpadIdType_No1, HidNpadIdType_No2, HidNpadIdType_No3, HidNpadIdType_No4};
+    static PadState pads[rex::input::controls::kPads]{};
+    static bool pads_prepared = false;
+    for (int i = 0; i < rex::input::controls::kPads; ++i) {
+      if (!pads_prepared) padInitialize(&pads[i], kIds[i]);
+      padUpdate(&pads[i]);
+      rex::input::controls::PublishPad(i, padIsConnected(&pads[i]) ? padGetButtons(&pads[i]) : 0);
+    }
+    pads_prepared = true;
+  }
+  output.map = rex::input::controls::MenuMap(rex::input::controls::ActivePlayer());
   padUpdate(&gamepad);
   output.connected_gamepad = padIsConnected(&gamepad);
   if (output.connected_gamepad) {

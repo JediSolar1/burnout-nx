@@ -542,6 +542,7 @@ set(RENUT_SOURCES
     src/renut_branch_thunks.cpp  # port 688: the `b target` thunks tools/branch_thunks.py lists (nothing without its .inc)
     src/burnout_keys.cpp
     src/burnout_menu_patch.cpp  # burnout-nx (2026-11-30): the rows in the game's Pause > Options
+    src/burnout_controls_page.cpp  # burnout-nx (2026-12-19): the CONTROLS screens (app/ui/controls has their artwork)
     src/burnout_mod_pages.cpp  # burnout-nx (2026-11-30): the MODS page and the plugins' pages
     # burnout-nx (0.5.0): plugins. The loader and the host are in plugins/host (no game or SDK code in them: the PC
     # test harness builds the same files); burnout_plugins.cpp lends them the game's services.
@@ -1553,6 +1554,16 @@ foreach(_pair "kMenuFontProggyTiny:ProggyTiny.ttf" "kMenuFontRoboto:Roboto-Mediu
 endforeach()
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/game_menu_fonts/game_menu_fonts.h" "${_blur_menu_fonts_text}")
 target_include_directories(renut PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/game_menu_fonts")
+# burnout-nx (2026-12-19): the CONTROLS screens' artwork, one PNG as a byte array (tools/make_controls_atlas.py makes it
+# and controls_atlas.inc, the places in it, which burnout_controls_page.cpp includes).
+set(_controls_art "${CMAKE_CURRENT_SOURCE_DIR}/ui/controls/controls_atlas.png")
+file(READ "${_controls_art}" _hex HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _hex "${_hex}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/game_menu_fonts/controls_art.h"
+    "// Made by app/CMakeLists.txt from ui/controls/controls_atlas.png (do not edit).\n#pragma once\nstatic const unsigned char kControlsAtlasPng[] = {${_hex}};\n")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_controls_art}")
+target_include_directories(renut PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/ui/controls")
+unset(_hex)
 
 foreach(_dep imgui xxhash renderdoc)
     if(TARGET ${_dep})

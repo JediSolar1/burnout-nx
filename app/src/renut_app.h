@@ -2,6 +2,7 @@
 #include "profiler/banjo_pc_profiler.h"
 #include "banjo_pgo.h"
 #include "renut_bolt.h"  // renut-ultimate (2026-12-11): a BOLT-instrumented NRO's counter dumps
+#include <rex/input/player_controls.h>
 #include <rex/filesystem.h>
 #include <rex/platform.h>
 #include <rex/rex_app.h>
@@ -197,6 +198,7 @@ public:
     // (src/me, from masseffect-nx) and the emulated Xenos GPU plugin is not loaded (ReXApp only loads it
     // when config.graphics is empty).
     void OnPreSetup(rex::RuntimeConfig& config) override {
+        rex::input::controls::Rebuild();  // 2026-12-19: the players' settings (the Switch's driver does it too)
         burnout::menu_patch::Install();  // burnout-nx (2026-11-30): JUKEBOX and MODS rows in Pause > Options
         banjo::ApplyMasterSwitches();
 #if REX_PLATFORM_SWITCH

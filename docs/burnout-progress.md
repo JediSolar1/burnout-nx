@@ -857,3 +857,39 @@ Traps: a fresh tree runs the post-codegen twice unless it is configured with `-D
 `build_switch*.bat` leave `BUILD_DIR` set, so a `build_pc.bat` called after one in the same shell builds the Switch folder
 and says it is done; in the emulator the event's Continue screen took button presses held 0.6 s, not `@6r` ones.
 No console run was made, nothing was pushed, and no version was changed.
+
+## 2026-12-18: first optimised build of 0.1.1 on the console
+
+Profile from one console session of the recording build (a Traffic Attack with its replay, a crash event, a six-car race);
+PGO + LTO build, 0 build errors. The owner played four events on it, all in handheld, 720p, 0 errors in the last log:
+
+- Render thread 6.2 to 8.4 us a draw in the races, against about 11.3 for the everyday build (docked, other runs of the
+  first event): about 40 % less. Not a same-scene A/B.
+- Traffic Attack about 49 fps and a Motor City race about 57 (SMAA on); a preview lap 59.5 (lowest 10 s 56.9) and one more
+  race 51.9 (lowest 40.9), render thread 8.1 ms a frame in both, GPU 13.9 and 15.5 ms.
+- The GPU nearly fills the 16.7 ms in handheld. That it causes the dips is a guess: not tested. No docked run of this build
+  yet.
+
+Checked: the emulator and the console both load the player file correctly on this build. The file has three slots and the
+cursor starts on the one saved last, so a lower rank on the screen can be another slot, not a lost career.
+
+## 2026-12-19: the CONTROLS screens, per-player settings, the Options hotkey, the new icon (no NRO yet)
+
+PC build and runs only. Seen in the running game: both ways in, both layouts, L / R, scrolling, a binding changed and
+swapped, both sideways warnings (Cancel first), a two-button hotkey refused, the hotkey once per press (held 2.5 s),
+players apart, settings kept over a restart, reset of one player. `player_controls_test`: all passed. The changed
+sources compile for the Switch (objects only). Not tested: anything on a console or in split screen. The owner asked to
+approve the pictures before any NRO is made.
+
+Later the same day: the menus' buttons follow the bindings. PC runs ab2 (A and B swapped, LB on ZL) and ab3 (defaults):
+CONTROLS, ACHIEVEMENTS, CONFIGURATION, MODS and the game's own prompts agree, accept and back as bound. Not driven: the
+updater's window and the green menu. The owner approved the NRO build.
+
+CONFIGURATION, the same day: `WrapLines` put everything left on its last line, so long descriptions ran off the screen; it
+ends in "..." now and the panel's text is sized to fit. Each row has its effect on speed, the fastest and the best looking
+choice and the default (`FindConfigInfo`: this game's shipped values, not the base menu's `default_choice`), and the last
+row resets the page after a question. PC runs cfg1 and cfg2: five changed values reset and written. Not seen: the rows
+only the Switch has (4-core mode, frame generation).
+
+The optimised 0.1.1 NRO was built from this source (32 minutes, 0 errors) and packaged as `release-0.1.1`; the icon, the
+title and the version were read back from the file. Next: the console checks, with the owner's word.

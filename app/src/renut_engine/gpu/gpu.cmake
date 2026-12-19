@@ -430,7 +430,9 @@ function(renut_gpu_setup TARGET)
     # every ImGui symbol. The console uses the SDK's copy, and Renut's overlay is not started there (app_integration).
     if(NOT REXGLUE_PLATFORM_SWITCH)
         target_sources(${TARGET} PRIVATE ${renut_imgui_sources})
-        set_source_files_properties(${renut_imgui_sources} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+        # burnout-nx (2026-12-19): its current context is each thread's own (overlay/imgui_own_copy.h).
+        set_source_files_properties(${renut_imgui_sources} PROPERTIES SKIP_PRECOMPILE_HEADERS ON
+            COMPILE_DEFINITIONS "RENUT_IMGUI_OWN_COPY;IMGUI_USER_CONFIG=\"renut_engine/gpu/overlay/imgui_own_copy.h\"")
     endif()
     target_include_directories(${TARGET} BEFORE PRIVATE "${RENUT_IMGUI_DIR}")
     target_compile_definitions(${TARGET} PRIVATE RENUT_RECOMP)
