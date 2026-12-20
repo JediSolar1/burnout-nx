@@ -9,6 +9,8 @@
 //                                             and the file is one the port's compress_game_root.py packs
 //   switch/burnout-nx/mods/<mod>/...          0.5.0: the mods the player chose (the Jukebox: its manifest, its module
 //                                             jukebox.bnx, its notes), each file checked by its SHA-256 before this runs
+//   switch/burnout-nx/deko3d_shaders.bin (.idx), pipeline_list.bin   the precompiled shader cache, when chosen: made with
+//                                             this exact program, checked by SHA-256 before this runs
 //   switch/burnout-nx/INSTALLER_INFO.txt      what was made, from which release and which disc
 //
 // out: an output (lib/outputs.js: the zip stream or a folder the player chose) with addBytes(path, bytes),
@@ -24,7 +26,7 @@ async function* chunks(file, size = 8 << 20) {
   for (let at = 0; at < file.size; at += size) yield await file.read(at, Math.min(size, file.size - at));
 }
 
-export function infoText({ release, build, variant, disc, options, nroSource, packed, mods = [] }) {
+export function infoText({ release, build, variant, disc, options, nroSource, packed, mods = [], shaders = null }) {
   const v = VARIANTS[variant];
   return [
     `${TITLE} for Nintendo Switch: made by the burnout-nx web installer`,
@@ -38,6 +40,7 @@ export function infoText({ release, build, variant, disc, options, nroSource, pa
     `Movies:        ${options.movies ? 'H.265 re-encode (experimental, 65 % bitrate)' : 'as on the disc (WMV3)'}`,
     `Compression:   ${options.compression === 'lz4' ? `LZ4 blocks (${packed} files as NAME.lz4b)` : 'none'}`,
     `Mods:          ${mods.length ? mods.map((m) => `${m.name}${m.version ? ` ${m.version}` : ''}`).join(', ') : 'none'}`,
+    `Shader cache:  ${shaders ? `precompiled${shaders.variants ? ` (${shaders.variants} shader variants)` : ''}` : 'none (the game makes its own as you play)'}`,
     `Game:          ${disc}`,
     `Release list:  ${release.generated || ''}`.trimEnd(),
     `Made:          ${new Date().toISOString().replace('T', ' ').slice(0, 16)} UTC`,
@@ -51,8 +54,9 @@ export function infoText({ release, build, variant, disc, options, nroSource, pa
 // Returns { entries: [{ path, size }] (what was written, in order), packedIn, packedOut, packed, copied }.
 // movie(bytes, onFrame) -> { bytes, kbps, why }: the experimental H.265 re-encode (lib/burnout_movies.js), when chosen.
 // mods: [{ id, name, version, files: [{ path, bytes }] }]: written under mods/<id>/ (the caller has checked each file).
+// shaders: { variants, files: [{ path, bytes }] } or null: the shader cache, written beside the program (checked likewise).
 export async function buildPackage({ release, build, variant, nro, nroSource, game, options, out, compress, inFlight = 32,
-                                     movie = null, mods = [], events = {} }) {
+                                     movie = null, mods = [], shaders = null, events = {} }) {
   const { log = () => {}, progress = () => {}, stage = () => {} } = events;
   const v = VARIANTS[variant];
   if (!v) throw new Error(`unknown variant ${variant}`);
@@ -74,6 +78,11 @@ export async function buildPackage({ release, build, variant, nro, nroSource, ga
   for (const m of mods) {
     for (const f of m.files) await put(`mods/${m.id}/${f.path}`, f.bytes);
     log(`Mod: ${m.name}${m.version ? ` ${m.version}` : ''}, ${m.files.length} files in ${ROOT}/mods/${m.id}/.`);
+  }
+
+  if (shaders) {
+    for (const f of shaders.files) await put(f.path, f.bytes);
+    log(`Shader cache: ${shaders.variants ? `${shaders.variants} shader variants, ` : ''}${shaders.files.length} files in ${ROOT}/.`);
   }
 
   let packed = 0, copied = 0, packedIn = 0, packedOut = 0, keptPlain = 0;
@@ -149,8 +158,8 @@ export async function buildPackage({ release, build, variant, nro, nroSource, ga
 // The package as it must be: every game file once, as itself or as NAME.lz4b (never both), and the program files.
 // entries: [{ path, size }] as written; files: the game's [{ path, size }]. Returns a list of problems (empty: good).
 // movies: the movies were re-encoded (their size is then the new file's, checked by lib/burnout_movies.js).
-// mods: [{ id, files: [{ path, size }] }] as chosen: each of their files must be there with its size.
-export function checkEntries(entries, files, variant, mode = 'full', movies = false, mods = []) {
+// mods: [{ id, files: [{ path, size }] }] as chosen: each of their files must be there with its size. shaders likewise.
+export function checkEntries(entries, files, variant, mode = 'full', movies = false, mods = [], shaders = null) {
   if (mode === 'update') files = [];
   const problems = [];
   const have = new Map();
@@ -168,6 +177,11 @@ export function checkEntries(entries, files, variant, mode = 'full', movies = fa
       if (!e) problems.push(`${ROOT}/mods/${m.id}/${f.path} is missing`);
       else if (e.size !== f.size) problems.push(`mods/${m.id}/${f.path} has ${e.size} bytes, the release's ${f.size}`);
     }
+  }
+  for (const f of shaders?.files || []) {
+    const e = have.get(`${ROOT}/${f.path}`.toLowerCase());
+    if (!e) problems.push(`${ROOT}/${f.path} is missing`);
+    else if (e.size !== f.size) problems.push(`${f.path} has ${e.size} bytes, the release's ${f.size}`);
   }
   for (const f of files) {
     const plain = have.get(`${ROOT}/game_root/${f.path}`.toLowerCase());

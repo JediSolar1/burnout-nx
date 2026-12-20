@@ -6,6 +6,7 @@
 //                 capabilities: { lz4b, hevc_movies },                            what that NRO reads
 //                 variants: { general | tester: { nro_sha256, nro_size, build_kind, nro: "builds/<id>/<variant>/burnout-nx.nro",
 //                                                  an https:// address, or null } },
+//                 shader_cache: { name, variants, nro_sha256, files: [ { path, src, size, sha256 } ] },   (0.1.1, optional)
 //                 mods: { <id>: { name, version, summary, default, files: [ { path, src, size, sha256 } ] } } } ] }  (0.5.0, optional)
 // A variant whose "nro" is a path is downloaded from this site ("precompiled"); one with null is known by its hash
 // only, and the player gives that NRO themself (an NRO they were given or compiled): the page checks it is that file.
@@ -13,6 +14,8 @@
 // to read such a file from another site, so the page then offers the address as a link and takes the downloaded
 // file from the player; either way the file is accepted only with the SHA-256 this list names.
 // A mod's files live under builds/<id>/mods/<mod>/ and go to switch/burnout-nx/mods/<mod>/<path> in the package.
+// The shader cache's files live under builds/<id>/shader-cache/ and go to switch/burnout-nx/ beside the program. It is
+// made with one program and offered with that one only: nro_sha256 must be the program's of the variant chosen.
 // Release files live under builds/<id>/ and an id is never reused (the port's numbering rule), so a cached file of
 // one release can never be taken for another's; every file is checked by its SHA-256 anyway.
 
@@ -56,6 +59,24 @@ export function modsOf(build) {
     out.push({ id, name: m.name || id, version: m.version || '', summary: m.summary || '', default: !!m.default, files: m.files });
   }
   return out;
+}
+
+// The shader cache a release offers with a variant's program: { name, variants, files }, or null. Only the three files the
+// program reads beside itself are ever written.
+export const SHADER_FILES = ['deko3d_shaders.bin', 'deko3d_shaders.bin.idx', 'pipeline_list.bin'];
+export function shaderCacheOf(build, variant) {
+  const c = build?.shader_cache;
+  if (!c || !Array.isArray(c.files)) return null;
+  if (c.nro_sha256 !== build.variants?.[variant]?.nro_sha256) return null;
+  const names = c.files.map((f) => f.path);
+  if (new Set(names).size !== names.length || !names.includes('deko3d_shaders.bin')) throw new Error('the release list\'s shader cache is not one this page reads');
+  for (const f of c.files) {
+    if (!SHADER_FILES.includes(f.path) || typeof f.src !== 'string' || !/^builds\/[0-9A-Za-z._-]+\/shader-cache\/[0-9a-z_.]+$/.test(f.src) ||
+        !/^[0-9a-f]{64}$/.test(f.sha256 || '') || !Number.isInteger(f.size)) {
+      throw new Error(`the release list's shader cache names a file this page will not write (${f.path})`);
+    }
+  }
+  return { name: c.name || 'Precompiled shader cache', variants: Number.isInteger(c.variants) ? c.variants : 0, files: c.files };
 }
 
 // An NRO the player gave: the build and variant whose hash it has, or null.

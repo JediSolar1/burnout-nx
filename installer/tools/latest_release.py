@@ -3,7 +3,7 @@
 this at every deploy, so the page always offers the latest release's NRO).
 
   python tools/latest_release.py --release-json latest.json --nro burnout-nx.nro --release-dir _site/release
-      [--mod jukebox=<folder with mod.ini and the built jukebox.bnx>] [--commit <sha>]
+      [--mod jukebox=<folder with mod.ini and the built jukebox.bnx>] [--shader-cache shader-cache.zip] [--commit <sha>]
 
 --release-json: the release as GitHub's API gives it (gh api repos/<owner>/<repo>/releases/latest): GitHub's "Latest",
     never a draft or a prerelease, the same release the in-game updater offers. Its tag is the release id.
@@ -13,6 +13,10 @@ this at every deploy, so the page always offers the latest release's NRO).
     builds/<tag>/general/burnout-nx.nro there, so the page downloads it from its own site: a browser cannot read a
     file from a private repository's release, or from github.com's downloads at all (no CORS permission).
 --mod: as tools/make_release.py --mod: a mod the page offers with this release, copied with every file's SHA-256.
+
+--shader-cache: the release's shader-cache.zip (tools/make_shader_cache.py of the port): deko3d_shaders.bin, its index and
+    pipeline_list.bin, and shader_cache.json, which names the NRO it was made with. Taken only when that is this NRO and
+    the zip has the digest GitHub records; otherwise the page offers none, and the deploy goes on.
 
 The rest of the build entry (the game the port is made from, its file list and the NRO's capabilities) is taken from
 the newest build already in the manifest: the port supports one edition of the game, and a release that changes that
@@ -26,10 +30,44 @@ import os
 import re
 import shutil
 import sys
+import zipfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, 'tools'))
 from make_release import NRO_NAME, SCHEMA, check_nro, collect_mod, sha256_file  # noqa: E402
+
+
+CACHE_NAME = 'shader-cache.zip'
+CACHE_FILES = ('deko3d_shaders.bin', 'deko3d_shaders.bin.idx', 'pipeline_list.bin')
+
+
+def collect_shader_cache(path, rel, nro_sha, release_dir, tag):
+    """The manifest's "shader_cache" entry, its files copied to builds/<tag>/shader-cache/; or (None, why)."""
+    asset = next((x for x in rel.get('assets', []) if x.get('name') == CACHE_NAME), None)
+    if not asset:
+        return None, f'{tag} has no asset named {CACHE_NAME}'
+    digest = (asset.get('digest') or '').lower()
+    if digest != 'sha256:' + sha256_file(path):
+        return None, f'{path} is not the file GitHub records ({digest or "no digest"})'
+    try:
+        with zipfile.ZipFile(path) as z:
+            info = json.loads(z.read('shader_cache.json'))
+            data = {n: z.read(n) for n in CACHE_FILES}
+    except (zipfile.BadZipFile, KeyError, ValueError) as e:
+        return None, f'{path}: {e}'
+    if info.get('nro_sha256') != nro_sha:
+        return None, f'it was made with another NRO ({str(info.get("nro_sha256"))[:16]})'
+    if data['deko3d_shaders.bin'][:4] != b'BDKC' or data['pipeline_list.bin'][:4] != b'RNPL':
+        return None, 'its files are not a shader cache and a pipeline list'
+    files = []
+    for name, content in data.items():
+        src = f'builds/{tag}/shader-cache/{name}'
+        dst = os.path.join(release_dir, *src.split('/'))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with open(dst, 'wb') as f:
+            f.write(content)
+        files.append({'path': name, 'src': src, 'size': len(content), 'sha256': sha256_file(dst)})
+    return {'name': 'Precompiled shader cache', 'variants': int(info.get('variants', 0)), 'nro_sha256': nro_sha, 'files': files}, ''
 
 
 def main():
@@ -38,6 +76,7 @@ def main():
     ap.add_argument('--nro', required=True)
     ap.add_argument('--release-dir', required=True)
     ap.add_argument('--mod', action='append', default=[], metavar='ID=FOLDER')
+    ap.add_argument('--shader-cache', default='')
     ap.add_argument('--commit', default='')
     a = ap.parse_args()
 
@@ -95,12 +134,22 @@ def main():
     mods = dict(collect_mod(spec, a.release_dir, tag) for spec in a.mod)
     if mods:
         build['mods'] = mods
+    build.pop('shader_cache', None)
+    why = 'none given'
+    if a.shader_cache and os.path.isfile(a.shader_cache):
+        cache, why = collect_shader_cache(a.shader_cache, rel, sha, a.release_dir, tag)
+        if cache:
+            build['shader_cache'] = cache
     manifest['latest'] = tag
     manifest['generated'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     with open(path, 'w', encoding='utf-8', newline='\n') as f:
         json.dump(manifest, f, indent=1)
         f.write('\n')
     print(f'latest: {tag} (version {version}), {NRO_NAME} {sha} {size:,} bytes at release/{nro_rel}')
+    if build.get('shader_cache'):
+        print(f'  shader cache: {build["shader_cache"]["variants"]} variants')
+    else:
+        print(f'  no shader cache on the page: {why}')
     for mid, mod in mods.items():
         print(f'  mod {mid}: {mod["name"]} {mod["version"]}, {len(mod["files"])} files')
 

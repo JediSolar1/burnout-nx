@@ -74,8 +74,15 @@ boundaries, call counts, profile sample counts) with the reasoning behind them.
 - Run `git status` and `git diff --cached --stat` before every commit. A new kind of local output gets an ignore
   rule before it can be staged.
 - Do not add CI that needs the game or uploads build outputs.
-- Do not attach NROs, ELFs, shader packages or captures to issues, pull requests or releases.
+- Do not attach NROs, ELFs, shader packages or captures to issues or pull requests; to a release only by the owner's decision.
 - Describe a picture fault in words, with draw and shader identifiers. Do not attach the screenshot.
+
+## The release's shader cache (owner's decision, 2026-12-19)
+
+The owner decided to publish the shader cache made for release 0.1.1 as a file of the GitHub release, `shader-cache.zip`
+(`tools/make_shader_cache.py`), for the web installer. It holds the game's shaders compiled for the Switch, which the
+published NRO also carries in another form. It is an exception for release files only: no cache, index or pipeline list goes
+into git, and `.gitignore` keeps covering them.
 
 ## The NRO's icon (owner's decision, 2026-11-25)
 

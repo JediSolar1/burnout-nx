@@ -55,3 +55,12 @@ owner's word, and the file there may not be 0.5.0); a wrong NRO given by hand in
 - **The NRO release workflow and `tools/ci/build_nros.ps1`:** not run. They need the self-hosted runner and a prepared
   workspace, and the build would take hours on a PC that other work was using.
 - **Another region's disc:** refused by design (one `default.xex`). Its message has only been unit-tested.
+
+## The shader cache option (2026-12-19, release 0.1.1)
+
+| What | How | Result |
+| --- | --- | --- |
+| Unit tests | `node --test test/unit_node.mjs`, with the new ones for the cache's place in the list and in the package | OK |
+| The deploy step | `latest_release.py --shader-cache` with the real file, then `check_release.py --dir` | OK, 3 cache files checked |
+| Whole package in Node | `test/full_node.mjs --shaders`, then `check_zip.py --shaders`: 810 entries, 804 game files | OK |
+| The page itself | Headless Chrome (`test/ui_cdp.mjs`, no compression): the option was offered and ticked by itself, 3 files with their SHA-256 checked, and the page's own check of the 810-file ZIP passed | OK |

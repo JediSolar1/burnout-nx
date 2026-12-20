@@ -105,6 +105,8 @@ jobs:
             exit 1
           fi
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern burnout-nx.nro --dir out/latest --clobber
+          # optional: the shader cache made with this NRO (a release without one deploys without the option)
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern shader-cache.zip --dir out/latest --clobber || true
           commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
@@ -133,7 +135,8 @@ jobs:
           set -euo pipefail
           python tools/stamp_site.py ../_site --version "${GITHUB_SHA::12}"
           python tools/latest_release.py --release-json ../out/latest/release.json --nro ../out/latest/burnout-nx.nro \
-            --release-dir ../_site/release --commit "${{ steps.latest.outputs.commit }}" --mod jukebox=../out/mods/jukebox
+            --release-dir ../_site/release --commit "${{ steps.latest.outputs.commit }}" --mod jukebox=../out/mods/jukebox \
+            --shader-cache ../out/latest/shader-cache.zip
           python test/check_release.py --dir ../_site/release
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

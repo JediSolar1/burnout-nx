@@ -14,7 +14,7 @@ general guide is the base's `docs/shader-variant-predictor.md`; this page has th
 | Score cuts for this game | **Not calibrated.** One console list is not enough; ssasr-nx's cuts (0.0908 for 95 %, 0.0063 for 99 %) are that game's. |
 | The NRO's version 2 (compressed) cache reader | In the source since the sync. **Not tested** on this port, in the emulator or on the console. |
 | Version 2 caches | **Off.** Nothing writes one: no `--dksh-dict` anywhere in this port's tools or installer. |
-| The web installer's shader cache option | Shown, disabled, "Coming later". It fetches and writes nothing. |
+| The web installer's shader cache option | Offered when the release has a `shader-cache.zip` for its exact NRO (2026-12-19, "The 0.1.1 cache" below). |
 
 Do not ship a version 2 cache until the NRO that reads it and the cache made for it have been tested together
 (the rule at the end).
@@ -209,9 +209,27 @@ The rule for this port:
 - So a version 2 cache may only ever be written beside an NRO that has the reader, and only after that pair has been
   tested: the reader on a version 2 cache in the emulator, then on the console, with the unpack count and failures
   read from the deko3d stats line ("N unpacked (X MB in Y ms)").
-- Until then nothing in this port passes `--dksh-dict`, and the installer's shader cache option stays disabled. When
-  it is enabled, the installer must write the cache only together with that release's own NRO, never onto a card
-  that keeps an older one.
+- Until then nothing in this port passes `--dksh-dict`, and the installer's shader cache is version 1. The
+  installer writes a cache only together with that release's own NRO, never onto a card that keeps an older one.
+
+## The 0.1.1 cache (2026-12-19)
+
+Made by the console itself with release 0.1.1's own NRO (`964F615C...`), started on an empty cache, and packed by
+`tools/make_shader_cache.py` as the release file `shader-cache.zip` (760,804 bytes).
+
+| Thing | Value |
+| --- | --- |
+| Pipeline list | 3,787 records: every list of this port so far, the same pipelines at the other render heights, and PC recordings of all six split screen modes (those added 20 variants, none of them in any earlier list). |
+| Stage variants the list needs | 623, all in the cache. The cache has 1,032 records (3,514,744 bytes): the rest are what the program asked for besides. |
+| Fresh start, only these files, the release's settings | A race and a crash event from a new start each: 0 compiles, 0 misses, the cache file unchanged, the pictures right. |
+| Not covered | Shaders no run has reached, and settings that change the shaders away from the defaults. The program compiles those itself, as before, and adds them to the cache. Split screen was not repeated on the finished cache. |
+
+Two traps met on the way:
+
+- A `deko3d_glsl.bin` left next to the NRO replaces the NRO's own shaders (105 of 128 differed). A cache made there fits no
+  other card. Look for the file first.
+- `deko3d_variant_cache.py` leaves out the vertex layout constants (1430 and up) that the program adds, so 34 variants
+  looked missing that were there. `make_shader_cache.py --log` finds them through the console's `deko3d.log`.
 
 ## For the web installer, later
 

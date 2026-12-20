@@ -908,3 +908,14 @@ accept and back with A and B swapped, 360 ICONS on and off, the rows only the Sw
 - `burnout_360_icons` (default true): the prompts show the Xbox 360's buttons; false, the Switch's. The game's own menus follow
   at the next start (`kPatchVersion` 10). The CONTROLS screens always show the Switch's.
 - Seen only on the console: its font is wider, and three titles on CONFIGURATION ended in "...". They may take three lines now.
+
+## 2026-12-19: 0.1.1's shader cache for the web installer (the owner's request and word for the console)
+
+- The console compiled the cache itself with the released NRO, from an empty file: 1,032 records, all 623 variants the list
+  needs. The owner played a split screen race and a Crash Battle for it. Numbers, coverage and limits:
+  docs/shader-variant-predictor-burnout.md, "The 0.1.1 cache".
+- Fresh starts with only the release file's contents and the release's settings: a race and a crash event, 0 compiles.
+- `tools/make_shader_cache.py` (new) packs it; the installer offers it when the release carries it for its exact NRO.
+- The card had an old `deko3d_glsl.bin` that replaced the NRO's shaders. The first cache of the day was made with it and
+  thrown away. The file was set aside on the card.
+- The virtual pad can lose player 1 to a real controller in the middle of a run: look at a picture before trusting presses.

@@ -99,8 +99,8 @@ python test/check_release.py --dir release
 - `--mod` copies the mod's folder to `release/builds/<id>/mods/<mod>/` with each file's size and SHA-256. A `config/`
   folder and the player's songs are never taken, so an install over an older one keeps the player's settings. A
   plugin's module is a build output: publishing it is the owner's decision, as for the NROs.
-- The page's Mods box lists what the release offers (today: Jukebox). The shader cache option is shown, disabled,
-  "Coming later": nothing is fetched or written for it.
+- The page's Mods box lists what the release offers (today: Jukebox). The shader cache option is there when the
+  release carries a `shader-cache.zip` made with its exact NRO (`--shader-cache`, README.md "Shader cache").
 
 `release/manifest.json` in the repository lists no 0.5.0 release yet: it is added when the 0.5.0 NRO exists and the
 owner has decided where it is hosted.

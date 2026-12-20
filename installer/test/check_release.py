@@ -63,6 +63,17 @@ def check_schema(m):
                 bad.append(f'{b.get("id")}: no {v} NRO hash')
             elif e.get('nro') and not e['nro'].startswith((f'builds/{b["id"]}/', 'https://')):
                 bad.append(f'{b.get("id")}: {v} NRO outside builds/{b["id"]}/ and not an https address')
+        cache = b.get('shader_cache')
+        if cache is not None:
+            names = [f.get('path') for f in cache.get('files', [])]
+            if sorted(names) != ['deko3d_shaders.bin', 'deko3d_shaders.bin.idx', 'pipeline_list.bin']:
+                bad.append(f'{b.get("id")}: its shader cache has the files {names}')
+            if cache.get('nro_sha256') != b.get('variants', {}).get('general', {}).get('nro_sha256'):
+                bad.append(f'{b.get("id")}: its shader cache was made with another NRO')
+            for f in cache.get('files', []):
+                if (not f.get('src', '').startswith(f'builds/{b["id"]}/shader-cache/') or not isinstance(f.get('size'), int)
+                        or not re.fullmatch(r'[0-9a-f]{64}', f.get('sha256', ''))):
+                    bad.append(f'{b.get("id")}: shader cache file {f.get("path")} is not one the page will write')
         # 0.5.0: the mods a release offers
         for mid, mod in (b.get('mods') or {}).items():
             if not re.fullmatch(r'[a-z0-9_-]{1,32}', mid) or not mod.get('files'):
@@ -105,7 +116,7 @@ def main():
                 remote.append((b.get('id'), e['nro'], e['nro_sha256']))
             elif e.get('nro'):
                 wanted.append((e['nro'], e['nro_sha256'], e.get('nro_size')))
-        for mod in (b.get('mods') or {}).values():
+        for mod in [*(b.get('mods') or {}).values(), b.get('shader_cache') or {}]:
             for f in mod.get('files', []):
                 if f.get('src'):
                     wanted.append((f['src'], f.get('sha256'), f.get('size')))

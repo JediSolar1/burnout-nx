@@ -6,7 +6,7 @@
 import { listXiso } from './lib/xiso.js';
 import { checkGameFiles, describeProblems, optionalPaths } from './lib/game_check.js';
 import { NRO_NAME, ROOT, STAND_IN, TITLE_ID, VARIANTS } from './lib/burnout.js';
-import { checkManifest, buildsFor, hosted, identifyNro, latestBuild, modsOf, nroInfo, nroUrl, remote } from './lib/release.js';
+import { checkManifest, buildsFor, hosted, identifyNro, latestBuild, modsOf, nroInfo, nroUrl, remote, shaderCacheOf } from './lib/release.js';
 import { xexInfo } from './lib/xex.js';
 import { verifyZip } from './lib/verify_zip.js';
 import { canEncodeHevc } from './lib/movies.js';
@@ -355,6 +355,27 @@ function fillMods(b) {
     : mods.length ? 'A mod can be switched off later in the game (Pause, Options, MODS). Your songs and mod settings on the card are never replaced.'
       : `Release ${b.version} offers no mods on this page.`;
 }
+// ---------- the shader cache a release offers (0.1.1) ----------
+// Offered only with the exact program it was made with (lib/release.js shaderCacheOf); ticked until the player unticks it.
+function fillShaders(b, variant) {
+  let cache = null;
+  try { cache = b ? shaderCacheOf(b, variant) : null; } catch (e) { if (state.shadersFor !== b.id) log(e.message, true); }
+  state.shadersFor = b?.id || null;
+  const box = $('shader-cache');
+  const offered = !!cache;
+  if (offered && box.disabled) box.checked = state.shadersChoice !== false;
+  if (!offered) box.checked = false;
+  box.disabled = !offered;
+  $('shader-cache-row').classList.toggle('disabled', !offered);
+  $('shader-cache-tag').hidden = offered || !b;
+  const bytes = cache ? cache.files.reduce((n, f) => n + f.size, 0) : 0;
+  $('shader-cache-text').textContent = offered
+    ? `Adds ${cache.variants ? `${cache.variants} ` : ''}shaders already compiled on a Switch with this exact program (${size(bytes)}), so the game has ` +
+      'far fewer short pauses the first time you see something new. Anything it does not hold, the game still makes as you play. ' +
+      'On a card that already has a shader cache, this one takes its place.'
+    : 'Lets the game start with its shaders already compiled. This release has none on this page: the game makes its own cache as you play.';
+}
+$('shader-cache').addEventListener('change', (event) => { state.shadersChoice = event.target.checked; });
 const chosenMods = () => [...document.querySelectorAll('input[name=mod]')].filter((i) => i.checked).map((i) => i.value);
 
 for (const r of [...radios('variant'), ...radios('compression'), ...radios('nro'), ...radios('output')]) r.addEventListener('change', refresh);
@@ -399,6 +420,7 @@ function refresh() {
   // Before the game is chosen, the latest release's mods are shown so the player can see what is offered.
   const modsBuild = b || state.manifest?.builds.find((x) => x.id === state.manifest.latest) || null;
   if (state.modsFor !== (modsBuild?.id || null)) fillMods(modsBuild);
+  fillShaders(modsBuild, variant);
   const anyHosted = state.manifest?.builds.some((x) => Object.values(x.variants || {}).some((v) => v.nro));
   const hostedHere = b ? hosted(b, variant) : anyHosted;
   $('nro-hosted-row').classList.toggle('disabled', !hostedHere);
@@ -516,10 +538,11 @@ async function start(mode) {
   const options = { compression: mode === 'update' ? 'off' : picked('compression'), mode, movies: mode !== 'update' && $('movies').checked };
   const mods = chosenMods();
   $('mods-li').hidden = !mods.length;
+  const shaders = !$('shader-cache').disabled && $('shader-cache').checked;
   $('nro-link').hidden = true;
   log(`Creating the ${mode === 'update' ? 'update' : 'full'} package: release ${b.version}, ${VARIANTS[variant].name}, ` +
       `${mode === 'update' ? 'program and settings only' : options.compression === 'lz4' ? 'LZ4 packing' : 'no compression'}, ` +
-      `${mods.length ? `mods: ${mods.join(', ')}` : 'no mods'}, ` +
+      `${mods.length ? `mods: ${mods.join(', ')}` : 'no mods'}, ${shaders ? 'precompiled shader cache' : 'no shader cache'}, ` +
       `${output === 'dir' ? `written to the folder "${dirHandle.name}"` : `downloaded as ${state.zipName}`}.`);
   const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   const channel = output === 'zip' ? new MessageChannel() : null;
@@ -555,7 +578,8 @@ async function start(mode) {
       setProgress(1);
       const what = `Release ${data.build.version}${data.build.commit ? ` (commit ${data.build.commit.slice(0, 12)})` : ''}, ${VARIANTS[variant].name}`;
       const packedLine = (data.packed ? ` ${data.packed} files packed, ${size(data.packedIn - data.packedOut)} saved.` : '') +
-        (data.mods?.length ? ` Mods: ${data.mods.map((m) => `${m.name}${m.version ? ` ${m.version}` : ''}`).join(', ')}.` : '');
+        (data.mods?.length ? ` Mods: ${data.mods.map((m) => `${m.name}${m.version ? ` ${m.version}` : ''}`).join(', ')}.` : '') +
+        (data.shaders ? ' Precompiled shader cache included.' : '');
       if (output === 'zip') {
         state.expected = data.entries;
         log(`Written in ${data.seconds} s: ${state.zipName}, ${size(data.size)}, ${data.count} files, every one checked as it was written.`);
@@ -619,7 +643,7 @@ async function start(mode) {
   const transfer = channel ? [channel.port1] : [];
   worker.postMessage({
     releaseBase: new URL(RELEASE_BASE, location.href).href,
-    buildId: b.id, variant, options, disc: state.disc, mods,
+    buildId: b.id, variant, options, disc: state.disc, mods, shaders,
     nro: picked('nro') === 'file' ? { source: 'file', file: state.nroFile } : { source: 'hosted' },
     entries: state.game,
     output: output === 'dir' ? { kind: 'dir', handle: dirHandle } : { kind: 'zip', port: channel.port1 },

@@ -8,9 +8,9 @@ import { checkGameFiles, describeProblems, optionalPaths } from '../lib/game_che
 import { lz4DecodeBlock } from '../lib/lz4dec.js';
 import { pack, SUFFIX } from '../lib/lz4b.js';
 import { DirOutput, ZipOutput, prepareDir, verifyDir } from '../lib/outputs.js';
-import { buildPackage, checkEntries } from '../lib/package.js';
+import { buildPackage, checkEntries, infoText } from '../lib/package.js';
 import { packBlock } from '../lib/packer.js';
-import { checkManifest, hosted, identifyNro, latestBuild, modsOf, nroInfo, nroUrl, remote } from '../lib/release.js';
+import { checkManifest, hosted, identifyNro, latestBuild, modsOf, nroInfo, nroUrl, remote, shaderCacheOf } from '../lib/release.js';
 import { verifyZip } from '../lib/verify_zip.js';
 import { xexInfo } from '../lib/xex.js';
 
@@ -304,6 +304,50 @@ await test('a package with a mod: its files under mods/<id>/, checked; an update
   await buildPackage({ release, build, variant: 'general', nro: rand(5000, 9), nroSource: 'test', game: { files: gameFiles },
                        options: { compression: 'off' }, out, compress: null });
   assert.ok(!(await out.finish()).entries.some((e) => e.path.includes('/mods/')));
+});
+
+// ---------- 0.1.1: the shader cache ----------
+const cacheFiles = (id = 'release-1') => ['deko3d_shaders.bin', 'deko3d_shaders.bin.idx', 'pipeline_list.bin']
+  .map((p, i) => ({ path: p, src: `builds/${id}/shader-cache/${p}`, size: 10 + i, sha256: H }));
+await test('the shader cache is offered with its own program only, and writes only its three files (shaderCacheOf)', () => {
+  const build = { variants: { general: { nro_sha256: H }, tester: { nro_sha256: 'b'.repeat(64) } },
+                  shader_cache: { variants: 603, nro_sha256: H, files: cacheFiles() } };
+  assert.equal(shaderCacheOf(build, 'general').variants, 603);
+  assert.equal(shaderCacheOf(build, 'tester'), null);  // another program
+  assert.equal(shaderCacheOf({ variants: build.variants }, 'general'), null);
+  assert.equal(shaderCacheOf(null, 'general'), null);
+  for (const bad of [{ path: 'renut.toml' }, { path: '../x' }, { src: 'https://elsewhere/x' }, { src: 'builds/a/../x' }, { sha256: 'short' }, { size: '1' }]) {
+    const files = cacheFiles(); files[2] = { ...files[2], ...bad };
+    assert.throws(() => shaderCacheOf({ ...build, shader_cache: { ...build.shader_cache, files } }, 'general'), /shader cache/, JSON.stringify(bad));
+  }
+});
+
+async function cachePackage(mode, shaders) {
+  const out = new ZipOutput(memorySink());
+  const report = await buildPackage({ release, build, variant: 'general', nro: rand(5000, 9), nroSource: 'test', game: { files: gameFiles },
+                                      options: { compression: 'off', mode }, out, shaders, compress: null });
+  await report.put('INSTALLER_INFO.txt', new TextEncoder().encode('info'));
+  return { out, report };
+}
+await test('a package with the shader cache: its files beside the program, checked; none without it', async () => {
+  const files = cacheFiles().map((f, i) => { const bytes = rand(3000 + i, 40 + i); return { path: f.path, size: bytes.length, bytes }; });
+  const shaders = { variants: 603, files };
+  for (const mode of ['full', 'update']) {
+    for (const chosen of [shaders, null]) {
+      const { out, report } = await cachePackage(mode, chosen);
+      const done = await out.finish();
+      const paths = done.entries.map((e) => e.path);
+      assert.deepEqual(checkEntries(done.entries, gameFiles, 'general', mode, false, [], chosen), [], mode);
+      for (const f of files) assert.equal(paths.includes(`${ROOT}/${f.path}`), !!chosen, f.path);
+      assert.ok(report);
+      if (chosen) {
+        const missing = done.entries.filter((e) => !e.path.endsWith('/deko3d_shaders.bin'));
+        assert.ok(checkEntries(missing, gameFiles, 'general', mode, false, [], chosen).some((x) => /deko3d_shaders\.bin is missing/.test(x)));
+      }
+    }
+  }
+  assert.match(infoText({ release: {}, build: build, variant: 'general', disc: 'd', options: {}, nroSource: 't', packed: 0, shaders }), /precompiled \(603 shader variants\)/);
+  assert.match(infoText({ release: {}, build: build, variant: 'general', disc: 'd', options: {}, nroSource: 't', packed: 0 }), /Shader cache:  none/);
 });
 
 console.log(`${passed} tests passed`);

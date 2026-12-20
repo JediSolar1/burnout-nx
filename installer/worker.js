@@ -7,7 +7,7 @@ import { checkEntries, buildPackage, infoText } from './lib/package.js';
 import { DirOutput, ZipOutput, prepareDir, verifyDir } from './lib/outputs.js';
 import { packBlock } from './lib/packer.js';
 import { workerPool } from './lib/pool.js';
-import { checkManifest, modsOf, nroInfo, nroUrl, remote } from './lib/release.js';
+import { checkManifest, modsOf, nroInfo, nroUrl, remote, shaderCacheOf } from './lib/release.js';
 import { canEncodeHevc } from './lib/movies.js';
 import { reencodeBurnoutMovie } from './lib/burnout_movies.js';
 
@@ -161,6 +161,23 @@ self.onmessage = async ({ data }) => {
     }
     for (const id of data.mods || []) if (!mods.some((m) => m.id === id)) throw new Error(`release ${build.id} has no mod "${id}": reload the page`);
 
+    // the shader cache, when chosen: the same checks
+    let shaders = null;
+    if (data.shaders) {
+      const cache = shaderCacheOf(build, data.variant);
+      if (!cache) throw new Error(`release ${build.id} has no shader cache for this program: reload the page`);
+      const files = [];
+      for (const f of cache.files) {
+        const bytes = await fetchBytes(new URL(f.src, data.releaseBase).href);
+        if (bytes.length !== f.size || (await sha256(bytes)) !== f.sha256) {
+          throw new Error(`the shader cache file ${f.path} is not the one release ${build.id} names: reload the page and try again`);
+        }
+        files.push({ path: f.path, size: f.size, bytes });
+      }
+      shaders = { variants: cache.variants, files };
+      log(`Shader cache: ${files.length} files downloaded, every SHA-256 checked.`);
+    }
+
     // the output
     let out;
     if (data.output.kind === 'dir') {
@@ -197,11 +214,11 @@ self.onmessage = async ({ data }) => {
     }
     const report = await buildPackage({
       release: manifest, build, variant: data.variant, nro, nroSource, options: data.options, out,
-      game: { files }, compress: packing ? packing.compress : null, inFlight: Math.max(64, cores * 8), movie, mods,
+      game: { files }, compress: packing ? packing.compress : null, inFlight: Math.max(64, cores * 8), movie, mods, shaders,
       events: { log, progress: (fraction) => post({ type: 'progress', fraction }), stage: (s) => post({ type: 'stage', stage: s }) },
     });
     const info = infoText({ release: manifest, build, variant: data.variant, disc: data.disc, options: data.options,
-                            nroSource, packed: report.packed, mods });
+                            nroSource, packed: report.packed, mods, shaders });
     await report.put('INSTALLER_INFO.txt', new TextEncoder().encode(info));
     packing?.stop();
     packing = null;
@@ -209,12 +226,13 @@ self.onmessage = async ({ data }) => {
 
     // the checks before "done"
     post({ type: 'stage', stage: 'verify' });
-    const problems = checkEntries(done.entries, files, data.variant, data.options.mode, !!movie, mods);
+    const problems = checkEntries(done.entries, files, data.variant, data.options.mode, !!movie, mods, shaders);
     if (problems.length) throw new Error(`the package is not complete: ${problems.slice(0, 5).join('; ')}`);
     if (data.output.kind === 'dir') {
       log('Reading the written files back from the folder...');
       const wanted = { [`${ROOT}/${NRO_NAME}`]: want.nro_sha256 };
       for (const m of mods) for (const f of m.files) wanted[`${ROOT}/mods/${m.id}/${f.path}`] = await sha256(f.bytes);
+      for (const f of shaders?.files || []) wanted[`${ROOT}/${f.path}`] = await sha256(f.bytes);
       const more = await verifyDir(data.output.handle, done.entries, wanted, sha256);
       if (more.length) throw new Error(`the files on the card are not right: ${more.slice(0, 5).join('; ')}`);
     }
@@ -222,6 +240,7 @@ self.onmessage = async ({ data }) => {
            entries: data.output.kind === 'zip' ? done.entries : null, count: done.entries.length,
            build: { id: build.id, version: build.version, commit: build.commit, edition: game?.edition || TITLE_ID },
            packed: report.packed, packedIn: report.packedIn, packedOut: report.packedOut,
+           shaders: shaders ? shaders.variants || true : null,
            mods: mods.map((m) => ({ id: m.id, name: m.name, version: m.version })) });
   } catch (error) {
     packing?.stop();

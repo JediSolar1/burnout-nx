@@ -15,11 +15,11 @@ import { checkGameFiles, describeProblems, optionalPaths } from '../lib/game_che
 import { buildPackage, checkEntries, infoText } from '../lib/package.js';
 import { ZipOutput } from '../lib/outputs.js';
 import { packBlock } from '../lib/packer.js';
-import { checkManifest, latestBuild, modsOf } from '../lib/release.js';
+import { checkManifest, latestBuild, modsOf, shaderCacheOf } from '../lib/release.js';
 
 const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : dflt; };
-const [src, outZip] = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && args[i - 1].startsWith('--')));
+const [src, outZip] = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && args[i - 1].startsWith('--') && args[i - 1] !== '--shaders'));
 if (!src || !outZip || !opt('release')) {
   console.error('usage: node test/full_node.mjs <game folder | image.iso> <out.zip> --release <dir> [--variant general|tester] [--compression off|lz4] [--nro file]');
   process.exit(2);
@@ -91,6 +91,18 @@ for (const m of modsOf(build).filter((x) => wantMods.includes(x.id))) {
 }
 for (const id of wantMods) if (!mods.some((m) => m.id === id)) throw new Error(`release ${build.id} has no mod "${id}"`);
 
+let shaders = null;
+if (args.includes('--shaders')) {  // 0.1.1: the release's shader cache, as the page's box
+  const cache = shaderCacheOf(build, variant);
+  if (!cache) throw new Error(`release ${build.id} has no shader cache for this program`);
+  shaders = { variants: cache.variants, files: [] };
+  for (const f of cache.files) {
+    const bytes = new Uint8Array(await readFile(path.join(releaseDir, ...f.src.split('/'))));
+    if (bytes.length !== f.size || sha(bytes) !== f.sha256) throw new Error(`${f.path} is not the one the release names`);
+    shaders.files.push({ path: f.path, size: f.size, bytes });
+  }
+}
+
 const ws = createWriteStream(outZip);
 const sink = {
   write: (bytes) => new Promise((resolve, reject) => (ws.write(bytes, (e) => (e ? reject(e) : resolve())))),
@@ -102,17 +114,17 @@ const t0 = Date.now();
 let last = 0;
 const report = await buildPackage({
   release: manifest, build, variant, nro, nroSource: 'test', options: { compression }, out, game: { files },
-  compress: async (bytes) => packBlock(lz4, bytes, 9), mods,
+  compress: async (bytes) => packBlock(lz4, bytes, 9), mods, shaders,
   events: {
     log: (t) => console.log(t),
     progress: (f) => { if (f - last >= 0.1) { last = f; console.log(`  ${Math.round(f * 100)} %`); } },
   },
 });
 await report.put('INSTALLER_INFO.txt', new TextEncoder().encode(infoText({
-  release: manifest, build, variant, disc: path.basename(src), options: { compression }, nroSource: 'test', packed: report.packed, mods,
+  release: manifest, build, variant, disc: path.basename(src), options: { compression }, nroSource: 'test', packed: report.packed, mods, shaders,
 })));
 const done = await out.finish();
-const bad = checkEntries(done.entries, files, variant, 'full', false, mods);
+const bad = checkEntries(done.entries, files, variant, 'full', false, mods, shaders);
 if (bad.length) { console.error(bad.slice(0, 10).join('\n')); process.exit(1); }
 await writeFile(`${outZip}.entries.json`, JSON.stringify(done.entries));
 console.log(`${outZip}: ${done.entries.length} entries, ${done.size} bytes, ${Math.round((Date.now() - t0) / 1000)} s; ` +

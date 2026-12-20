@@ -23,7 +23,7 @@ package: `tools/make_release.ps1` (variants and settings), `tools/burnout_media/
    other games and other editions.
 2. **Choose a variant:** General Release (default) or Tester (frame-rate counter, log files, profiler stack sampling).
 3. **Choose options:** LZ4 packing or no compression; the experimental movie re-encode; **mods** (0.5.0: the Jukebox,
-   the only mod offered); and a **shader cache** option that is shown but not available yet. Under Advanced: the port
+   the only mod offered); and the release's precompiled **shader cache**, when it has one. Under Advanced: the port
    release, where the NRO comes from (precompiled, or the player's own file), and ZIP download or direct write to a
    folder.
 4. **Create Switch Package:** shows stage progress, a percentage while bytes are written, and a collapsible log with
@@ -69,11 +69,14 @@ and writes them to `switch/burnout-nx/mods/<mod>/`. A mod's module (`jukebox.bnx
 own source (`plugins/`), with no game code or data in it. Like an NRO it is not committed (`release/builds/` is
 ignored) and is published only by the owner's decision.
 
-## Shader cache (not available)
+## Shader cache
 
-The page shows the option disabled, marked "Coming later". Nothing is fetched or written for it. It becomes available
-when a cache has been built for a release's exact NRO and tested on a console
-(`docs/shader-variant-predictor-burnout.md` in the port).
+A release may carry `shader-cache.zip`: `deko3d_shaders.bin`, its index, `pipeline_list.bin` and `shader_cache.json`, which
+names the one NRO (SHA-256) the cache was compiled with on a console. `tools/make_shader_cache.py` of the port makes it; the
+owner attaches it to the GitHub release. At deploy `tools/latest_release.py` takes it only when it belongs to that release's
+NRO, and the page then offers the option after the game is chosen, ticked. The files go next to the NRO, each checked
+against the manifest's SHA-256. A release without the file, or the player's own NRO, shows "Not for this release" and
+nothing is fetched. The cache is made from the game's shaders: it is never committed (docs/publication-audit.md in the port).
 
 ## Publishing
 

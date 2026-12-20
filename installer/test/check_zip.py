@@ -69,6 +69,7 @@ def main():
     ap.add_argument('--build')
     ap.add_argument('--variant', default='general', choices=('general', 'tester'))
     ap.add_argument('--mods', default='', help='0.5.0: the mods chosen, comma separated (none: no mods/ in the package)')
+    ap.add_argument('--shaders', action='store_true', help='0.1.1: the shader cache was chosen (not given: none may be there)')
     a = ap.parse_args()
     manifest = json.load(open(os.path.join(a.release, 'manifest.json'), encoding='utf-8'))
     build = next(b for b in manifest['builds'] if b['id'] == (a.build or manifest['latest']))
@@ -122,6 +123,14 @@ def main():
     stray = [n for n in names if n.startswith(ROOT + 'mods/') and n not in mod_names]
     if stray:
         problems.append('under mods/ but not a chosen mod\'s file: %s' % stray[:5])
+
+    # 0.1.1: the shader cache, when chosen: each file as the release names it; none of them otherwise.
+    for name in ('deko3d_shaders.bin', 'deko3d_shaders.bin.idx', 'pipeline_list.bin'):
+        want_f = next((f for f in (build.get('shader_cache') or {}).get('files', []) if f['path'] == name), None)
+        if a.shaders and (not want_f or ROOT + name not in names or hashlib.sha256(z.read(ROOT + name)).hexdigest() != want_f['sha256']):
+            problems.append('%s is missing or not the release\'s file' % name)
+        elif not a.shaders and ROOT + name in names:
+            problems.append('%s is there but the shader cache was not chosen' % name)
 
     game_files = {}
     for dp, _, fn in os.walk(a.game):
