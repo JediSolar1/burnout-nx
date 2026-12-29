@@ -1029,3 +1029,26 @@ without PGO. Reproduced on this tree.
 **Live icons.** 360 ICONS and XBOX BUTTON LAYOUT switched there and back with the game running: the prompts of the main menu, Driver
 Details, World Tour, car select and the pause menu follow at once, with `renut_direct` off and (360 ICONS alone) on.
 One rebound button (Crashbreaker on Y: "Back" shows Y) and RESET TO DEFAULTS (B again) show at once too.
+
+## 2026-12-29: PR-0.2.0, the test version of 0.2.0 (PGO + LTO; reproduced on this tree unless said otherwise)
+
+Source: `claude/speed-0.2.0` at `a0048165`, built from a frozen copy on a second PC (its build report is quoted: 33,357 functions in 94
+sources, 0 without a matching profile; `fixed_ctx_check` 0 findings). NRO SHA-256 `5389140A...`.
+
+- Guard build of the same source in the emulator, 480 s (boot, menus, a race, a crash, its replay): 2,115,542 calls compared, 2,280,912
+  not comparable, 0 differences, 9 differed once and not when repeated; 176 of 242 copies reached; 14,545,995 stack forwards checked,
+  0 differences. The pictures are right.
+- Training on the console (V1, docked, three cores), 25 minutes with the Agent control mod: split-screen Road Rage twice, a one-player
+  Road Rage and a six-car race with their replays, a crash event with its replay, the menus.
+- The console with the finished build, three cores, stock clocks:
+
+| Scene | Before (no PGO) | PR-0.2.0 |
+| --- | --- | --- |
+| Split-screen Road Rage, the same city, 3,650 to 3,730 draws | 23.1 and 24.4 fps, render 24.2 and 23.2 ms | 26.1 fps, render 17.8 ms |
+| Crash event "Dock Fight" | 60.0 | 60.0 standing, 56.6 to 60.0 in 10 s windows after the impact |
+| Race, six cars | 60 | 60 (56.8 in the window the race loads in) |
+
+- One session of 28 minutes: a race, its replay and results, 360 ICONS off and on, split screen (Road Rage twice, a race, Traffic
+  Attack). No crash; the log's one error is the placeholder `deko3d_glsl.bin`, as before.
+- The save compared with the copy made before the night: only player slot 2 (the test profile) and the file's header differ.
+- Not run with it: handheld, online play, custom songs, four cores.
