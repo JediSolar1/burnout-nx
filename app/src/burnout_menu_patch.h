@@ -40,6 +40,8 @@ struct PlateArt {
   std::vector<uint8_t> rgba;
 };
 const PlateArt* TraxPlate();
+// A part of one of the player's game files ("fe/FeMain.bin"), exactly `size` bytes; false when the file has less.
+bool ReadGameFile(const std::string& path, std::vector<uint8_t>* out, size_t offset, size_t size);
 
 // MP-B 0.3.0: a listener for the options the game's own menus dispatch (MenuScreenManager.SelectedOption), called on
 // the game's thread before the game acts on one. It returns true when it has taken the option (the game's dispatch is

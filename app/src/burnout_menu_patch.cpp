@@ -1030,7 +1030,10 @@ const std::vector<std::pair<std::string, std::string>>& OnlineSwaps() {
   return swaps;
 }
 
+rex::filesystem::HostPathDevice* g_device = nullptr;  // the game folder's, set once at the start; it lives as long as the game
+
 std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
+  g_device = device;
   const auto exe = rex::filesystem::GetExecutableFolder();
   if (exe.empty() || !device) return {};
   // The game's own button icons for the Jukebox page (read whatever the stamp says: a few hundred KB).
@@ -1257,6 +1260,13 @@ void Install() {
 
 const ButtonAtlas* Buttons() { return g_buttons.load(); }
 const PlateArt* TraxPlate() { return g_plate.load(); }
+bool ReadGameFile(const std::string& path, std::vector<uint8_t>* out, size_t offset, size_t size) {
+  std::string other = path;
+  std::replace(other.begin(), other.end(), '/', '\\');
+  for (const std::string& p : {other, path})
+    if (g_device && ReadDeviceFile(g_device, p, out, offset, size) && out->size() == size) return true;
+  return false;
+}
 OptionListenerFn& OptionListener() {
   static OptionListenerFn listener = nullptr;
   return listener;

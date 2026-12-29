@@ -125,6 +125,7 @@ struct State {
   // DIAGNOSTICS
   std::vector<std::pair<std::string, std::string>> diag;
   bool diag_busy = false;
+  uint32_t diag_step = 0;             // the step of the route being checked while diag_busy
   std::string last_connect = "NOT TRIED", last_discovery = "NOT TRIED", last_join = "NOT TRIED";
   // Strings handed to the host (valid until the next callback).
   std::string s_text, s_tag, s_value, s_note, s_line[3], s_heading, s_source, s_panel_note, s_empty, s_alt;
@@ -821,6 +822,9 @@ void JoinTask(void*) { JoinOnline(nullptr); }
 
 // ---- DIAGNOSTICS ----------------------------------------------------------------------------------------------
 
+// 0.2.0 (owner's design): the checks are shown as the route from this console to a race.
+enum DiagStep : uint32_t { kStepConsole, kStepNetwork, kStepDirectory, kStepLobby, kStepRooms, kStepRace, kSteps };
+
 void DiagAdd(std::vector<std::pair<std::string, std::string>>* out, const std::string& what, const std::string& value) {
   out->push_back({what, value});
 }
@@ -855,6 +859,13 @@ void RunDiagnostics(Pump pump) {
     DiagAdd(&d, "NETWORK", g.net.link ? "CONNECTED (" + mp::DottedAddress(g.net.address) + ")" : std::string("NONE: ") + g.net.error);
     DiagAdd(&d, "MY ROOMS", private_rooms ? "PASSWORD" : "OPEN");
   }
+  const auto checking = [&](uint32_t step) {  // the page follows the checks from step to step
+    bnx::Lock lock(g_mutex);
+    g.diag = d;
+    g.diag_step = step;
+    if (g.screen == Screen::kDiag) Select(step);
+  };
+  checking(kStepDirectory);
   uint32_t address = online_address;
   std::string directory = "NOT TRIED", lobby = "NOT TRIED", list = "NOT TRIED";
   if (!address) {
@@ -871,6 +882,9 @@ void RunDiagnostics(Pump pump) {
       directory = std::string("ANSWERED: ") + (a.bnx ? "BURNOUT-NX LOBBY (ADDITIONS " + mp::AriesField(a.body, "BNX") + ")"
                                                      : "XERENGE LOBBY");
       list = a.bnx ? mp::AriesField(a.body, "GAMES") + " ROOM(S) LISTED" : std::string("NOT SUPPORTED BY THIS SERVER");
+      DiagAdd(&d, "DIRECTORY", directory);
+      checking(kStepLobby);
+      d.pop_back();
       // The lobby's own port: a connection only (the login is the game's).
       uint32_t lobby_address = 0;
       const std::string lobby_host = mp::AriesField(a.body, "ADDR");
@@ -1279,7 +1293,6 @@ void BuildBrowser() {
     }
   if (!any) g.brows.push_back({BKind::kLocalNone, 0, {}});
   g.brows.push_back({BKind::kHost, 0, {}});
-  g.brows.push_back({BKind::kRefresh, 0, {}});
   g.brows.push_back({BKind::kSettings, 0, {}});
 }
 uint32_t BrowserRowOf(BKind kind, int choice = 0) {
@@ -1302,10 +1315,26 @@ const char* kMenuHelp[6] = {"Browse open lobbies and games already underway.",
                             "See how you rank against other drivers.",
                             "The game's online options."};
 
+const char* const kStepName[kSteps] = {"CONSOLE", "NETWORK", "DIRECTORY", "LOBBY", "ROOMS", "RACE LINK"};
+std::string DiagValue(const char* what) {  // (g_mutex held)
+  for (const auto& [name, value] : g.diag)
+    if (name == what) return value;
+  return {};
+}
+
 enum SettingsRow : uint32_t {
-  kSetHeadServers, kSetCommunity, kSetTally, kSetOneAtATime, kSetHeadPrivacy, kSetShowIp, kSetPreview,
-  kSetHeadIdentity, kSetName, kSetRooms, kSetDiag, kSetGameOptions, kSetBack, kSetNote, kSettingsRows
+  kSetHeadServers, kSetCommunity, kSetTally, kSetHeadPrivacy, kSetShowIp,
+  kSetHeadIdentity, kSetName, kSetRooms, kSetDiag, kSetGameOptions, kSettingsRows
 };
+const char* const kSettingsHelp[kSettingsRows] = {
+    "", "Lists the Community server in Online Play. You are connected to one server at a time.",
+    "Lists the Tally server in Online Play. You are connected to one server at a time.", "",
+    "Server and player addresses stay hidden on every online screen until you turn this on.", "",
+    "The name other players see. The number after it is this console's own.",
+    "Open rooms can be joined by anyone. With a password, players have to type it first.",
+    "Checks each step from this console to a race, one after the other.",
+    "Jukebox, mods, configuration, achievements and controls."};
+const char kExampleAddress[] = "203.0.113.42 (AN EXAMPLE)";  // never a real address on the settings page
 
 void PageView(void*, BnxPageView* out) {
   bnx::Lock lock(g_mutex);
@@ -1323,7 +1352,7 @@ void PageView(void*, BnxPageView* out) {
   }
   switch (g.screen) {
     case Screen::kNotice: {
-      out->style = BNX_PAGE_STYLE_OPTIONS;
+      out->style = BNX_PAGE_STYLE_NOTICE;
       out->title = "ONLINE PLAY";
       out->subtitle = "[MOD NOTICE]";
       out->rows = uint32_t(g.mods.size()) + 4;
@@ -1374,9 +1403,18 @@ void PageView(void*, BnxPageView* out) {
       out->title = "GAME OPTIONS";
       out->subtitle = "[ONLINE SETTINGS]";
       out->rows = kSettingsRows;
-      out->row_action = g.highlight == kSetName ? "CHANGE NAME" : g.highlight == kSetRooms ? (g.private_rooms ? "CHANGE PASSWORD" : "SET PASSWORD") : "SELECT";
-      // MP-B 0.3.2 (owner): no description bar on this screen. A result or a problem is the small line under BACK.
-      g.s_help.clear();
+      out->row_action = g.highlight == kSetName ? "CHANGE NAME" : g.highlight == kSetRooms ? (g.private_rooms ? "CHANGE PASSWORD" : "SET PASSWORD") : g.highlight >= kSetDiag ? "SELECT" : "CHANGE";
+      // 0.2.0 (owner's design): what the row does stands in the details, a result or a problem in its place.
+      g.s_help = !g.message.empty() ? g.message : g.highlight < kSettingsRows ? kSettingsHelp[g.highlight] : "";
+      if (g.highlight == kSetShowIp) {
+        g.s_heading = g.settings.show_ip ? kExampleAddress : "HIDDEN";
+        g.s_line[0] = std::string("ON: ") + kExampleAddress;
+        g.s_line[1] = "OFF: HIDDEN";
+        out->panel.show = 1;
+        out->panel.source = "PREVIEW";
+        out->panel.heading = g.s_heading.c_str();
+        for (int k = 0; k < 2; ++k) out->panel.line[k] = g.s_line[k].c_str();
+      }
       if (g.highlight == kSetRooms && g.private_rooms && !Busy() && !Online()) {
         out->alt_button = "Y";
         out->alt_action = "REMOVE PASSWORD";
@@ -1384,13 +1422,35 @@ void PageView(void*, BnxPageView* out) {
       break;
     }
     case Screen::kDiag: {
-      out->style = BNX_PAGE_STYLE_OPTIONS;
+      const uint32_t step = std::min<uint32_t>(g.highlight, kSteps - 1);
+      const auto found = [](const char* what) { return DiagValue(what).empty() ? std::string("not checked yet") : DiagValue(what); };
+      out->style = BNX_PAGE_STYLE_ROUTE;
       out->title = "GAME OPTIONS";
       out->subtitle = "[NETWORK DIAGNOSTICS]";
-      out->rows = uint32_t(g.diag.size()) + 3;
-      out->row_action = "SELECT";
-      if (g.s_help.empty() && g.highlight >= 1 && g.highlight - 1 < g.diag.size()) g.s_help = g.diag[g.highlight - 1].first + ": " + g.diag[g.highlight - 1].second;
-      if (g.s_help.empty()) g.s_help = "A server that answers is not yet a race link: only a game with another player tests that.";
+      out->rows = kSteps;
+      out->row_action = "RUN THE CHECKS";
+      g.s_heading = kStepName[step];
+      switch (step) {
+        case kStepConsole:
+          g.s_help = std::string(H->host_name ? H->host_name : "?") + " " + (H->host_version ? H->host_version : "?") + ", this mod " + kBuild + ", mode: " +
+                     (g.phase == Phase::kHosting ? "hosting a room" : g.phase == Phase::kOnline ? "connected" : "offline") + ". Your rooms: " +
+                     (g.private_rooms ? "with a password." : "open.");
+          break;
+        case kStepNetwork: g.s_help = g.net.link ? "This console is on a network." : std::string("No network: ") + g.net.error; break;
+        case kStepDirectory:
+          g.s_heading += ": PORT " + std::to_string(Online() ? g.server_port : SelectedPort());
+          g.s_help = "The server's list of services: " + found("DIRECTORY") + ".";
+          break;
+        case kStepLobby: g.s_help = "The part of the server that puts players together: " + found("LOBBY") + "."; break;
+        case kStepRooms: g.s_help = "Room list: " + found("ROOM LIST") + ". Last search: " + g.last_discovery + ". Last join: " + g.last_join + "."; break;
+        default: g.s_help = "A server that answers is not yet a race link: only a game with another player tests that."; break;
+      }
+      g.s_line[0] = "SERVER: " + mp::UpperText(SelectedName());
+      g.s_line[1] = "ADDRESS: " + ShownAddress(SelectedHost(), SelectedPort());
+      g.s_line[2] = "PLAYING AS: " + WireName();
+      for (int k = 0; k < 3; ++k) out->panel.line[k] = g.s_line[k].c_str();
+      out->panel.heading = g.s_heading.c_str();
+      out->panel.note = g.message.empty() ? nullptr : g.message.c_str();
       break;
     }
     case Screen::kClips: {
@@ -1408,6 +1468,7 @@ void PageView(void*, BnxPageView* out) {
       out->style = BNX_PAGE_STYLE_BROWSER;
       out->credits = 1;
       out->title = "ONLINE PLAY";
+      out->subtitle = "[SERVERS AND LOCAL GAMES]";
       out->rows = uint32_t(g.brows.size());
       const BRow* row = g.highlight < g.brows.size() ? &g.brows[g.highlight] : nullptr;
       const bool server = row && row->kind == BKind::kServer;
@@ -1431,8 +1492,8 @@ void PageView(void*, BnxPageView* out) {
         const bool mine = Online() && g.server_label == mp::UpperText(s.name);
         g.s_source = row->choice == -2 ? std::string("Tally (Featured)") : row->choice == -1 ? std::string("Community") : s.name;
         g.s_line[0] = std::string("Status:  ") + (mine ? "Connected" : s.host.empty() ? "No address" : !p ? "Not checked" : p->state == 0 ? "Checking..." : p->state == 1 ? "Online" : "No answer");
-        g.s_line[1] = "Rooms:  " + (p && p->state == 1 && p->rooms >= 0 ? std::to_string(p->rooms) : std::string("-"));
-        g.s_line[2] = "Ping:  " + (p && p->state == 1 ? std::to_string(p->ping_ms) + " ms" : std::string("-"));
+        g.s_line[2] = "Rooms:  " + (p && p->state == 1 && p->rooms >= 0 ? std::to_string(p->rooms) : std::string("-"));
+        g.s_line[1] = "Ping:  " + (p && p->state == 1 ? std::to_string(p->ping_ms) + " ms" : std::string("-"));
         g.s_px[0] = "Address:  " + ShownAddress(s.host, s.port);
         g.s_px[1] = "Playing as  " + WireName();
         if (g.s_help.empty())
@@ -1502,7 +1563,7 @@ void PageRow(void*, uint32_t index, BnxPageRow* out) {
         g.s_value = m.id == "multiplayer" ? "THIS MOD" : m.id == "jukebox" ? "VERIFIED" : "UNTESTED";
         out->flags = BNX_ROW_INFO;
       } else if (index == mods + 1) {
-        g.s_text = "A MOD MAY NEED TO BE OFF: TURN IT OFF IN MODS, THEN RESTART";
+        g.s_text = "To turn a mod off: MODS, then restart.";
         out->flags = BNX_ROW_INFO;
       } else {
         g.s_text = index == mods + 2 ? (g.want == Want::kHost ? "CONTINUE: HOST A GAME" : "CONTINUE: CONNECT") : "GO BACK";
@@ -1547,40 +1608,35 @@ void PageRow(void*, uint32_t index, BnxPageRow* out) {
         case kSetHeadServers: g.s_text = "ONLINE SERVERS"; out->flags = BNX_ROW_HEADING; break;
         case kSetCommunity: g.s_text = "COMMUNITY SERVER"; g.s_value = on_off(g.settings.list_community); out->flags = BNX_ROW_SELECTOR; break;
         case kSetTally: g.s_text = "TALLY (FEATURED) SERVER"; g.s_value = on_off(g.settings.list_tally); out->flags = BNX_ROW_SELECTOR; break;
-        case kSetOneAtATime: g.s_text = "LISTED IN ONLINE PLAY:"; g.s_value = "ONE CONNECTION AT A TIME"; out->flags = BNX_ROW_INFO; break;
         case kSetHeadPrivacy: g.s_text = "PRIVACY"; out->flags = BNX_ROW_HEADING; break;
         case kSetShowIp: g.s_text = "SHOW IP ADDRESSES"; g.s_value = on_off(g.settings.show_ip); out->flags = BNX_ROW_SELECTOR; break;
-        case kSetPreview:
-          g.s_text = "IP DISPLAY (PREVIEW):";
-          g.s_value = g.settings.show_ip ? "203.0.113.42 (AN EXAMPLE)" : "HIDDEN";  // never a real address here
-          out->flags = BNX_ROW_INFO;
-          break;
         case kSetHeadIdentity: g.s_text = "IDENTITY AND ROOMS"; out->flags = BNX_ROW_HEADING; break;
         // MP-B 0.3.2 (owner): no < > on these two: A opens the keyboard. The tag is the installation's and is not
         // changed here (only a collision on a server changes it).
         case kSetName: g.s_text = "ONLINE NAME"; g.s_value = WireName(); break;
         case kSetRooms: g.s_text = "MY ROOMS"; g.s_value = g.private_rooms ? "PASSWORD SET" : "OPEN"; break;
-        case kSetDiag: g.s_text = "NETWORK DIAGNOSTICS"; out->flags = BNX_ROW_CENTER; break;
-        case kSetGameOptions: g.s_text = "GAME OPTIONS"; out->flags = BNX_ROW_CENTER | BNX_ROW_BUTTON; break;
-        case kSetBack: g.s_text = "BACK"; out->flags = BNX_ROW_CENTER; break;
-        default: g.s_text = g.message; out->flags = BNX_ROW_INFO; break;
+        case kSetDiag: g.s_text = "NETWORK DIAGNOSTICS"; break;
+        case kSetGameOptions: g.s_text = "GAME OPTIONS"; break;
+        default: break;
       }
       break;
     }
     case Screen::kDiag: {
-      const uint32_t n = uint32_t(g.diag.size());
-      if (index == 0) {
-        g.s_text = g.diag_busy ? "CHECKING..." : n ? "RESULTS" : "CHOOSE RUN THE CHECKS";
-        out->flags = BNX_ROW_HEADING;
-      } else if (index <= n) {
-        g.s_text = g.diag[index - 1].first;
-        // An address in a result follows the privacy switch (the saved log file has it either way: it is the player's).
-        std::string value = g.diag[index - 1].second;
-        if (!g.settings.show_ip && (g.s_text == "ADDRESS" || g.s_text == "NETWORK")) value = g.s_text == "NETWORK" ? value.substr(0, value.find(" (")) : "HIDDEN";
-        g.s_value = value.size() > 30 ? value.substr(0, 28) + ".." : value;
-      } else {
-        g.s_text = index == n + 1 ? "RUN THE CHECKS (SAVES A LOG)" : "BACK";
-        out->flags = BNX_ROW_CENTER | (index == n + 1 && g.diag_busy ? BNX_ROW_DIM : 0);
+      if (index >= kSteps) break;
+      g.s_text = kStepName[index];
+      g.s_value = "WAITING";
+      out->flags = BNX_ROW_BAD;
+      const auto passed = [&](const std::string& word) { g.s_value = word, out->flags = BNX_ROW_GOOD; };
+      const std::string found = DiagValue(index == kStepDirectory ? "DIRECTORY" : index == kStepLobby ? "LOBBY" : "ROOM LIST");
+      if (index == kStepConsole) passed("READY");
+      else if (index == kStepNetwork) g.net.link ? passed("CONNECTED") : void(g.s_value = "NO NETWORK");
+      else if (g.diag_busy && index >= g.diag_step) {
+        if (index == g.diag_step) g.s_value = "CHECKING", out->flags = BNX_ROW_WARN;
+      } else if (index != kStepRace && !found.empty() && found != "NOT TRIED") {
+        if (index == kStepDirectory && found.rfind("ANSWERED", 0) == 0) passed("ANSWERED");
+        else if (index == kStepLobby && found.find("ACCEPTS") != std::string::npos) passed("ANSWERED");
+        else if (index == kStepRooms && found.find("ROOM(S) LISTED") != std::string::npos) passed(found);
+        else g.s_value = index == kStepRooms ? "NOT LISTED" : "NO ANSWER";
       }
       break;
     }
@@ -1629,6 +1685,7 @@ void PageRow(void*, uint32_t index, BnxPageRow* out) {
             out->flags = BNX_ROW_GOOD;
           } else if (s.host.empty()) {
             g.s_tag = "No address";
+            out->flags = BNX_ROW_BAD;
           } else if (!p || p->state == 0) {
             g.s_tag = "Checking";
             out->flags = BNX_ROW_WARN;
@@ -2016,13 +2073,10 @@ void SettingsEvent(uint32_t event, uint32_t index) {
       if (!activate || Busy()) break;
       g.screen = Screen::kDiag;
       g.message.clear();
-      Select(uint32_t(g.diag.size()) + 1);
+      Select(kStepConsole);
       break;
     case kSetGameOptions:
       if (activate) HostDo(BNX_ACTION_OPTIONS);  // MP-B 0.3.2: the whole OPTIONS menu, not CONFIGURATION alone
-      break;
-    case kSetBack:
-      if (activate) LeaveSettings();
       break;
     default:
       break;
@@ -2176,20 +2230,16 @@ void PageEvent(void*, uint32_t event, uint32_t index) {
       SettingsEvent(event, index);
       return;
     case Screen::kDiag: {
-      if (event != BNX_PAGE_ACTIVATE) return;
-      const uint32_t n = uint32_t(g.diag.size());
-      if (index == n + 1) {
-        if (g.diag_busy) return;
-        g.diag_busy = true;
-        g.cancel = false;
-        g.message.clear();
-        if (!StartJob(Job::kDiag)) {
-          g.diag_busy = false;
-          SetMessage("The checks could not start (no task).", true);
-        }
-      } else if (index == n + 2) {
-        g.screen = Screen::kSettings;
-        Select(kSetDiag);
+      if (event == BNX_PAGE_LEFT || event == BNX_PAGE_RIGHT) Select((index + (event == BNX_PAGE_LEFT ? kSteps - 1 : 1)) % kSteps);
+      if (event != BNX_PAGE_ACTIVATE || g.diag_busy) return;
+      g.diag_busy = true;
+      g.diag_step = kStepNetwork;
+      g.diag.clear();
+      g.cancel = false;
+      g.message.clear();
+      if (!StartJob(Job::kDiag)) {
+        g.diag_busy = false;
+        SetMessage("The checks could not start (no task).", true);
       }
       return;
     }

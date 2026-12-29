@@ -614,6 +614,7 @@ set(RENUT_SOURCES
     src/renut_branch_thunks.cpp  # port 688: the `b target` thunks tools/branch_thunks.py lists (nothing without its .inc)
     src/burnout_keys.cpp
     src/burnout_menu_patch.cpp  # burnout-nx (2026-11-30): the rows in the game's Pause > Options
+    src/burnout_menu_style.cpp  # burnout-nx (2026-12-29): the game's own menu look, shared by every page of the port
     src/burnout_controls_page.cpp  # burnout-nx (2026-12-19): the CONTROLS screens (app/ui/controls has their artwork)
     src/burnout_mod_pages.cpp  # burnout-nx (2026-11-30): the MODS page and the plugins' pages
     # burnout-nx (0.5.0): plugins. The loader and the host are in plugins/host (no game or SDK code in them: the PC
