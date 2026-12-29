@@ -1127,3 +1127,9 @@ player's files while the game runs. How the game's menus move, and where the ran
 - LOCALHOST refuses to stop while a room is open on it, with its message, and stays up (PC).
 - **The update popup showed the game's own main menu through itself** (its rows over the ticker, its prompts over the game's). It now counts as a
   page that covers the menus (`updater::Covering`), so they are not drawn under it. Seen right on the PC.
+- **The new menus on the console** (`9fd90408`, docked, 720 lines, three cores): Online Play, online settings, network diagnostics, options, Mods,
+  Configuration, Achievements, Controls, Clip Server, Jukebox and the update popup are drawn right, with the Switch's button icons and the test
+  profile's rank; 0 errors in the log besides the empty shader package that lies there on purpose. Not seen there: the online main menu,
+  Available games and the two notices.
+- Known limit, older than the menus: X CHANGE CLIP SERVER counts controller 1's presses only (`FirstControllerXPresses`), so it does nothing for
+  a player who started the game with controller 2.
