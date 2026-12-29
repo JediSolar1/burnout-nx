@@ -88,6 +88,9 @@ struct State {
   bool settings_close = false;        // the settings were opened by the game's own button: B closes the page
   std::string s_sub, s_extra, s_help, s_px[2];
   mp::BuiltinServers servers;         // MP-B 0.3.0: servers.ini
+  // 2026-12-29: LOCALHOST, the lobby and clip server inside the game. Its host is this console's address.
+  mp::Preset local{mp::kLocalName, "", mp::kDirectoryPort};
+  std::string local_error;            // why it did not start
   bool clips_connecting = false;      // MP-B 0.3.0: the connection under way is Burnout Clips' (no page, one round)
   uint64_t clips_give_up = 0;         // ... and when the game stops waiting for it (H->time_ms)
   Screen screen = Screen::kBrowser;
@@ -142,6 +145,12 @@ std::atomic<uint64_t> g_identity{0};
 char g_online_name[mp::kNameMax + 1] = {};
 
 std::atomic<bool> g_room_loop{false};
+// 2026-12-29: LOCALHOST's thread (BnxHost::service_run). It owns the server while it runs, so a room hosted meanwhile is
+// this same lobby (g_room_on_local): the ports are fixed, and a console has one lobby.
+enum LocalState : uint32_t { kLocalOff, kLocalStarting, kLocalRunning, kLocalStopping };
+std::atomic<uint32_t> g_local_state{kLocalOff};
+std::atomic<bool> g_local_stop{false};
+std::atomic<bool> g_room_on_local{false};
 // MP-B 0.3.0: Burnout Clips' quiet connection (BnxOnline::clips_state), the Locker port of the active server, and
 // the screen the next opening of the page shows (BnxOnline::page_mode).
 std::atomic<uint32_t> g_clips_state{0};
@@ -171,6 +180,7 @@ void ReadNetwork() {
     mp::CopyText(s.error, sizeof(s.error), "the network status cannot be read");
   }
   g.net = s;
+  g.local.host = s.link && s.address ? mp::DottedAddress(s.address) : std::string();
 }
 
 // Which mods count for "the same game on both sides": every mod that is on except this one and the Jukebox (music
@@ -214,20 +224,21 @@ const mp::Preset* SelectedPreset() {
              ? &g.settings.presets[size_t(g.settings.selected)]
              : nullptr;
 }
-// MP-B 0.3.0: the server a choice names: -1 COMMUNITY, -2 TALLY, else a preset.
+// MP-B 0.3.0: the server a choice names: -1 COMMUNITY, -2 TALLY, -3 LOCALHOST, else a preset.
 const mp::Preset& ServerAt(int choice) {
   if (choice >= 0 && size_t(choice) < g.settings.presets.size()) return g.settings.presets[size_t(choice)];
-  return choice == -2 ? g.servers.tally : g.servers.community;
+  return choice == -3 ? g.local : choice == -2 ? g.servers.tally : g.servers.community;
 }
 const mp::Preset& SelectedServer() { return ServerAt(g.settings.selected); }
 bool IsCommunity() { return g.settings.selected == -1; }
 std::string SelectedName() { return mp::UpperText(SelectedServer().name); }
 std::string SelectedHost() { return SelectedServer().host; }
 uint16_t SelectedPort() { return SelectedServer().port; }
-// Burnout Clips' server (Settings::clips): -1 COMMUNITY, -2 TALLY, or a preset's index.
+// Burnout Clips' server (Settings::clips): -1 COMMUNITY, -2 TALLY, -3 LOCALHOST, or a preset's index.
 int ClipsChoice() {
   const std::string want = mp::UpperText(g.settings.clips);
   if (want == mp::kTallyName) return -2;
+  if (want == mp::kLocalName) return -3;
   for (size_t i = 0; i < g.settings.presets.size(); ++i)
     if (mp::UpperText(g.settings.presets[i].name) == want) return int(i);
   return -1;
@@ -258,13 +269,14 @@ uint64_t OnlineIdentity(void*) { return g_identity.load(); }
 // A game thread: flags only. A room on this console stays (the game goes back into it); a server is left, so
 // the next XBOX LIVE shows this page again (PageEvent, BNX_PAGE_OPENED, tidies the rest and says why).
 void OnlineLoginEnded(void*, uint32_t how) {
-  if (!g_active.load() || g_room_loop.load()) return;
+  if (!g_active.load() || g_room_loop.load() || g_room_on_local.load()) return;
   g_active.store(0);
   g_locker_port.store(0);
   g_clips_state.store(0);
   g_login_ended.store(how + 1);
 }
 void ClipsTask(void*);
+bool StartLocal();
 // MP-B 0.3.0 (BnxOnline::clips_connect): a game thread, when BURNOUT CLIPS is chosen offline.
 uint32_t OnlineClipsConnect(void*, uint32_t give_up_ms) {
   bnx::Lock lock(g_mutex);
@@ -289,6 +301,10 @@ uint32_t OnlineClipsConnect(void*, uint32_t give_up_ms) {
   if (server.host.empty() || mp::CheckOnlineName(g.settings.online_name) != mp::NameProblem::kNone) {
     bnx::Log(BNX_LOG_INFO, "[multiplayer] Burnout Clips: no clip server (%s)",
              server.host.empty() ? "its address is not set" : "no online name yet");
+    return 0;
+  }
+  if (ClipsChoice() == -3 && !StartLocal()) {  // chosen before: it runs again when Clips are opened
+    bnx::Log(BNX_LOG_WARN, "[multiplayer] Burnout Clips: LOCALHOST did not start (%s)", g.local_error.c_str());
     return 0;
   }
   g.cancel = false;
@@ -330,6 +346,7 @@ void GoOnline(uint32_t service, uint16_t port, const std::string& label, bool bn
 }
 
 void GoOffline() {
+  g_room_on_local.store(false);
   g_active.store(0);
   g_service.store(0);
   g_locker_port.store(0);
@@ -473,6 +490,73 @@ std::string IdentityFields(bool with_claims) {
   return f;
 }
 
+// ---- LOCALHOST: the lobby and clip server inside the game -------------------------------------------------------
+
+// Waits on nothing for `ms` (a plugin has no sleep of its own: a socket nobody writes to).
+void WaitABit(uint32_t ms) {
+  const int32_t s = H->net_open(H, BNX_NET_UDP);
+  if (s < 0) return;
+  H->net_bind(H, s, 0, 0, 0);
+  BnxNetPoll p{s, BNX_NET_READ, 0};
+  H->net_poll(H, &p, 1, ms);
+  H->net_close(H, s);
+}
+
+void LocalService(void*) {
+  uint32_t self = 0;
+  {
+    bnx::Lock lock(g_mutex);
+    self = g.net.address;
+  }
+  std::string error;
+  const bool open = mp::room::Start(self, &error, true);
+  {
+    bnx::Lock lock(g_mutex);
+    g.local_error = open ? std::string() : error;
+    if (!open) SetMessage("LOCALHOST could not start: " + error + ".", true);
+    else SetMessage("LOCALHOST is running. Players on your network can use it as their server.", false);
+  }
+  if (open) g_local_state.store(kLocalRunning);
+  while (open && !g_local_stop.load() && !H->stopping(H)) mp::room::Step(100);
+  mp::room::Stop();
+  if (open) bnx::Log(BNX_LOG_INFO, "[multiplayer] LOCALHOST stopped");
+  g_local_state.store(kLocalOff);
+}
+
+// (g_mutex held) True when it runs or is starting; else local_error says why.
+bool StartLocal() {
+  const uint32_t state = g_local_state.load();
+  if (state == kLocalRunning || state == kLocalStarting) return true;
+  g.local_error.clear();
+  if (!BNX_HOST_HAS(H, service_run) || !BNX_HOST_HAS(H, disk_free)) g.local_error = "this version of the game cannot run it";
+  else if (state == kLocalStopping) g.local_error = "it is still stopping: try again in a moment";
+  else if (g_room_loop.load()) g.local_error = "you are hosting a game: close it first, then start LOCALHOST";
+  else if (!g.net.link || !g.net.address) g.local_error = "there is no network";
+  if (!g.local_error.empty()) return false;
+  g_local_stop.store(false);
+  g_local_state.store(kLocalStarting);
+  if (H->service_run(H, &LocalService, nullptr)) return true;
+  g_local_state.store(kLocalOff);
+  g.local_error = "no thread could be started";
+  return false;
+}
+
+// (g_mutex held)
+void StopLocal() {
+  if (g_local_state.load() != kLocalRunning) return;
+  if (g_room_on_local.load()) {
+    SetMessage("Your game is open on LOCALHOST: close it first (Online Play, Close my game).", true);
+    return;
+  }
+  if (g.phase == Phase::kOnline && g.server_address == g.net.address) {  // Burnout Clips here use it
+    GoOffline();
+    g.phase = Phase::kOffline;
+  }
+  g_local_state.store(kLocalStopping);
+  g_local_stop.store(true);
+  SetMessage("LOCALHOST is stopping. The clips stay on the card.", false);
+}
+
 // ---- Connecting -----------------------------------------------------------------------------------------------
 
 void ConnectTask(void*) {
@@ -500,6 +584,9 @@ void ConnectTask(void*) {
   }
   std::string why, tag_note;
   bool bnx_server = false;
+  if (clips) {  // LOCALHOST was asked to start a moment ago
+    for (int k = 0; k < 40 && g_local_state.load() == kLocalStarting; ++k) WaitABit(50);
+  }
   if (!address) {
     mp::Address parsed;
     const mp::AddressProblem problem = mp::ParseAddress(host, &parsed);
@@ -988,9 +1075,34 @@ void RoomTask(void*) {
   if (open) bnx::Log(BNX_LOG_INFO, "[multiplayer] the room is closed");
 }
 
+// HOST A GAME while LOCALHOST runs: the room opens in that lobby.
+void RoomOnLocalTask(void*) {
+  uint32_t self = 0;
+  std::string fields;
+  {
+    bnx::Lock lock(g_mutex);
+    self = g.net.address;
+    fields = IdentityFields(true);
+  }
+  const Answer a = AskDirectory(self, mp::kDirectoryPort, fields);
+  bnx::Lock lock(g_mutex);
+  g.phase = Phase::kOffline;
+  if (g.cancel) {
+    SetMessage("Cancelled.", false);
+  } else if (!a.ok) {
+    SetMessage("THE ROOM COULD NOT OPEN: LOCALHOST: " + a.why, true);
+  } else {
+    GoOnline(self, mp::kDirectoryPort, "THIS CONSOLE", true);
+    g_room_on_local.store(true);
+    g.phase = Phase::kHosting;
+    SetMessage("Your game is open on LOCALHOST as " + WireName() + ". Players on this network find it under LOCAL GAMES.", false);
+  }
+  g.cancel = false;
+}
+
 // Starts a job: on a task, or in the room's loop while hosting. (g_mutex held)
 bool StartJob(Job job) {
-  if (g.phase == Phase::kHosting) {
+  if (g.phase == Phase::kHosting && !g_room_on_local.load()) {
     g.room_job = job;
     return true;
   }
@@ -1004,8 +1116,14 @@ void StartRoom() {
   g.phase = Phase::kBusy;
   g.busy_text = "OPENING A ROOM ON THIS NETWORK...";
   g.message.clear();
-  g_room_loop.store(true);
-  if (!H->task_run(H, &RoomTask, nullptr)) {
+  if (g_local_state.load() == kLocalStarting || g_local_state.load() == kLocalStopping) {
+    g.phase = Phase::kOffline;
+    SetMessage("LOCALHOST is starting or stopping: try again in a moment.", true);
+    return;
+  }
+  const bool local = g_local_state.load() == kLocalRunning;
+  g_room_loop.store(!local);
+  if (!H->task_run(H, local ? &RoomOnLocalTask : &RoomTask, nullptr)) {
     g_room_loop.store(false);
     g.phase = Phase::kOffline;
     SetMessage("THE ROOM COULD NOT OPEN: no task could be started", true);
@@ -1232,7 +1350,7 @@ void KeyboardTask(void* user) {
 
 bool AskText(Ask what) {
   // (g_mutex held)
-  if (!BNX_HOST_HAS(H, text_input) || g.phase == Phase::kHosting) return false;
+  if (!BNX_HOST_HAS(H, text_input) || g_room_loop.load()) return false;
   g.keyboard_open = true;
   if (!H->task_run(H, &KeyboardTask, reinterpret_cast<void*>(uintptr_t(what)))) {
     g.keyboard_open = false;
@@ -1271,8 +1389,17 @@ std::string ShownAddress(const std::string& host, uint16_t port) {
   return g.settings.show_ip ? host + ":" + std::to_string(port) : std::string("HIDDEN");
 }
 
-// The clip server page's rows: COMMUNITY, TALLY, then the player's own servers.
-int ClipsRow(uint32_t row) { return row == 0 ? -1 : row == 1 ? -2 : int(row) - 2; }
+// The clip server page's rows: COMMUNITY, TALLY, the player's own servers, LOCALHOST; then RECONNECT.
+uint32_t ClipsRows() { return 3 + uint32_t(g.settings.presets.size()); }
+int ClipsRow(uint32_t row) { return row == 0 ? -1 : row == 1 ? -2 : row + 1 == ClipsRows() ? -3 : int(row) - 2; }
+std::string LocalWord() {
+  switch (g_local_state.load()) {
+    case kLocalRunning: return "RUNNING";
+    case kLocalStarting: return "STARTING";
+    case kLocalStopping: return "STOPPING";
+    default: return "OFF";
+  }
+}
 
 const Probe* ProbeOf(int choice) {
   for (const Probe& p : g.probes)
@@ -1464,15 +1591,26 @@ void PageView(void*, BnxPageView* out) {
       break;
     }
     case Screen::kClips: {
-      const uint32_t n = 2 + uint32_t(g.settings.presets.size());
+      const uint32_t n = ClipsRows();
+      const bool local = g.highlight + 1 == n;
       out->style = BNX_PAGE_STYLE_CLIPS;
       out->title = "BURNOUT CLIPS";
       out->subtitle = "[CLIP SERVER]";
       out->rows = n + 1;
       out->row_action = g.highlight == n ? "RECONNECT" : "USE THIS";
       out->alt_button = "Y";
-      out->alt_action = "REFRESH";
-      if (g.highlight < n) {
+      out->alt_action = local && g_local_state.load() == kLocalRunning ? "STOP SERVER" : "REFRESH";
+      if (local) {
+        g.s_heading = mp::kLocalName;
+        g.s_line[0] = "SERVER: " + LocalWord();
+        g.s_line[1] = "ADDRESS: " + ShownAddress(g.local.host, g.local.port);
+        g.s_line[2] = g_local_state.load() == kLocalRunning
+                          ? "CLIPS STORED: " + std::to_string(mp::room::ClipsStored()) + " (" + std::to_string((mp::room::ClipBytes() + 0xFFFFF) >> 20) + " MB)"
+                          : std::string("BURNOUT CLIPS: ") + (ClipsChoice() == -3 ? "IN USE" : "NOT IN USE");
+        for (int k = 0; k < 3; ++k) out->panel.line[k] = g.s_line[k].c_str();
+        if (g.s_help.empty())
+          g.s_help = "Hosts the lobby and clips server inside the game itself. Players on your network can connect to this console.";
+      } else if (g.highlight < n) {
         const int choice = ClipsRow(g.highlight);
         const mp::Preset& server = ServerAt(choice);
         const Probe* p = ProbeOf(choice);
@@ -1668,8 +1806,14 @@ void PageRow(void*, uint32_t index, BnxPageRow* out) {
       break;
     }
     case Screen::kClips: {
-      const uint32_t n = 2 + uint32_t(g.settings.presets.size());
-      if (index < n) {
+      const uint32_t n = ClipsRows();
+      if (index + 1 == n) {
+        g.s_text = mp::kLocalName;
+        if (ClipsChoice() == -3) g.s_tag = "IN USE";
+        const uint32_t state = g_local_state.load();
+        g.s_value = LocalWord();
+        out->flags = state == kLocalRunning ? BNX_ROW_GOOD : state == kLocalOff ? BNX_ROW_BAD : BNX_ROW_WARN;
+      } else if (index < n) {
         const int choice = ClipsRow(index);
         const mp::Preset& server = ServerAt(choice);
         const Probe* p = ProbeOf(choice);
@@ -1822,6 +1966,10 @@ void StartClipsReconnect() {
   ReadNetwork();
   if (!g.net.link) {
     SetMessage(std::string("NO NETWORK: ") + g.net.error + ".", true);
+    return;
+  }
+  if (ClipsChoice() == -3 && !StartLocal()) {
+    SetMessage("LOCALHOST could not start: " + g.local_error + ".", true);
     return;
   }
   if (g.phase == Phase::kOnline) {  // Burnout Clips' connection: dropped first
@@ -2122,7 +2270,7 @@ void PageEvent(void*, uint32_t event, uint32_t index) {
       g.screen = Screen::kClips;
       g.message.clear();
       const int c = ClipsChoice();
-      Select(c == -1 ? 0 : c == -2 ? 1 : uint32_t(c) + 2);
+      Select(c == -1 ? 0 : c == -2 ? 1 : c == -3 ? ClipsRows() - 1 : uint32_t(c) + 2);
       StartRefresh();  // asks the servers: the wheels show who answers
       return;
     }
@@ -2261,15 +2409,25 @@ void PageEvent(void*, uint32_t event, uint32_t index) {
       return;
     }
     case Screen::kClips: {
-      if (event == BNX_PAGE_ALT) StartRefresh();
+      const uint32_t n = ClipsRows();
+      if (event == BNX_PAGE_ALT) {
+        if (index + 1 == n && g_local_state.load() == kLocalRunning && !g.clips_busy) StopLocal();
+        else StartRefresh();
+      }
       if (event != BNX_PAGE_ACTIVATE) return;
-      const uint32_t n = 2 + uint32_t(g.settings.presets.size());
       if (g.clips_busy) return;
       if (index >= n) {
         StartClipsReconnect();
         return;
       }
       const int choice = ClipsRow(index);
+      if (choice == -3) {
+        ReadNetwork();
+        if (!StartLocal()) {
+          SetMessage("LOCALHOST could not start: " + g.local_error + ".", true);
+          return;
+        }
+      }
       const mp::Preset& server = ServerAt(choice);
       if (server.host.empty()) {
         SetMessage(mp::UpperText(server.name) + " has no address: set it in " +
@@ -2277,7 +2435,7 @@ void PageEvent(void*, uint32_t event, uint32_t index) {
                    true);
         return;
       }
-      g.settings.clips = choice == -1 ? std::string("community") : choice == -2 ? std::string("tally") : server.name;
+      g.settings.clips = choice == -1 ? std::string("community") : choice == -2 ? std::string("tally") : choice == -3 ? std::string("localhost") : server.name;
       SaveSettings();
       SetMessage("Burnout Clips will use " + mp::UpperText(server.name) +
                      (Online() ? ". Go back and open BURNOUT CLIPS again to switch." : "."),
@@ -2358,7 +2516,7 @@ int32_t Init(const BnxHost* host) {
 void Shutdown() {
   g_active.store(0);
   g_room_loop.store(false);
-  mp::room::Stop();
+  if (g_local_state.load() == kLocalOff) mp::room::Stop();  // (its own thread closes it otherwise)
 }
 
 }  // namespace

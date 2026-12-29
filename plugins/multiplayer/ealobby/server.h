@@ -73,6 +73,7 @@ class Server {
   std::vector<std::pair<std::string, std::string>> PlayerList() const;
   size_t GameCount() const { return games_.size() + remote_games_.size(); }
   size_t LobbyCount() const;
+  const Locker* Clips() const { return locker_.get(); }  // null: no Locker
 
  private:
   // kPeer: a link between two servers (messages xhlo, xjoi, xfwd, xlea). kRemote: a player of another server,

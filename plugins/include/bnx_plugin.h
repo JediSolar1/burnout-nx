@@ -480,6 +480,17 @@ typedef struct BnxHost {
   uint32_t (*pad_set)(const struct BnxHost* host, uint32_t user, const BnxPad* pad, uint32_t hold_ms);
   /* Fills *out (out->size set by the caller). 0: not known. */
   uint32_t (*game_state)(const struct BnxHost* host, BnxGameState* out);
+
+  /* -- 2026-12-29: a server inside a plugin (Burnout Clips on this console). Check each with BNX_HOST_HAS. Any thread. -- */
+  /* Deletes one file of the plugin's folder. 1 when it is gone (also when it was not there). */
+  uint32_t (*file_remove)(const struct BnxHost* host, const char* relative_path);
+  /* What is free where the plugin's folder is, in bytes. 0 when it is not known. */
+  uint64_t (*disk_free)(const struct BnxHost* host);
+  /* The time of day: seconds since 1970, UTC. */
+  uint64_t (*unix_time)(const struct BnxHost* host);
+  /* Runs fn(user) on a thread of its own, beside the tasks: one at a time in a plugin. fn returns once stopping() says 1.
+   * 0: one runs already, or no thread. */
+  uint32_t (*service_run)(const struct BnxHost* host, BnxTaskFn fn, void* user);
 } BnxHost;
 
 #define BNX_HOST_HAS(host, member) \

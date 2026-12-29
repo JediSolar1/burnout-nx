@@ -8,7 +8,8 @@ BSD or Windows sockets. A burnout-nx plugin has no threads and no system sockets
 one turn at a time (Server::Step, called by the room's task) over ealobby_shim.h, which is made of the plugin host's
 net_* calls. Every change is a fixed text replacement that must match exactly once (or the stated number of times),
 so a change in Xerenge's source stops this script rather than producing a wrong copy. The protocol logic is not
-touched. The Locker (Burnout Clips) and the news are left out: a room on a console has neither (locker_port 0).
+touched. The Locker (Burnout Clips) is the plugin's own locker.h and locker.cpp, written by hand over the host's files;
+the news are left out. A room has no Locker (locker_port 0), LOCALHOST has one.
 """
 import os
 import sys
@@ -73,7 +74,8 @@ def main():
                 "  // burnout-nx: for the room page: the players logged in (name, address), the games, the other lobbies.\n"
                 "  std::vector<std::pair<std::string, std::string>> PlayerList() const;\n"
                 "  size_t GameCount() const { return games_.size() + remote_games_.size(); }\n"
-                "  size_t LobbyCount() const;\n",
+                "  size_t LobbyCount() const;\n"
+                "  const Locker* Clips() const { return locker_.get(); }  // null: no Locker\n",
                 what="Start/Stop declarations")
     write("server.h", h)
 
@@ -147,29 +149,7 @@ size_t Server::LobbyCount() const {
     c = c[:last] + c[last + len("}  // namespace ealobby\n"):]
     write("server.cpp", c)
 
-    # The Locker and the news: interfaces only (never made: locker_port is 0).
-    write("locker.h", """#pragma once
-#include <cstdint>
-#include <functional>
-#include <string>
-#include <vector>
-
-namespace ealobby {
-// burnout-nx: Burnout Clips are a self-hosted server's (Xerenge's tools/ealobby); a room on a console has none.
-class Locker {
- public:
-  Locker(std::string, std::function<std::string(const std::string&)>, std::function<void(const std::string&)>) {}
-  static bool Complete(const std::vector<uint8_t>&) { return true; }
-  std::vector<uint8_t> Handle(const std::vector<uint8_t>&) { return {}; }
-  struct Clip {
-    std::string persona;
-    std::string name;
-    uint64_t downloads = 0;
-  };
-  std::vector<Clip> Clips() const { return {}; }
-};
-}  // namespace ealobby
-""")
+    # The news: the interface only (never made: news_repo is empty).
     write("news.h", """#pragma once
 #include <cstdint>
 #include <functional>

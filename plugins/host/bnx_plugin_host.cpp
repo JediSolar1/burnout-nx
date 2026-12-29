@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -20,6 +21,10 @@
 struct BnxMutex {
   std::mutex m;
 };
+
+#ifdef __SWITCH__
+#include <sys/statvfs.h>
+#endif
 
 namespace bnx {
 
@@ -151,6 +156,7 @@ struct Instance {
   std::deque<std::pair<BnxTaskFn, void*>> tasks;
   bool worker_started = false, worker_gone = true;
   bool busy = false, stop = false;
+  bool service_on = false;  // service_run's thread is there
 
   std::mutex mutexes_lock;
   std::vector<std::unique_ptr<BnxMutex>> mutexes;
@@ -302,13 +308,29 @@ uint32_t HostTaskRun(const BnxHost* host, BnxTaskFn fn, void* user) {
   in->task_wake.notify_one();
   return 1;
 }
-// Waits for the plugin's queued tasks and ends its worker.
+uint32_t HostServiceRun(const BnxHost* host, BnxTaskFn fn, void* user) {
+  Instance* in = Of(host);
+  if (!in || !fn) return 0;
+  std::lock_guard lock(in->task_mutex);
+  if (in->stop || in->service_on) return 0;
+  const auto run = [in, fn, user] {
+    fn(user);
+    std::lock_guard done(in->task_mutex);
+    in->service_on = false;
+    in->task_idle.notify_all();
+  };
+  in->service_on = true;
+  if (const auto& start = S().services.start_thread) in->service_on = start("Service " + in->id, run);
+  else std::thread(run).detach();
+  return in->service_on ? 1 : 0;
+}
+// Waits for the plugin's queued tasks and its service, and ends its worker.
 void StopTasks(Instance* in) {
   std::unique_lock lock(in->task_mutex);
   in->stop = true;
   in->task_wake.notify_all();
   // A minute at most: a task that never returns must not keep the game from closing.
-  in->task_idle.wait_for(lock, std::chrono::seconds(60), [&] { return in->worker_gone; });
+  in->task_idle.wait_for(lock, std::chrono::seconds(60), [&] { return in->worker_gone && !in->service_on; });
 }
 
 uint32_t HostFileRead(const BnxHost* host, const char* relative, void** data, size_t* size) {
@@ -396,6 +418,27 @@ uint32_t HostDirMake(const BnxHost* host, const char* relative) {
   std::filesystem::create_directories(path, ec);
   return std::filesystem::is_directory(path, ec) ? 1 : 0;
 }
+uint32_t HostFileRemove(const BnxHost* host, const char* relative) {
+  std::filesystem::path path;
+  std::error_code ec;
+  if (!Resolve(Of(host), relative, &path) || path == Of(host)->folder || std::filesystem::is_directory(path, ec)) return 0;
+  ec.clear();
+  std::filesystem::remove(path, ec);
+  return ec ? 0 : 1;
+}
+uint64_t HostDiskFree(const BnxHost* host) {
+  const Instance* in = Of(host);
+  if (!in) return 0;
+#ifdef __SWITCH__  // (its C++ library has no filesystem::space)
+  struct statvfs v {};
+  return ::statvfs(in->folder.c_str(), &v) == 0 ? uint64_t(v.f_bavail) * uint64_t(v.f_frsize ? v.f_frsize : v.f_bsize) : 0;
+#else
+  std::error_code ec;
+  const auto space = std::filesystem::space(in->folder, ec);
+  return ec ? 0 : uint64_t(space.available);
+#endif
+}
+uint64_t HostUnixTime(const BnxHost*) { return uint64_t(std::time(nullptr)); }
 const char* HostFolderDisplay(const BnxHost* host) {
   const Instance* in = Of(host);
   return in ? in->display.c_str() : "";
@@ -656,6 +699,10 @@ void FillHost(BnxHost* h) {
   h->pad_connect = &HostPadConnect;
   h->pad_set = &HostPadSet;
   h->game_state = &HostGameState;
+  h->file_remove = &HostFileRemove;
+  h->disk_free = &HostDiskFree;
+  h->unix_time = &HostUnixTime;
+  h->service_run = &HostServiceRun;
 }
 
 // A string the plugin's descriptor points to, read with a bound (the pointer was checked to be non-null only).

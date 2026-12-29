@@ -79,11 +79,12 @@ def main():
          "-D_CRT_SECURE_NO_WARNINGS", "-I", os.path.join(PLUGINS, "include"), "-I", os.path.join(PLUGINS, "runtime"),
          "-I", host, "-I", mpd, os.path.join(mpd, "room_test.cpp"), os.path.join(mpd, "room.cpp"),
          os.path.join(mpd, "ealobby", "ealobby_shim.cpp"), os.path.join(mpd, "ealobby", "server.cpp"),
-         os.path.join(mpd, "ealobby", "aries.cpp"), os.path.join(host, "bnx_net.cpp"), "-lws2_32", "-fuse-ld=lld",
+         os.path.join(mpd, "ealobby", "aries.cpp"), os.path.join(mpd, "ealobby", "locker.cpp"),
+         os.path.join(host, "bnx_net.cpp"), "-lws2_32", "-fuse-ld=lld",
          "-o", mp_room])
     run([mp_room])
     mp_sources = [os.path.join(mpd, f) for f in ("multiplayer_plugin.cpp", "room.cpp")] + \
-                 [os.path.join(mpd, "ealobby", f) for f in ("ealobby_shim.cpp", "server.cpp", "aries.cpp")]
+                 [os.path.join(mpd, "ealobby", f) for f in ("ealobby_shim.cpp", "server.cpp", "aries.cpp", "locker.cpp")]
     md = os.path.join(OUT, "multiplayer")
     run([sys.executable, BUILD, "--target", "windows", "--out", os.path.join(md, "multiplayer.dll"), "-I", mpd] + mp_sources)
     if not args.no_switch:

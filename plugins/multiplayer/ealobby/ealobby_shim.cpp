@@ -6,6 +6,7 @@ namespace {
 
 int g_error = 0;           // errno of the last failed call (one thread uses the server)
 uint32_t g_self = 0;       // this console, network order
+bool g_home_only = false;
 
 // Per handle: the options set before bind, a shutdown that turns the socket into end-of-stream.
 struct Pending {
@@ -66,6 +67,12 @@ bool Read(const sockaddr* a, socklen_t size, uint32_t* address, uint16_t* port) 
 }  // namespace
 
 void SetSelfAddress(uint32_t network_order) { g_self = network_order; }
+void SetHomeOnly(bool on) { g_home_only = on; }
+bool HomeAddress(uint32_t network_order) {
+  uint8_t b[4];
+  std::memcpy(b, &network_order, 4);
+  return b[0] == 10 || b[0] == 127 || (b[0] == 172 && (b[1] & 0xF0) == 16) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254);
+}
 
 unsigned long ShimStrtoul(const char* text, char** end, int base) {
   const char* p = text;
@@ -255,6 +262,10 @@ SocketHandle accept(SocketHandle s, sockaddr* address, socklen_t* size) {
   uint16_t port = 0;
   const int32_t r = H()->net_accept(H(), int32_t(s), &a, &port);
   if (r < 0) return Fail(r);
+  if (g_home_only && !HomeAddress(a)) {
+    H()->net_close(H(), r);
+    return Fail(BNX_NET_EAGAIN);
+  }
   Pending* p = Find(r, true);
   p->flags = 0;
   p->shut = false;
@@ -300,6 +311,7 @@ ssize_t recvfrom(SocketHandle s, void* data, size_t size, int, sockaddr* from, s
   uint16_t port = 0;
   const int32_t r = H()->net_recvfrom(H(), int32_t(s), data, uint32_t(size), &a, &port);
   if (r < 0) return Fail(r);
+  if (g_home_only && !HomeAddress(a)) return Fail(BNX_NET_EAGAIN);
   Fill(from, from_size, a, port);
   return ssize_t(r);
 }
