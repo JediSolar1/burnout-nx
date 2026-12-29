@@ -89,6 +89,18 @@ def main():
     if not args.no_switch:
         run([sys.executable, BUILD, "--target", "switch", "--out", os.path.join(md, "multiplayer.bnx"), "-I", mpd] + mp_sources)
 
+    # 2026-12-29: the Agent control plugin: its rules and the driven controllers', and the module for both platforms.
+    ag = os.path.join(PLUGINS, "agent")
+    ag_rules = os.path.join(OUT, "test", "agent_pads_test.exe")
+    run([os.path.join(llvm, "clang++.exe"), "--target=x86_64-pc-windows-msvc", "-std=c++20", "-O1", "-Wall", "-Wextra",
+         "-D_CRT_SECURE_NO_WARNINGS", "-I", os.path.join(ROOT, "sdk", "include"), "-I", ag,
+         os.path.join(ag, "agent_pads_test.cpp"), "-fuse-ld=lld", "-o", ag_rules])
+    run([ag_rules])
+    ad = os.path.join(OUT, "agent")
+    plugin("windows", os.path.join(ad, "agent.dll"), [os.path.join(ag, "agent_plugin.cpp")])
+    if not args.no_switch:
+        plugin("switch", os.path.join(ad, "agent.bnx"), [os.path.join(ag, "agent_plugin.cpp")])
+
     work = os.path.join(OUT, "test", "work")
     os.makedirs(work, exist_ok=True)
     cmd = [harness, work, good, wrong, fail] + ([switch] if switch else [])

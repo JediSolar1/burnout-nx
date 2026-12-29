@@ -329,6 +329,21 @@ typedef void (*BnxModFn)(void* user, const BnxModInfo* mod);
 
 /* ---- The host ---------------------------------------------------------------------------------------------------- */
 
+/* 2026-12-29: a controller a plugin drives (pad_connect, pad_set). buttons are XInput's bits. */
+typedef struct BnxPad {
+  uint16_t buttons;
+  uint8_t left_trigger, right_trigger;
+  int16_t lx, ly, rx, ry;
+} BnxPad;
+/* 2026-12-29: what the game shows (game_state). */
+typedef struct BnxGameState {
+  uint32_t size;          /* sizeof(BnxGameState), set by the caller */
+  uint32_t screen;        /* the game's own screen id (4: the main menu) */
+  uint32_t popup;         /* one of the game's message boxes is up */
+  uint32_t input_blocked; /* a menu of the port has the controllers: pad_set does not reach the game */
+  uint32_t pads;          /* bits 0-3: driven controllers that are on; bits 4-7: their input is still held */
+} BnxGameState;
+
 typedef void (*BnxTaskFn)(void* user);
 typedef void (*BnxDirFn)(void* user, const char* relative_path, uint64_t size, uint32_t is_dir);
 
@@ -448,6 +463,14 @@ typedef struct BnxHost {
   void (*page_close)(const struct BnxHost* host);
   /* 1 once the game is closing: a task that loops (a server) returns soon after. */
   uint32_t (*stopping)(const struct BnxHost* host);
+
+  /* -- 2026-12-29: driven controllers, for tests (mods/agent). Check each with BNX_HOST_HAS. Any thread. -- */
+  /* Plugs controller `user` (0 to 3) in or out. A real one of that player goes on working beside it. */
+  uint32_t (*pad_connect)(const struct BnxHost* host, uint32_t user, uint32_t on);
+  /* Holds this state for hold_ms (60000 at most), then lets go; a new state replaces it. 0: the pad is not on. */
+  uint32_t (*pad_set)(const struct BnxHost* host, uint32_t user, const BnxPad* pad, uint32_t hold_ms);
+  /* Fills *out (out->size set by the caller). 0: not known. */
+  uint32_t (*game_state)(const struct BnxHost* host, BnxGameState* out);
 } BnxHost;
 
 #define BNX_HOST_HAS(host, member) \

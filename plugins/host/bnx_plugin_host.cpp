@@ -578,6 +578,19 @@ uint32_t HostStopping(const BnxHost* host) {
   std::lock_guard lock(in->task_mutex);
   return in->stop ? 1 : 0;
 }
+uint32_t HostPadConnect(const BnxHost* host, uint32_t user, uint32_t on) {
+  const auto& f = S().services.pad_connect;
+  return Of(host) && user < 4 && f && f(user, on != 0) ? 1 : 0;
+}
+uint32_t HostPadSet(const BnxHost* host, uint32_t user, const BnxPad* pad, uint32_t hold_ms) {
+  const auto& f = S().services.pad_set;
+  return Of(host) && user < 4 && pad && f && f(user, *pad, hold_ms) ? 1 : 0;
+}
+uint32_t HostGameState(const BnxHost* host, BnxGameState* out) {
+  const auto& f = S().services.game_state;
+  if (!Of(host) || !out || out->size < sizeof(BnxGameState) || !f) return 0;
+  return f(out) ? 1 : 0;
+}
 
 // What the plugin held of the network, when its start failed or the game closes.
 void ReleaseNetwork(Instance* in) {
@@ -640,6 +653,9 @@ void FillHost(BnxHost* h) {
   h->page_open = &HostPageOpen;
   h->page_close = &HostPageClose;
   h->stopping = &HostStopping;
+  h->pad_connect = &HostPadConnect;
+  h->pad_set = &HostPadSet;
+  h->game_state = &HostGameState;
 }
 
 // A string the plugin's descriptor points to, read with a bound (the pointer was checked to be non-null only).

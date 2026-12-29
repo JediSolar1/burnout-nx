@@ -73,6 +73,8 @@ class InputSystem : public system::IInputSystem {
   bool Nobody(uint32_t user_index) const;
   // Port 631: GetState's read, before the app's state filter (SetStateFilter).
   X_RESULT ReadState(uint32_t user_index, X_INPUT_STATE* out_state);
+  X_RESULT ReadDevices(uint32_t user_index, X_INPUT_STATE* out_state);    // burnout-nx (2026-12-29): the real controllers
+  X_RESULT ReadWithAgent(uint32_t user_index, X_INPUT_STATE* out_state);  // ... and a plugin's (agent_pads.h)
   size_t IndexOf(DeviceId id) const;  // in devices_ and device_owners_; devices_.size(): not there
   InputDriver* DriverForDevice(DeviceId id) const;
   // Port 1472: has this user a test script (input_script, input_script_p2 to _p4)? See the constructor.
@@ -116,6 +118,7 @@ class InputSystem : public system::IInputSystem {
   std::vector<DeviceId> user_room_;
 
   uint8_t scripted_users_ = 0;  // port 1472: see Scripted
+  uint16_t first_buttons_ = 0;  // burnout-nx (2026-12-29): user 0's, from ReadDevices to its caller
 
   // Port 1570 (all but the menu's two calls: devices_mutex_). The controller the open menu is worked with, and its user.
   RumbleTest rumble_test_;

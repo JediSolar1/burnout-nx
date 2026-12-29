@@ -24,6 +24,7 @@
 
 #include <rex/chrono/raw_ticks.h>  // port 1694
 #include <rex/dbg.h>
+#include <rex/input/agent_pads.h>  // burnout-nx (2026-12-29)
 #include <rex/input/device_assignment.h>
 #include <rex/input/device_places.h>  // port 1472
 #include <rex/input/flags.h>
@@ -224,6 +225,26 @@ RumbleTuning RumbleTuningFromCvars() {
 
 uint32_t RumbleHoldMs() {
   return uint32_t(std::clamp(REXCVAR_GET(input_rumble_hold_ms), 0, 60000));
+}
+
+// burnout-nx (2026-12-29): controllers a plugin drives (rex/input/agent_pads.h, mods/agent). With none on, each call of the
+// game costs one relaxed load.
+namespace {
+AgentPads g_agent_pads;
+uint64_t AgentNowMs() {
+  return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+}  // namespace
+bool ConnectAgentPad(uint32_t user, bool on) { return g_agent_pads.Connect(user, on); }
+bool SetAgentPad(uint32_t user, const AgentPadState& state, uint32_t hold_ms) {
+  return g_agent_pads.Set(user, state, hold_ms, AgentNowMs());
+}
+uint32_t AgentPadStatus() {
+  uint32_t bits = 0;
+  for (uint32_t u = 0; u < AgentPads::kUsers; ++u)
+    bits |= uint32_t(g_agent_pads.Connected(u)) << u | uint32_t(g_agent_pads.Holding(u, AgentNowMs())) << (u + 4);
+  return bits;
 }
 
 InputSystem::InputSystem(rex::ui::Window* window) : window_(window) {
@@ -736,6 +757,15 @@ X_RESULT InputSystem::GetCapabilities(uint32_t user_index, uint32_t flags,
   if (Scripted(user_index) && ScriptedCapabilities(user_index, out_caps)) [[unlikely]] {
     return X_ERROR_SUCCESS;
   }
+  if (out_caps && g_agent_pads.Connected(user_index)) [[unlikely]] {  // burnout-nx (2026-12-29): a standard pad
+    std::memset(out_caps, 0, sizeof(*out_caps));
+    out_caps->type = 0x01;
+    out_caps->sub_type = 0x01;
+    out_caps->gamepad.buttons = 0xF3FF;
+    out_caps->gamepad.left_trigger = 0xFF;
+    out_caps->gamepad.right_trigger = 0xFF;
+    return X_ERROR_SUCCESS;
+  }
   if (!out_caps || Nobody(user_index) || !assignment_) {
     return X_ERROR_DEVICE_NOT_CONNECTED;
   }
@@ -767,6 +797,7 @@ bool InputSystem::IsUserConnected(uint32_t user_index) {
   if (user_index != 0 && Scripted(user_index) && !InputScriptOther(user_index).empty()) [[unlikely]] {
     return ScriptOtherConnected(user_index);
   }
+  if (g_agent_pads.Connected(user_index)) [[unlikely]] return true;  // burnout-nx (2026-12-29)
   if (!assignment_) {
     return false;
   }
@@ -799,6 +830,43 @@ inline X_RESULT InputSystem::ReadState(uint32_t user_index, X_INPUT_STATE* out_s
   if (X_RESULT scripted; Scripted(user_index) && ScriptedState(user_index, out_state, scripted)) [[unlikely]] {
     return scripted;
   }
+  if (g_agent_pads.Connected(user_index)) [[unlikely]] return ReadWithAgent(user_index, out_state);  // burnout-nx (2026-12-29)
+  const X_RESULT result = ReadDevices(user_index, out_state);
+  if (user_index == 0 && result == X_ERROR_SUCCESS) {
+    rex::kernel::xam::NoteFirstControllerButtons(first_buttons_);  // burnout-nx MP-B 0.3.0
+  }
+  return result;
+}
+
+// burnout-nx (2026-12-29): the agent's controller and the player's own, if there is one, added together. One of the port's
+// menus has the pads while it is open.
+[[gnu::cold, gnu::noinline]] X_RESULT InputSystem::ReadWithAgent(uint32_t user_index, X_INPUT_STATE* out_state) {
+  uint32_t packet = 0;
+  const AgentPadState held = g_agent_pads.Read(user_index, AgentNowMs(), out_state != nullptr, &packet);
+  X_INPUT_STATE agent = {}, merged = {};
+  agent.packet_number = packet;
+  if (!rex::ui::GameInputBlocked()) {
+    agent.gamepad.buttons = held.buttons;
+    agent.gamepad.left_trigger = held.left_trigger;
+    agent.gamepad.right_trigger = held.right_trigger;
+    agent.gamepad.thumb_lx = held.lx;
+    agent.gamepad.thumb_ly = held.ly;
+    agent.gamepad.thumb_rx = held.rx;
+    agent.gamepad.thumb_ry = held.ry;
+  }
+  if (ReadDevices(user_index, &merged) == X_ERROR_SUCCESS) {
+    const uint32_t both = uint32_t(merged.packet_number) + packet;
+    MergeInto(merged, agent);
+    merged.packet_number = both;
+  } else {
+    merged = agent;
+  }
+  if (user_index == 0) rex::kernel::xam::NoteFirstControllerButtons(merged.gamepad.buttons);
+  if (out_state) *out_state = merged;
+  return X_ERROR_SUCCESS;
+}
+
+inline X_RESULT InputSystem::ReadDevices(uint32_t user_index, X_INPUT_STATE* out_state) {
   if (Nobody(user_index) || !assignment_) {
     return X_ERROR_DEVICE_NOT_CONNECTED;
   }
@@ -838,7 +906,7 @@ inline X_RESULT InputSystem::ReadState(uint32_t user_index, X_INPUT_STATE* out_s
   if (!any) {
     return X_ERROR_DEVICE_NOT_CONNECTED;
   }
-  if (user_index == 0) rex::kernel::xam::NoteFirstControllerButtons(merged.gamepad.buttons);  // burnout-nx MP-B 0.3.0
+  if (user_index == 0) first_buttons_ = merged.gamepad.buttons;  // (noted by the callers)
   if (out_state) {
     *out_state = merged;
   }
@@ -1011,7 +1079,7 @@ X_RESULT InputSystem::SetState(uint32_t user_index, X_INPUT_VIBRATION* vibration
   if (any_pad) {
     return pad_rumbled ? X_ERROR_SUCCESS : pad_error;
   }
-  return any_synthetic ? X_ERROR_SUCCESS : X_ERROR_DEVICE_NOT_CONNECTED;
+  return any_synthetic || g_agent_pads.Connected(user_index) ? X_ERROR_SUCCESS : X_ERROR_DEVICE_NOT_CONNECTED;
 }
 
 X_RESULT InputSystem::GetKeystroke(uint32_t user_index, uint32_t flags,
@@ -1021,15 +1089,34 @@ X_RESULT InputSystem::GetKeystroke(uint32_t user_index, uint32_t flags,
                          ScriptedKeystroke(user_index, out_keystroke, scripted)) [[unlikely]] {
     return scripted;
   }
+  bool any_connected = false;
+  if (g_agent_pads.Connected(user_index)) [[unlikely]] {  // burnout-nx (2026-12-29)
+    any_connected = true;
+    uint16_t bit = 0;
+    bool down = false;
+    if (out_keystroke && !rex::ui::GameInputBlocked() && g_agent_pads.NextKey(user_index, AgentNowMs(), &bit, &down)) {
+      static const std::pair<uint16_t, uint16_t> kKeys[] = {
+          {0x1000, 0x5800}, {0x2000, 0x5801}, {0x4000, 0x5802}, {0x8000, 0x5803}, {0x0200, 0x5804},
+          {0x0100, 0x5805}, {0x0001, 0x5810}, {0x0002, 0x5811}, {0x0004, 0x5812}, {0x0008, 0x5813},
+          {0x0010, 0x5814}, {0x0020, 0x5815}, {0x0040, 0x5816}, {0x0080, 0x5817}};
+      for (const auto& [button, virtual_key] : kKeys) {
+        if (button != bit) continue;
+        std::memset(out_keystroke, 0, sizeof(*out_keystroke));
+        out_keystroke->virtual_key = virtual_key;
+        out_keystroke->flags = down ? 0x0001 : 0x0002;  // XINPUT_KEYSTROKE_KEYDOWN / KEYUP
+        out_keystroke->user_index = static_cast<uint8_t>(user_index);
+        return X_ERROR_SUCCESS;
+      }
+    }
+  }
   if (Nobody(user_index) || !assignment_) {
-    return X_ERROR_DEVICE_NOT_CONNECTED;
+    return any_connected ? X_ERROR_EMPTY : X_ERROR_DEVICE_NOT_CONNECTED;
   }
 
   std::lock_guard<std::recursive_mutex> devices_lock(devices_mutex_);  // sasrt-nx (2026-11-08): devices_mutex_
   RefreshDevices();
   const std::span<const DeviceId> ids = user_ids_ = assignment_->DevicesForUser(user_index, user_room_);
 
-  bool any_connected = false;
   for (DeviceId id : ids) {
     auto* driver = DriverForDevice(id);
     if (!driver) {
