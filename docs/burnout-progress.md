@@ -1052,3 +1052,21 @@ sources, 0 without a matching profile; `fixed_ctx_check` 0 findings). NRO SHA-25
   Attack). No crash; the log's one error is the placeholder `deko3d_glsl.bin`, as before.
 - The save compared with the copy made before the night: only player slot 2 (the test profile) and the file's header differ.
 - Not run with it: handheld, online play, custom songs, four cores.
+
+## 2026-12-29: the new menus (branch `claude/revenge-menus`; reproduced on this tree, no console run yet)
+
+All fifteen pages and the update popups are drawn in the game's own look by `app/src/burnout_menu_style.*`, with art decoded from the
+player's files while the game runs. How the game's menus move, and where the rank is read, is in `docs/burnout-notes.md`.
+
+- PC build, looked at in 1280x720 and 1920x1080 against the owner's designs: every page, the notices, the update popups (offer,
+  downloading, failed), Controls with a setting on, a moved button, the warning, the change-a-button popup and the reset. Not looked at:
+  the change-the-hotkey popup in 1920x1080, Options with a server connected, the update popup's own choices.
+- No mods installed, and a page opened before a player file is loaded: right after two fixes (the prompt offered Select with nothing to
+  select; the badge showed Harmless before the main menu had come up).
+- Opened from the pause menu in a split-screen race and from Driver Details > Settings: Back returns to the same row. The art is freed when
+  a race starts and when a pause page closes (5,168 KB and what a page adds; 74 ms to load on the PC).
+- Switch guard build in the emulator: the art loads, Options, Jukebox, Mods, Configuration, Achievements, Controls and the online settings
+  are drawn right. A test key A is Back there and B is Select: the build swaps them.
+- `plugins` test after the interface's new fields: 33 passed, 0 failed (PC part). Both plugins also build for the Switch.
+- `tools/tests/updater_popup_render.cpp` does not compile: `updater_popup.cpp` includes an SDK header since 2026-12-19. Not repaired.
+- For the console only: the look on the handheld screen, the cost of the movie behind the pages, the time the art takes to load, memory.

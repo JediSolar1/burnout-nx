@@ -950,9 +950,10 @@ ms::Prompt PromptOf(const char* button, const std::string& action) {
 // The rank of the player's World Tour, 0 (Harmless) to 9 (Dominator), or -1: the word the game's own GetRank reads
 // (sub_820FBE68), counted from 1. Checked with two player files, see docs/burnout-notes.md.
 // shortcut: 11 (Elite) shows no badge, because which plate the game gives it has not been seen; look at such a file to add it.
+bool g_player_known = false;  // the main menu has come up: before that the word is 1 for everyone
 int PlayerRank() {
   auto* memory = REX_KERNEL_MEMORY();
-  if (!memory) return -1;
+  if (!memory || !g_player_known) return -1;
   uint32_t rank = 0;
   std::memcpy(&rank, memory->TranslateVirtual<uint8_t*>(0x8281FA7C), 4);
   rank = rex::byte_swap(rank);
@@ -1762,6 +1763,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       s.last_screen = screen;
       if (screen == burnout::menu_patch::kScreenMainMenu) s.main_menu_reached = true;
       else if (burnout::menu_patch::IsStartFlowScreen(screen)) s.main_menu_reached = false;
+      g_player_known = s.main_menu_reached;
     }
     // MP-B 0.3.2 (owner's report on 0.3.1: "a match option opens the old Xbox Live menu; a few seconds later the game
     // returns to the new Online menu"). 0.3.1 gave the port's menu back 2 s after an item was handed to the game unless
@@ -3449,6 +3451,8 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       if (rows) v.alt_button = "Y", v.alt_action = "ENABLE / DISABLE", v.row_action = "MOD OPTIONS";
       StyledArgs args{};
       args.W = W, args.H = H, args.dl = dl, args.v = &v;
+      static const std::vector<ms::Prompt> kOnlyBack = {{"Back", {"B"}}};
+      if (!rows) args.prompts = &kOnlyBack;
       const ms::Page p = BeginStyled(args, 0.6f, 652);
       const int visible = 5, first = StyledScroll(&s.scroll, s.row, rows, visible);
       if (!rows) {

@@ -690,7 +690,8 @@ the table of script functions the handler stands before its name, not after it. 
 `sub_820FBE70` on the same struct, and the colours the game gives a rank are at `0x825F628C`, three bytes each.
 
 Confirmed on the current revision in the PC build with two player files: one read 10 with 409 stars while the game
-showed DOMINATOR, the other 1 with 10 stars while it showed HARMLESS. Before a player file is loaded the word is 1.
+showed DOMINATOR, the other 1 with 10 stars while it showed HARMLESS. Before a player file is loaded the word is 1, so the
+menus show no badge until the main menu has come up.
 Not seen: rank 11 (Elite). The menus show no badge for it.
 
 ## How the game's own menus move (2026-12-29, measured)

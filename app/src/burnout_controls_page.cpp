@@ -362,7 +362,7 @@ std::string Bind(int player, const Action& action, uint64_t button) {
   ctl::Rebuild();
   REXLOG_INFO("[controls] player {}: {} = {}{}", player + 1, action.name, ctl::ButtonsText(button),
               moved.empty() ? "" : " (swapped with " + moved + ")");
-  return moved.empty() ? std::string() : "That button was " + moved + ": the two changed places.";
+  return moved.empty() ? std::string() : "Swapped with " + moved + ".";
 }
 
 void Focus(int row) {
@@ -753,7 +753,7 @@ void DetailsStyled(const Canvas& c, const ms::Page& p) {
     else if (bound) Symbols(c, p, bound, X + W - 4, kTop + 236, ctl::ButtonCount(bound) > 3 ? 28.0f : 40.0f, 0xF6C21C, "OR");
     else p.Text("NOT BOUND", X + W, kTop + 228, 16, {.colour = ms::kGrey, .align = ms::Align::kRight});
     const bool note = !s.notice.empty();
-    p.Paragraph(note ? s.notice : "Changing a binding applies to the selected player.", X, kTop + 257, 13, W, {.colour = note ? ms::kYellow : ms::kCream}, 2);
+    p.Paragraph(note ? s.notice : "Changing a binding applies to the selected player.", X, kTop + 257, 13, W, {.colour = note ? ms::kYellow : ms::kCream}, 1);
     return;
   }
   p.Text(who + " / PLAYER SETTING", X, kTop + 13, 14, {.colour = ms::kYellow});
