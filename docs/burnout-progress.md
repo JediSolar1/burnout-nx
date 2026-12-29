@@ -1087,3 +1087,9 @@ player's files while the game runs. How the game's menus move, and where the ran
 - `BURNOUT_TEST_PAGES` (on by default) builds the settings that open a page by themselves for tests. A player build is configured with
   `-DBURNOUT_TEST_PAGES=OFF`; `tools/make_release.ps1` refuses a `playable` package without it.
 - Known: a clip's small picture is black. `f3_resolve_lock_readback = true` (PC run clip12) does not change it.
+- Switch guard build of `5ecde204` in the emulator: Options, Configuration and the clip server are drawn right. A run of 480 s to a Traffic
+  Attack with a crash: 1,547,023 calls compared, 0 differences, 1 differed once and not when repeated; 7,812,552 stack forwards checked,
+  0 differences; the pictures are right.
+- Two runs before it froze at the title screen (0x9) with `renut_direct_verify = true` in the settings file, as run `sync2082_g` had on the
+  sync branch; one run with that setting passed. With `renut_direct = false`, the Switch default, none froze. The cause is not known.
+- The everyday build with `-DBURNOUT_TEST_PAGES=OFF` is packed as a local test package. Not run on a console yet.
