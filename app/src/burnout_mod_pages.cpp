@@ -1004,11 +1004,13 @@ struct DetailRow {
 };
 void Details(const ms::Page& p, float cx, float top, float bottom, const std::string& title, const std::string& text,
              const std::vector<DetailRow>& rows, const std::vector<DetailRow>& foot, const std::string& note = {},
-             const std::string& preview_name = {}, const std::string& preview = {}) {
+             const std::string& preview_name = {}, const std::string& preview = {}, const std::string& tag = {}) {
   const float x0 = cx - 196, x1 = cx + 208;
   p.Shade(cx - 306, top - 8, 612, bottom - top + 14, 0.72f);
   p.YellowLine(cx, top, 500);
-  p.Text(title, cx, top + 12, 22, {.align = ms::Align::kCentre, .max_w = 470});
+  const float tag_w = tag.empty() ? 0.0f : p.Width(tag, 15) + 16, title_w = std::min(470.0f - tag_w, p.Width(title, 22));
+  p.Text(title, cx - tag_w / 2, top + 12, 22, {.align = ms::Align::kCentre, .max_w = 470 - tag_w});
+  if (!tag.empty()) p.Text(tag, cx - tag_w / 2 + title_w / 2 + 16, top + 19, 15, {.colour = ms::kYellow});
   p.YellowLine(cx, top + 46, 500);
   float y = top + 68;
   if (!text.empty()) y = p.Paragraph(text, cx, y, 16, 430, {.align = ms::Align::kCentre}, rows.empty() && foot.empty() ? 12 : 5) + 10;
@@ -1847,7 +1849,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
   const float title_y = 60.0f * u;
   const bool ach_page = s.page == Page::kAchievements;
   const bool styled = (s.page == Page::kPlugin && s.view.style != BNX_PAGE_STYLE_PLAIN) ||  // MP-B 0.3.1: its own title
-                      s.page == Page::kOptions || s.page == Page::kNotice;
+                      s.page == Page::kOptions || s.page == Page::kNotice || (g_style && (s.page == Page::kConfig || s.page == Page::kMods));
   if (styled) {
   } else if (s.page == Page::kConfig) {
     // 0.5.2: CONFIGURATION's own heading (the concept's): a yellow band across the top, the name in black.
@@ -2969,6 +2971,74 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         }
       }
     }
+    if (g_style) {  // 01: the settings at the left, the chosen one at the right
+      PluginView v;
+      v.title = "CONFIGURATION";
+      v.subtitle = "[CHOOSE A SETTING]";
+      v.row_action = rows && s.row == settings ? "RESET" : "CHANGE";
+      StyledArgs args{};
+      args.dl = dl, args.font = font, args.size = size, args.W = W, args.H = H, args.u = u, args.v = &v, args.scroll = &s.cfg_scroll;
+      if (s.cfg_ask) {
+        v.style = BNX_PAGE_STYLE_NOTICE;
+        v.subtitle = "[RESET ALL SETTINGS?]";
+        v.help = "Every setting on this page goes back to its default.";
+        v.row_action = "SELECT";
+        for (const char* t : {"CANCEL", "RESET"}) v.rows.emplace_back().text = t;
+        args.row = s.cfg_ask - 1;
+        DrawStyledPage(args);
+        ImGui::End();
+        return;
+      }
+      const ms::Page p = BeginStyled(args, 0.45f, 645);
+      const int visible = 9, first = StyledScroll(&s.cfg_scroll, s.row, rows, visible);
+      if (rows) SelectedAt(p, 370, 218 + float(s.row - first) * 44, 640, 50);
+      else p.Text("THE SETTINGS ARE NOT AVAILABLE", 92, 209, 17, {.colour = ms::kGrey});
+      for (int i = first; i < std::min(rows, first + visible); ++i) {
+        const float y = 218 + float(i - first) * 44;
+        const bool chosen = i == s.row;
+        const ImU32 ink = chosen ? ms::kWhite : ms::kOrange;
+        if (!chosen) p.Dark(370, y, 600, 40);
+        if (i == settings) {
+          p.Text("RESET ALL TO DEFAULT", 370, y - 9, 17, {.colour = ink, .align = ms::Align::kCentre});
+          continue;
+        }
+        const auto& st = (*all)[s.cfg[size_t(i)]];
+        p.Text(ConfigLabel(st.key, Upper(st.label)), 92, y - 9, 17, {.colour = ink, .max_w = 365});
+        const bool pending = st.restart && st.value != st.running;
+        std::string value = st.value >= 0 && st.value < int(st.choices.size()) ? st.choices[size_t(st.value)].label : st.custom;
+        if (value.empty() || !std::isdigit(uint8_t(value[0]))) value = Upper(value);  // "1280x720" stays as it is
+        if (pending) value += " *";
+        const float vw = p.Text(value, 566, y - 9, 17, {.colour = chosen ? ms::kWhite : pending ? ms::kYellow : ms::kCream, .align = ms::Align::kCentre, .max_w = 170});
+        if (chosen) {
+          const float d = std::max(60.0f, vw * 0.5f + 20);
+          p.Chevron(566 - d, y, 21, true);
+          p.Chevron(566 + d, y, 21, false);
+        }
+      }
+      ScrollBar(p, 700, 196, 396, first, visible, rows);
+      if (rows && s.row == settings) {
+        Details(p, 950, 176, 592, "RESET ALL TO DEFAULT", "Puts every setting on this page back to its default. Your controls, saves and mods stay as they are.", {}, {},
+                s.cfg_was_reset ? "DONE: ALL SETTINGS ARE DEFAULT" : "");
+      } else if (rows) {
+        const auto& st = (*all)[s.cfg[size_t(s.row)]];
+        const ConfigInfo* info = FindConfigInfo(st.key);
+        std::vector<DetailRow> best;
+        const auto add = [&](const char* name, const char* raw, ms::Art wheel) {
+          if (const int at = raw[0] ? ChoiceOf(st, raw) : -1; at >= 0) best.push_back({name, Upper(st.choices[size_t(at)].label), wheel});
+        };
+        if (info) {
+          add(st.key == "renut_lsfg_mode" ? "SMOOTHEST" : "BEST LOOKING", info->best, ms::kWheelGold);
+          add("DEFAULT", info->def, ms::kWheelSilver);
+          add("FASTEST", info->fastest, ms::kWheelBronze);
+        }
+        std::string note = info ? info->speed : "";
+        if (st.restart) note += std::string(note.empty() ? "" : " ") + (st.value != st.running ? "Changed: takes effect at the next start." : "Takes effect at the next start.");
+        // (the simple words are English; a menu in another language keeps its own description)
+        Details(p, 950, 176, 592, ConfigLabel(st.key, Upper(st.label)), info && blur::GameMenuIsEnglish() ? std::string(info->what) : st.help, best, {}, note);
+      }
+      ImGui::End();
+      return;
+    }
     const float top = 112 * u, bottom = H - 96 * u;
     const float lx0 = 48 * u, lx1 = W * 0.655f, rx0 = W * 0.672f, rx1 = W - 48 * u;
     dl->AddRectFilled(ImVec2(lx0, top), ImVec2(lx1, bottom), IM_COL32(8, 8, 8, 170), 10 * u);
@@ -3177,6 +3247,59 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
           s.message_time = now;
         }
       }
+    }
+    if (g_style) {  // 02: gold loaded now, silver on at the next start, bronze off
+      PluginView v;
+      v.title = "MODS";
+      v.subtitle = "[CHOOSE A MOD]";
+      if (rows) v.alt_button = "Y", v.alt_action = "ENABLE / DISABLE", v.row_action = "MOD OPTIONS";
+      StyledArgs args{};
+      args.W = W, args.H = H, args.dl = dl, args.v = &v;
+      const ms::Page p = BeginStyled(args, 0.6f, 652);
+      const int visible = 5, first = StyledScroll(&s.scroll, s.row, rows, visible);
+      if (!rows) {
+        p.Text("NO MODS INSTALLED", 92, 252, 20, {.colour = ms::kGrey});
+        p.Paragraph("Put mod folders in " + rex::path_to_utf8(rex::filesystem::ModsRoot()), 92, 296, 16, 560, {.colour = ms::kCream});
+        ImGui::End();
+        return;
+      }
+      SelectedAt(p, 370, 262 + float(s.row - first) * 68, 640, 62);
+      int changes = 0;
+      const rex::filesystem::ModInfo* changed = nullptr;
+      for (int i = 0; i < rows; ++i) {
+        const auto& m = s.mods[size_t(i)];
+        // a mod that is on but could not be loaded does not wait for a restart
+        if (m.enabled != m.running && (m.problem.empty() || !m.enabled)) {
+          ++changes;
+          if (!changed || i == s.row) changed = &m;
+        }
+        if (i < first || i >= first + visible) continue;
+        const float y = 262 + float(i - first) * 68;
+        const bool chosen = i == s.row;
+        if (!chosen) p.Dark(370, y, 600, 56);
+        p.Wheel(m.running ? ms::kWheelGold : m.enabled ? ms::kWheelSilver : ms::kWheelBronze, 92, y - 20, 40);
+        const float cap = chosen ? 19.0f : 17.0f;
+        const float w = p.Text(Upper(m.name), 148, y - cap / 2, cap, {.colour = chosen ? ms::kWhite : ms::kOrange, .slant = chosen ? 0.12f : 0.0f, .max_w = 320});
+        p.Text(m.version, 162 + w, y + cap / 2 - 13, 13, {.colour = chosen ? ms::kYellow : ms::kCream, .max_w = 80});
+        p.Text(m.running ? "ON" : "OFF", 592, y - 10, 20, {.colour = chosen ? ms::kWhite : m.running ? ms::kCream : ms::kGrey, .align = ms::Align::kCentre});
+      }
+      ScrollBar(p, 700, 230, 330, first, visible, rows);
+      const float my = 262 + float(std::min(rows, visible)) * 68 - 8;
+      const ms::TextStyle centred{.colour = ms::kCream, .align = ms::Align::kCentre, .max_w = 600};
+      if (!s.message.empty() && now - s.message_time < 6.0) {
+        p.Paragraph(s.message, 370, my, 15, 580, centred, 3);
+      } else if (changes) {
+        p.Text("RESTART TO APPLY " + std::to_string(changes) + (changes == 1 ? " CHANGE" : " CHANGES"), 370, my, 17, {.colour = ms::kYellow, .align = ms::Align::kCentre});
+        p.Text(Upper(changed->name) + (changed->enabled ? ": OFF, THEN ENABLED" : ": ON, THEN DISABLED"), 370, my + 28, 14, centred);
+      }
+      const auto& m = s.mods[size_t(std::clamp(s.row, 0, rows - 1))];
+      Details(p, 950, 192, 604, Upper(m.name), m.description.empty() ? "No description." : m.description,
+              {{"NOW", m.running ? "LOADED" : "NOT LOADED", ms::kWheelGold, m.running},
+               {"NEXT BOOT", m.enabled ? "ENABLED" : "DISABLED", ms::kWheelSilver, m.enabled},
+               {"MOD IS DISABLED", "", ms::kWheelBronze, !m.running && !m.enabled}},
+              {}, m.problem.empty() ? "" : "Not loaded at this start: " + m.problem, {}, {}, m.version);
+      ImGui::End();
+      return;
     }
     const float lx0 = 90 * u, lx1 = W * 0.665f, rx0 = W * 0.69f, rx1 = W - 50 * u;
     const float mrow = mid * 1.7f;
