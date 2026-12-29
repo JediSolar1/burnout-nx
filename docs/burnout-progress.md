@@ -1003,3 +1003,29 @@ It is off by default in this port now.
 
 **The CONTROLS screens' font.** Ten error lines at each start of the console, none before the sync: their ten sizes were made from the
 base's packed Roboto (port 1920). `game_menu.cpp` unpacks it first now.
+
+## 2026-12-29: speed on three cores, the live icons (console V1, docked, stock clocks, the owner's word of 2026-12-29)
+
+All of it started from the launcher: three cores (`process cores 3 (mask 0x7)`), and the network stayed up. The everyday build
+without PGO. Reproduced on this tree.
+
+| Scene | Result |
+| --- | --- |
+| Road Rage race, one player | 60 fps |
+| Crash event "Dock Fight", `renut_direct` off | 60.0 fps standing and after the impact |
+| The same with `renut_direct` on | 46.8 standing, 37.9 to 42.4 after the impact |
+| Split-screen Road Rage, both cars driven by the game's AI, hard rivals | 21.6 to 25.5 fps in 10 s windows, 3,200 to 4,300 draws |
+
+- Split screen: the game's own thread is the limit (87 % of a core, 37.5 ms a frame; 6 % waiting). The render thread takes 21 ms, the
+  mixer's thread 70 % of a core: `sub_8256D640` 53 % of that thread, `sub_82582E28` 18 %, `sub_8256B018` 11 %.
+- `switch_thread_cores = "Main XThread=0x4,Audio Worker=0x1,XMA Decoder=0x3"` in split screen: 23.3 fps with it and without it. Dropped.
+- In-run A/B in split screen, 11 and 12 windows: the run-ahead rules (660) main thread +2.8 % +-3.9, the reset guard's helper (690)
+  +2.8 % +-3.7: no gain shown for either, none lost beyond the spread.
+- `trail_add.py` on the split-screen samples: 109 loads on trial (6.9 % of the main thread waited at loads without a rule). In-run A/B
+  688, 10 windows a run: main thread -2.7 % +-1.9 in the first run, +3.5 % +-2.9 in the second. No gain: taken out (`--settle no`).
+- The generated code was then made anew from the executable, because it had been processed over and over since the sync.
+- The crash event's end camera shows blocky edges round the fence and the pole. 0.1.1 shows them in the same event: not from the sync.
+
+**Live icons.** 360 ICONS and XBOX BUTTON LAYOUT switched there and back with the game running: the prompts of the main menu, Driver
+Details, World Tour, car select and the pause menu follow at once, with `renut_direct` off and (360 ICONS alone) on.
+One rebound button (Crashbreaker on Y: "Back" shows Y) and RESET TO DEFAULTS (B again) show at once too.

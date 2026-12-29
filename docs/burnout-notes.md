@@ -675,3 +675,9 @@ bindings. `controls::MenuMap` is now the one rule: the Switch button that presse
 the Xbox B goes back, and so on; accept and back always have a button. `switch_imgui_input.h` feeds it to every dialog
 (`MenuPad` ignores buttons held while the map changes), and the prompts draw the Switch's symbol. The game's own prompts
 are painted in our copies of its bundles (`PaintButtons`, package `b4buttontextures`), for player 1 and at start only.
+
+**The menus' button sheet, live (2026-12-29; replaces the last sentences above).** All eight menu bundles hold the same sheet (128 x 256,
+8_8_8_8, tiled, the same bytes). The renderer calls `g_before_upload` (`render/texture_notes.h`) before it uploads a texture;
+`burnout_menu_patch.cpp` compares the bytes with the player's own sheet and paints only on an exact match, so no other texture can be
+hit. A change paints the known sheets again if they still hold what was painted last, and `NoteTextureWritten` makes the renderer
+look at the whole texture. The files made at start hold the game's icons (`kPatchVersion` 11).
