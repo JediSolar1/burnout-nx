@@ -4,6 +4,7 @@
 #pragma once
 
 #include <initializer_list>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -11,6 +12,7 @@
 
 namespace rex::ui {
 class ImmediateDrawer;
+class ImmediateTexture;
 }
 
 namespace burnout::menu_style {
@@ -22,6 +24,7 @@ enum Art {
   kSelL, kSelR, kDarkL, kDarkR, kStripL, kStripR, kBrushL, kBrushR, kLine, kChevron, kTorn,
   kButtons, kWheelGold, kWheelSilver, kWheelBronze, kRankBack, kRankPlates,
   kFirstLate, kPhoto0 = kFirstLate, kPhoto1, kPhoto2, kPhoto3, kPhoto4, kPhoto5,  // read when a page first shows them
+  kSplat, kTyre, kLock, kFolder,
   kArtCount
 };
 
@@ -33,6 +36,10 @@ constexpr ImU32 kOrange = IM_COL32(0xF0, 0xA4, 0x28, 255), kWhite = IM_COL32_WHI
 bool Load(rex::ui::ImmediateDrawer* drawer);
 // Gives the art's memory back. Only when no page has been drawn for some frames (the GPU may still read it).
 void Release();
+
+// A picture of an achievement (RGBA) as a texture to put on the folder's paper: cut out of its black tile, `on` with the
+// white border of a sticker, else a grey print. For Page::Sticker. `pale`: its symbol is as grey as its tile.
+std::unique_ptr<rex::ui::ImmediateTexture> MakeSticker(const std::vector<uint8_t>& rgba, int w, int h, bool on, bool pale);
 
 enum class Align { kLeft, kCentre, kRight };
 struct TextStyle {
@@ -82,6 +89,13 @@ struct Page {
   void Board(float x, float y, float w, float h, float degrees) const;  // the popups' torn black board
   void Photo(Art photo, float x, float y, float w, float h) const;  // one of the game's crash photos in a white frame
   float Button(const char* xbox_name, float x, float y, float h) const;
+
+  // The case folder with its tabs; returns nothing: the paper is what is left below y + 26.
+  void Folder(float x, float y, float w, float h, const std::vector<std::string>& tabs, int on) const;
+  void Sticker(rex::ui::ImmediateTexture* tex, float cx, float cy, float w, float degrees, bool on) const;
+  void Stamp(const std::string& text, float cx, float cy, float cap, float degrees, ImU32 colour) const;
+  // Top right: three lines of text, and the badge of the player's rank (0 to 9; -1: not known, no badge).
+  void Rank(const std::string& a, const std::string& b, const std::string& c, int rank) const;
 
  private:
   ImVec2 P(float x, float y) const { return ImVec2(ox + x * s, oy + y * s); }

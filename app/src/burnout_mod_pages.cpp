@@ -24,6 +24,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -40,6 +41,7 @@
 #include <rex/system/kernel_state.h>
 #include <rex/ui/imgui_drawer.h>
 #include <rex/ui/immediate_drawer.h>
+#include <rex/ui/image_decode.h>
 #include <rex/ui/overlay/achievement_icon_cache.h>
 
 #include "burnout_achievement_categories.h"
@@ -268,6 +270,7 @@ const ImU32 kWhite = IM_COL32(250, 250, 250, 255);
 const ImU32 kGrey = IM_COL32(150, 150, 150, 255);
 const ImU32 kCardInk = IM_COL32(25, 20, 10, 255);
 constexpr float kShear = 0.21f;  // the menus' italic slant
+const char* const kAchTabNames[] = {"RANKS", "EVENTS", "TAKEDOWNS", "ONLINE"};  // burnout::achievements::Category
 
 char g_test_key = 0;  // this frame's key of mod_pages_test_keys
 bool Pressed(ImGuiKey a, ImGuiKey b = ImGuiKey_None, bool repeat = true) {
@@ -509,6 +512,7 @@ struct StyledArgs {
   int* scroll;
   ImTextureID art, plate;
   std::string title;  // the opener's, when the page names none
+  const std::vector<ms::Prompt>* prompts = nullptr;  // in place of the view's
 };
 
 ImU32 StatusColour(uint32_t flags, ImU32 none) {
@@ -961,6 +965,10 @@ ms::Page BeginStyled(const StyledArgs& a, float dim, float prompt_y) {
   const float t = float(std::clamp((now - g_motion.start) / 0.25, 0.0, 1.0));
   p.Title(title, sub, 1.0f - (1.0f - t) * (1.0f - t));
   std::vector<ms::Prompt> prompts;
+  if (a.prompts) {
+    p.Prompts(*a.prompts, prompt_y, 1110);
+    return p;
+  }
   if (!v.shortcut_button.empty()) prompts.push_back(PromptOf(v.shortcut_button.c_str(), v.shortcut_action));
   if (!v.alt_button.empty()) prompts.push_back(PromptOf(v.alt_button.c_str(), v.alt_action));
   if (v.row_action == "OK") prompts.push_back({"OK", {"A"}});  // a notice: one way out
@@ -1520,8 +1528,10 @@ struct ModPagesDialog::State {
     rex::system::AchievementInfo info;
     bool unlocked = false;
   };
-  std::vector<AchRow> ach_rows[2];  // REGULAR, ONLINE ONLY
-  int ach_tab = 0, ach_row[2] = {}, ach_scroll[2] = {};
+  static constexpr int kAchTabs = burnout::achievements::kCategoryCount;
+  std::vector<AchRow> ach_rows[kAchTabs];
+  int ach_tab = 0, ach_row[kAchTabs] = {}, ach_scroll[kAchTabs] = {};
+  std::map<uint32_t, std::unique_ptr<rex::ui::ImmediateTexture>> ach_stickers;  // by id * 2 + unlocked, made once
   int ach_count = 0, ach_unlocked = 0, ach_g = 0, ach_g_earned = 0;
   bool ach_loaded = false, ach_stale = true, ach_listening = false;
   From from = From::kPause;
@@ -1590,7 +1600,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     s.test_opened = true;
     const std::string test = REXCVAR_GET(mod_pages_test_open);
     if (test == "mods") Open(Page::kMods, From::kDriverDetails);
-    else if (test == "achievements") OpenAchievements(From::kDriverDetails);
+    else if (test == "achievements" || test == "sample_achievements") OpenAchievements(From::kDriverDetails);
     else if (test == "config") Open(Page::kConfig, From::kDriverDetails);
     else if (test == "controls") Open(Page::kControls, From::kDriverDetails);
     else if (test == "options") s.hub = s.hub_online = true, Open(Page::kOptions, From::kDriverDetails);
@@ -1645,7 +1655,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     else if (s.page == Page::kPlugin && !s.hub_return) s.hub = false;  // a page opened by anything else ends OPTIONS
     if (s.page == Page::kAchievements) {
       s.ach_tab = 0;
-      s.ach_row[0] = s.ach_row[1] = s.ach_scroll[0] = s.ach_scroll[1] = 0;
+      for (int t = 0; t < State::kAchTabs; ++t) s.ach_row[t] = s.ach_scroll[t] = 0;
       s.ach_stale = true;  // the profile's state as it is now
     }
     rex::ui::SetGameInputBlocked(true);
@@ -1849,7 +1859,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
   const float title_y = 60.0f * u;
   const bool ach_page = s.page == Page::kAchievements;
   const bool styled = (s.page == Page::kPlugin && s.view.style != BNX_PAGE_STYLE_PLAIN) ||  // MP-B 0.3.1: its own title
-                      s.page == Page::kOptions || s.page == Page::kNotice || (g_style && (s.page == Page::kConfig || s.page == Page::kMods));
+                      s.page == Page::kOptions || s.page == Page::kNotice || (g_style && (s.page == Page::kConfig || s.page == Page::kMods || ach_page));
   if (styled) {
   } else if (s.page == Page::kConfig) {
     // 0.5.2: CONFIGURATION's own heading (the concept's): a yellow band across the top, the name in black.
@@ -2745,8 +2755,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     if (g_ach_changed.exchange(false)) s.ach_stale = true;
     if (s.ach_stale) {
       s.ach_stale = false;
-      s.ach_rows[0].clear();
-      s.ach_rows[1].clear();
+      for (auto& tab_rows : s.ach_rows) tab_rows.clear();
       s.ach_count = s.ach_unlocked = s.ach_g = s.ach_g_earned = 0;
       s.ach_loaded = manager != nullptr;
       if (manager) {
@@ -2756,6 +2765,9 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         for (auto& a : list) {
           State::AchRow r;
           r.unlocked = manager->IsUnlocked(a.id);
+#if !REX_PLATFORM_SWITCH
+          if (REXCVAR_GET(mod_pages_test_open) == "sample_achievements") r.unlocked = a.id % 3 != 0;  // the look of both states
+#endif
           const int cat = burnout::achievements::CategoryOf(a.id);
           if (cat < 0) unknown += " " + std::to_string(a.id);
           ++s.ach_count;  // each achievement once, whatever its tab
@@ -2765,11 +2777,11 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
             s.ach_g_earned += int(a.gamerscore);
           }
           r.info = std::move(a);
-          s.ach_rows[cat == burnout::achievements::kOnlineOnly ? 1 : 0].push_back(std::move(r));
+          s.ach_rows[cat < 0 ? int(burnout::achievements::kEvents) : cat].push_back(std::move(r));
         }
-        REXLOG_INFO("[pages] achievements: {} ({} G), {} unlocked ({} G); REGULAR {}, ONLINE ONLY {}{}", s.ach_count,
-                    s.ach_g, s.ach_unlocked, s.ach_g_earned, s.ach_rows[0].size(), s.ach_rows[1].size(),
-                    unknown.empty() ? std::string() : "; ids not in the category table, shown as REGULAR:" + unknown);
+        REXLOG_INFO("[pages] achievements: {} ({} G), {} unlocked ({} G); RANKS {}, EVENTS {}, TAKEDOWNS {}, ONLINE {}{}", s.ach_count,
+                    s.ach_g, s.ach_unlocked, s.ach_g_earned, s.ach_rows[0].size(), s.ach_rows[1].size(), s.ach_rows[2].size(), s.ach_rows[3].size(),
+                    unknown.empty() ? std::string() : "; ids not in the category table, shown under EVENTS:" + unknown);
       }
     }
     if (!s.ach_icons && manager) {
@@ -2780,16 +2792,20 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       if (Pressed(back, ImGuiKey_Escape, false)) {
         s.phase = State::Phase::kClosing;
       } else {
-        // Two tabs: L and R both go to the other one.
-        if (Pressed(ImGuiKey_GamepadL1, ImGuiKey_PageUp, false) || Pressed(ImGuiKey_GamepadR1, ImGuiKey_PageDown, false)) {
-          s.ach_tab ^= 1;
-          REXLOG_INFO("[pages] achievements: tab {}", s.ach_tab ? "ONLINE ONLY" : "REGULAR");
+        const int turn = Pressed(ImGuiKey_GamepadR1, ImGuiKey_PageDown, false) ? 1 : Pressed(ImGuiKey_GamepadL1, ImGuiKey_PageUp, false) ? State::kAchTabs - 1 : 0;
+        if (turn) {
+          s.ach_tab = (s.ach_tab + turn) % State::kAchTabs;
+          REXLOG_INFO("[pages] achievements: tab {}", kAchTabNames[s.ach_tab]);
         }
         const int rows = int(s.ach_rows[s.ach_tab].size());
         int& row = s.ach_row[s.ach_tab];
         // No wrap at the ends: holding a direction stops at the first and the last row.
-        if (Pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_UpArrow) || Pressed(ImGuiKey_GamepadLStickUp)) --row;
-        if (Pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_DownArrow) || Pressed(ImGuiKey_GamepadLStickDown)) ++row;
+        if (Pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_UpArrow) || Pressed(ImGuiKey_GamepadLStickUp) ||
+            Pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow) || Pressed(ImGuiKey_GamepadLStickLeft))
+          --row;
+        if (Pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_DownArrow) || Pressed(ImGuiKey_GamepadLStickDown) ||
+            Pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_RightArrow) || Pressed(ImGuiKey_GamepadLStickRight))
+          ++row;
         row = std::clamp(row, 0, std::max(0, rows - 1));
       }
     }
@@ -2798,6 +2814,74 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     const int rows = int(list.size());
     int& row = s.ach_row[tab];
     int& scroll = s.ach_scroll[tab];
+    int got = 0, got_g = 0;
+    for (const auto& r : list)
+      if (r.unlocked) ++got, got_g += int(r.info.gamerscore);
+
+    if (g_style) {  // 03: a case folder, a sticker for each achievement
+      constexpr ImU32 kPaperInk = IM_COL32(0x17, 0x12, 0x0D, 255), kPaperDim = IM_COL32(0x6B, 0x61, 0x55, 255), kRed = IM_COL32(0xA9, 0x23, 0x18, 255);
+      constexpr float kTilt[] = {3, -4, 2, -3, 4, -2};
+      const std::vector<ms::Prompt> prompts = {{"Category", {"LB", "RB"}}, {"Scroll", {"DPad"}}, {"Back", {"B"}}};
+      PluginView v;
+      v.title = "ACHIEVEMENTS";
+      v.subtitle = std::string("[") + kAchTabNames[tab] + "]";
+      StyledArgs args{};
+      args.W = W, args.H = H, args.dl = dl, args.v = &v, args.prompts = &prompts;
+      const ms::Page p = BeginStyled(args, 0.35f, 652);
+      p.Folder(64, 216, 1150, 412, {std::begin(kAchTabNames), std::end(kAchTabNames)}, tab);
+      p.Rank(std::to_string(s.ach_unlocked) + " / " + std::to_string(s.ach_count), std::to_string(s.ach_g_earned) + "G", "OF " + std::to_string(s.ach_g) + "G", -1);
+      bool made = false;  // one a frame: cutting a picture out takes some milliseconds
+      const auto sticker = [&](const State::AchRow& r) -> rex::ui::ImmediateTexture* {
+        const uint32_t key = r.info.id * 2 + (r.unlocked ? 1 : 0);
+        const auto it = s.ach_stickers.find(key);
+        if (it != s.ach_stickers.end()) return it->second.get();
+        if (made || !runtime || !runtime->kernel_state()) return nullptr;
+        made = true;
+        const auto block = runtime->kernel_state()->title_xdbf().GetEntry(rex::system::util::XdbfSection::kImage, uint64_t(r.info.image_id));
+        int w = 0, h = 0;
+        std::vector<uint8_t> rgba;
+        if (block) rgba = rex::ui::DecodeImageRGBA(block.buffer, block.size, w, h);
+        const bool pale = r.info.image_id == 9 || r.info.image_id == 14 || r.info.image_id == 34;  // a grey symbol on a grey tile
+        return (s.ach_stickers[key] = ms::MakeSticker(rgba, w, h, r.unlocked, pale)).get();
+      };
+      if (!rows) {
+        p.Text(!s.ach_loaded ? "THE ACHIEVEMENTS ARE NOT LOADED YET" : "NO ACHIEVEMENTS IN THIS CATEGORY", 640, 400, 22, {.colour = kPaperDim, .align = ms::Align::kCentre, .outline = false});
+        ImGui::End();
+        return;
+      }
+      const State::AchRow& c = list[size_t(std::clamp(row, 0, rows - 1))];
+      p.Sticker(sticker(c), 240, 356, c.unlocked ? 232.0f : 200.0f, c.unlocked ? -7.0f : 0.0f, c.unlocked);
+      p.Text(Upper(c.info.label), 392, 280, 34, {.colour = kPaperInk, .max_w = 510, .outline = false});
+      const float gw = p.Text(std::to_string(c.info.gamerscore) + "G", 392, 336, 30, {.colour = c.unlocked ? kRed : kPaperDim, .outline = false});
+      if (c.unlocked) p.Stamp("UNLOCKED", 392 + gw + 128, 352, 22, -5, IM_COL32(0xA9, 0x23, 0x18, 224));
+      else p.Text("LOCKED", 392 + gw + 30, 340, 22, {.colour = kPaperDim, .outline = false});
+      // The name and the text are the game's own words (the name in capitals, as the game's menus).
+      const std::string& desc = c.unlocked && !c.info.description.empty() ? c.info.description
+                                : !c.info.unachieved_description.empty() ? c.info.unachieved_description : c.info.description;
+      const float cap = p.Wrap(desc, 18, 510).size() > 2 ? 14.0f : 18.0f;
+      p.Paragraph(desc, 392, 394, cap, 510, {.colour = kPaperInk, .outline = false}, 3);
+      p.Text(kAchTabNames[tab], 1006, 284, 17, {.colour = kPaperInk, .align = ms::Align::kCentre, .outline = false});
+      p.Text(std::to_string(got) + " / " + std::to_string(rows), 1006, 316, 34, {.colour = kPaperInk, .align = ms::Align::kCentre, .outline = false});
+      const float sw = std::min(200.0f, float(rows) * 24 - 5);
+      p.Segments(1006 - sw / 2, 368, sw, rows, got, 18);
+      p.Text(std::to_string(got_g) + "G EARNED", 1006, 402, 14, {.colour = kPaperDim, .align = ms::Align::kCentre, .outline = false});
+      p.Fill(96, 470, 1080, 1.6f, IM_COL32(50, 42, 34, 89));
+      const int visible = 6, first = StyledScroll(&scroll, row, rows, visible);
+      for (int i = first; i < std::min(rows, first + visible); ++i) {
+        const State::AchRow& r = list[size_t(i)];
+        const float x = 186 + float(i - first) * 181;
+        if (i == row) p.Brush(x, 594, 176, 30, IM_COL32(0xF2, 0xB4, 0x14, 255), 1);
+        p.Sticker(sticker(r), x, 532, i == row ? 104.0f : 88.0f, r.unlocked ? kTilt[i % 6] : 0.0f, r.unlocked);
+        p.Text(Upper(r.info.label), x, 588, 12.5f, {.colour = r.unlocked || i == row ? kPaperInk : kPaperDim, .align = ms::Align::kCentre, .max_w = 160, .outline = false});
+      }
+      if (first > 0) p.Chevron(86, 532, 26, true);
+      if (first + visible < rows) p.Chevron(1192, 532, 26, false);
+      if (tab == burnout::achievements::kOnline)
+        p.Text("This port has no online service: these cannot be earned here. Unlocks already in the profile are kept.", 392, 450, 12,
+               {.colour = kPaperDim, .max_w = 510, .outline = false});
+      ImGui::End();
+      return;
+    }
 
     // The whole game's progress, top right: the same on both tabs.
     {
@@ -2824,22 +2908,20 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         w = TextW(font, mid, "L");
       }
       tx += w + 22 * u;
-      const char* names[2] = {"REGULAR", "ONLINE ONLY"};
-      for (int t = 0; t < 2; ++t) {
+      const char* const* names = kAchTabNames;
+      for (int t = 0; t < State::kAchTabs; ++t) {
         const float tw = TextW(font, mid, names[t]);
         if (t == tab) BrushStrip(dl, ImVec2(tx - 16 * u, list_top - 5 * u), ImVec2(tx + tw + 24 * u, list_top + mid + 9 * u), kYellow, 200u + uint32_t(t));
         ItalicText(dl, font, mid, ImVec2(tx, list_top), t == tab ? kCardInk : kWhite, names[t]);
         tx += tw + 26 * u;
-        if (t == 0) {
+        if (t + 1 < State::kAchTabs) {
           ItalicText(dl, font, mid, ImVec2(tx, list_top), kGrey, "|");
           tx += 26 * u;
         }
       }
       if (GameIcon(dl, r_name, ImVec2(tx, list_top - mid * 0.12f), ih) == 0.0f) ItalicText(dl, font, mid, ImVec2(tx, list_top), kGrey, "R");
-      int got = 0;
-      for (const auto& r : list) got += r.unlocked ? 1 : 0;
       char sub[96];
-      std::snprintf(sub, sizeof(sub), "%s   %d / %d", tab ? "ONLINE MULTIPLAYER & BURNOUT CLIPS" : "SINGLE PLAYER, NO ONLINE SERVICE NEEDED", got, rows);
+      std::snprintf(sub, sizeof(sub), "%s   %d / %d", tab == burnout::achievements::kOnline ? "ONLINE MULTIPLAYER & BURNOUT CLIPS" : "SINGLE PLAYER, NO ONLINE SERVICE NEEDED", got, rows);
       const float ss = small_sz * 0.8f, sw = TextW(font, ss, sub), sy = list_top + mid + 13 * u;
       ItalicText(dl, font, ss, ImVec2(W * 0.5f - sw * 0.5f, sy), kWhite, sub);
       ScratchedRule(dl, x0, W * 0.5f - sw * 0.5f - 16 * u, sy + ss * 0.6f, 31);
@@ -2912,8 +2994,8 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       dl->AddRectFilled(ImVec2(x1 + 12 * u, bar_y0 + (bar_y1 - bar_y0) * t0),
                         ImVec2(x1 + 18 * u, bar_y0 + (bar_y1 - bar_y0) * t1), kYellow);
     }
-    // The port has no online service: said under the ONLINE ONLY list, which stays whole (and keeps what was earned).
-    if (tab == 1)
+    // The port has no online service: said under the ONLINE list, which stays whole (and keeps what was earned).
+    if (tab == burnout::achievements::kOnline)
       ItalicText(dl, font, small_sz * 0.85f, ImVec2(x0, list_bottom + 6 * u), kGrey,
                  "This port has no online service: these cannot be earned here. Unlocks already in the profile are kept.",
                  x1 - x0);  // the whole list's width: the prompts are a line lower

@@ -28,7 +28,7 @@ constexpr Source kSources[kArtCount] = {
     {0x321000, 512, 64},   {0x507000, 256, 128},  {0xb5a000, 64, 64},   {0x513000, 128, 128},  {0x1b6c000, 128, 256},
     {0x75a000, 0, 0},      {0x755000, 0, 0},      {0x769000, 0, 0},     {0xa71000, 512, 256},  {0xcf5000, 512, 256},
     {0x1917000, 256, 256}, {0x18e4000, 256, 256}, {0x1a1b000, 256, 256}, {0x196c000, 256, 256}, {0x17e8000, 256, 256},
-    {0x1906000, 256, 256}};
+    {0x1906000, 256, 256}, {0xa4a000, 0, 0},      {0x531000, 0, 0},       {0x226000, 0, 0},       {0, 0, 0}};
 
 struct Texture {
   std::unique_ptr<rex::ui::ImmediateTexture> tex;
@@ -117,6 +117,25 @@ bool Decode(const std::string& file, uint32_t at, uint32_t want_w, uint32_t want
 Texture Upload(rex::ui::ImmediateDrawer* drawer, const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h) {
   return {drawer->CreateTexture(w, h, rex::ui::ImmediateTextureFilter::kLinear, false, rgba.data()), float(w), float(h)};
 }
+
+// The case folder, in six pieces in the game's file.
+bool ComposeFolder(std::vector<uint8_t>* out, uint32_t* w, uint32_t* h) {
+  static const struct {
+    uint32_t at, x, y;
+  } kPieces[] = {{0x1b12000, 0, 0}, {0x1b01000, 512, 0}, {0x1af8000, 768, 0}, {0x1ad7000, 0, 256}, {0x1ac6000, 512, 256}, {0x1abd000, 768, 256}};
+  *w = 840, *h = 520;
+  out->assign(size_t(*w) * *h * 4, 0);
+  for (const auto& p : kPieces) {
+    std::vector<uint8_t> t;
+    uint32_t tw = 0, th = 0;
+    if (!Decode("fe/FeMain.bin", p.at, 0, 0, &t, &tw, &th)) return false;
+    for (uint32_t y = 0; y < th && p.y + y < *h; ++y)
+      std::memcpy(&(*out)[(size_t(p.y + y) * *w + p.x) * 4], &t[size_t(y) * tw * 4], size_t(std::min(tw, *w - p.x)) * 4);
+  }
+  return true;
+}
+
+constexpr int kStickerIcon = 160, kStickerRoom = 16, kStickerSide = kStickerIcon + 2 * kStickerRoom;
 
 bool LoadFont(rex::ui::ImmediateDrawer* drawer) {
   const char* const file = "language/fonts/BigDistressed.bin";
@@ -241,6 +260,83 @@ void Release() {
   g_tried = g_ready = false;
 }
 
+std::unique_ptr<rex::ui::ImmediateTexture> MakeSticker(const std::vector<uint8_t>& rgba, int w, int h, bool on, bool pale) {
+  if (!g_drawer || w < 16 || h < 16 || rgba.size() < size_t(w) * h * 4) return nullptr;
+  // The black tile is what can be reached from the picture's edge over dark or, near the edge, grey texels.
+  std::vector<uint8_t> gone(size_t(w) * h, 0);
+  std::vector<int> todo;
+  const auto visit = [&](int x, int y) {
+    if (!gone[size_t(y) * w + x]) gone[size_t(y) * w + x] = 1, todo.push_back(y * w + x);
+  };
+  for (int x = 0; x < w; ++x) visit(x, 0), visit(x, h - 1);
+  for (int y = 0; y < h; ++y) visit(0, y), visit(w - 1, y);
+  while (!todo.empty()) {
+    const int at = todo.back(), x0 = at % w, y0 = at / w;
+    todo.pop_back();
+    for (const auto& [dx, dy] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+      const int x = x0 + dx, y = y0 + dy;
+      if (x < 0 || y < 0 || x >= w || y >= h) continue;
+      const uint8_t* c = &rgba[(size_t(y) * w + x) * 4];
+      const int most = std::max({c[0], c[1], c[2]}), grey = most - std::min({c[0], c[1], c[2]});
+      const int edge = std::min({x, y, w - 1 - x, h - 1 - y}) * 64 / w;
+      if (most < 62 || edge < 4 || (edge < 11 && grey < 45 && most < 205) || (pale && grey < 14 && most > 120)) visit(x, y);
+    }
+  }
+  // Larger, with smooth edges (Catmull-Rom on colours already multiplied by their alpha).
+  const auto texel = [&](int x, int y, int c) -> float {
+    x = std::clamp(x, 0, w - 1), y = std::clamp(y, 0, h - 1);
+    const float a = gone[size_t(y) * w + x] ? 0.0f : 1.0f;
+    return c == 3 ? a * 255.0f : a * float(rgba[(size_t(y) * w + x) * 4 + c]);
+  };
+  const auto weight = [](float t, float* k) {
+    k[0] = ((-0.5f * t + 1) * t - 0.5f) * t, k[1] = (1.5f * t - 2.5f) * t * t + 1;
+    k[2] = ((-1.5f * t + 2) * t + 0.5f) * t, k[3] = (0.5f * t - 0.5f) * t * t;
+  };
+  constexpr int n = kStickerSide;
+  std::vector<float> icon(size_t(n) * n * 4, 0.0f), away(size_t(n) * n, 1e6f);
+  for (int y = 0; y < kStickerIcon; ++y)
+    for (int x = 0; x < kStickerIcon; ++x) {
+      const float sx = (float(x) + 0.5f) * float(w) / kStickerIcon - 0.5f, sy = (float(y) + 0.5f) * float(h) / kStickerIcon - 0.5f;
+      const int ix = int(std::floor(sx)), iy = int(std::floor(sy));
+      float kx[4], ky[4], sum[4] = {};
+      weight(sx - float(ix), kx), weight(sy - float(iy), ky);
+      for (int j = 0; j < 4; ++j)
+        for (int i = 0; i < 4; ++i)
+          for (int c = 0; c < 4; ++c) sum[c] += texel(ix - 1 + i, iy - 1 + j, c) * kx[i] * ky[j];
+      const size_t to = size_t(y + kStickerRoom) * n + x + kStickerRoom;
+      for (int c = 0; c < 3; ++c) icon[to * 4 + c] = sum[3] > 1 ? std::clamp(sum[c] * 255.0f / sum[3], 0.0f, 255.0f) : 0.0f;
+      icon[to * 4 + 3] = std::clamp((sum[3] - 90) * 2.2f / 255.0f, 0.0f, 1.0f);
+      if (icon[to * 4 + 3] > 0.5f) away[to] = 0;
+    }
+  // How far each texel is from the picture (two passes over the neighbours): the white border, then a black line.
+  const auto nearer = [&](int x, int y, int dx, int dy) {
+    const int px = x + dx, py = y + dy;
+    if (px >= 0 && py >= 0 && px < n && py < n)
+      away[size_t(y) * n + x] = std::min(away[size_t(y) * n + x], away[size_t(py) * n + px] + (dx && dy ? 1.4142f : 1.0f));
+  };
+  for (int y = 0; y < n; ++y)
+    for (int x = 0; x < n; ++x) nearer(x, y, -1, 0), nearer(x, y, 0, -1), nearer(x, y, -1, -1), nearer(x, y, 1, -1);
+  for (int y = n - 1; y >= 0; --y)
+    for (int x = n - 1; x >= 0; --x) nearer(x, y, 1, 0), nearer(x, y, 0, 1), nearer(x, y, 1, 1), nearer(x, y, -1, 1);
+  std::vector<uint8_t> out(size_t(n) * n * 4);
+  for (size_t i = 0; i < size_t(n) * n; ++i) {
+    const float a = icon[i * 4 + 3];
+    if (!on) {
+      const float l = std::clamp(((icon[i * 4] * 0.3f + icon[i * 4 + 1] * 0.59f + icon[i * 4 + 2] * 0.11f) - 128) * 0.66f + 141, 0.0f, 255.0f);
+      out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = uint8_t(l), out[i * 4 + 3] = uint8_t(a * 255);
+      continue;
+    }
+    const float white = std::clamp(5.7f - away[i], 0.0f, 1.0f), black = std::clamp(7.6f - away[i], 0.0f, 1.0f);
+    static constexpr float kPaper[3] = {0xF7, 0xF4, 0xEC}, kEdgeInk[3] = {0x17, 0x12, 0x0D};
+    for (int c = 0; c < 3; ++c) {
+      const float under = kEdgeInk[c] + (kPaper[c] - kEdgeInk[c]) * white;
+      out[i * 4 + c] = uint8_t(under + (icon[i * 4 + c] - under) * a);
+    }
+    out[i * 4 + 3] = uint8_t(black * 255);
+  }
+  return g_drawer->CreateTexture(n, n, rex::ui::ImmediateTextureFilter::kLinear, false, out.data());
+}
+
 Page::Page(ImDrawList* list, ImVec2 display) : dl(list) {
   s = std::min(display.x / 1280.0f, display.y / 720.0f);
   ox = (display.x - 1280.0f * s) * 0.5f, oy = (display.y - 720.0f * s) * 0.5f;
@@ -252,7 +348,8 @@ void Page::Image(Art art, float x, float y, float w, float h, const ImageStyle& 
     g_late_tried[art] = true;
     std::vector<uint8_t> rgba;
     uint32_t tw = 0, th = 0;
-    if (Decode("fe/FeMain.bin", kSources[art].at, kSources[art].w, kSources[art].h, &rgba, &tw, &th)) t = Upload(g_drawer, rgba, tw, th);
+    if (art == kFolder ? ComposeFolder(&rgba, &tw, &th) : Decode("fe/FeMain.bin", kSources[art].at, kSources[art].w, kSources[art].h, &rgba, &tw, &th))
+      t = Upload(g_drawer, rgba, tw, th);
   }
   if (!t.tex) return;
   ImVec4 q = o.part;
@@ -452,6 +549,78 @@ void Page::Progress(float x, float y, float w, float part, float h) const {
   Fill(x + 2, y + 2, (w - 4) * std::clamp(part, 0.0f, 1.0f), h - 4, kOrange);
 }
 
+void Page::Folder(float x, float y, float w, float h, const std::vector<std::string>& tabs, int on) const {
+  std::vector<std::pair<float, float>> at;  // each tab's left and width
+  float tx = x + 18;
+  for (const std::string& t : tabs) {
+    const float tw = std::max(140.0f, Width(t, 14.5f) + 70);
+    at.push_back({tx, tw});
+    tx += tw - 12;
+  }
+  const auto tab = [&](size_t i) {
+    Image(kFolder, at[i].first, y - 38, at[i].second, 42, {.tint = int(i) == on ? kWhite : IM_COL32(120, 112, 104, 255), .part = {38, 18, 88, 41}});
+  };
+  for (size_t i = 0; i < tabs.size(); ++i)
+    if (int(i) != on) tab(i);
+  const ImVec4 paper(20, 57, 778, 449);
+  Image(kFolder, x - 4, y + 8, w + 8, h, {.tint = IM_COL32(0, 0, 0, 130), .part = paper});  // its shadow
+  Image(kFolder, x, y, w, h, {.part = paper});
+  if (on >= 0 && size_t(on) < tabs.size()) tab(size_t(on));
+  for (size_t i = 0; i < tabs.size(); ++i)
+    Text(tabs[i], at[i].first + at[i].second * 0.42f, y - 24, 14.5f, {.colour = int(i) == on ? kWhite : IM_COL32(0xC9, 0xB7, 0xA0, 255), .align = Align::kCentre, .max_w = at[i].second * 0.62f});
+  dl->PushClipRect(P(x, y + 30), P(x + w - 8, y + h - 12), true);  // dirt, kept on the paper
+  Image(kSplat, x + w - 300, y + h - 250, 330, 300, {.tint = IM_COL32(60, 50, 40, 90), .degrees = 180});
+  Image(kSplat, x - 60, y + 40, 260, 230, {.tint = IM_COL32(60, 50, 40, 50)});
+  for (int i = 0; i < 5; ++i)
+    Image(kTyre, x + w * 0.42f + float(i) * 158, y + h - 70 - float(i) * 86.3f, 256, 96, {.tint = IM_COL32(20, 16, 12, 24), .degrees = -28.6f, .part = {0, 0, 250, 122}});
+  dl->PopClipRect();
+}
+void Page::Sticker(rex::ui::ImmediateTexture* tex, float cx, float cy, float w, float degrees, bool on) const {
+  if (!on) {  // an empty place: a dashed outline, the picture's grey print, a padlock
+    const float q = w * 0.438f, my = cy - 2;
+    const ImVec2 corner[4] = {{cx, my - q}, {cx + q, my}, {cx, my + q}, {cx - q, my}};
+    dl->AddQuadFilled(P(cx, my - q), P(cx + q, my), P(cx, my + q), P(cx - q, my), Faded(IM_COL32(90, 78, 62, 26), alpha));
+    const int dashes = 6;
+    for (int e = 0; e < 4; ++e)
+      for (int i = 0; i < dashes; ++i) {
+        const ImVec2 a = corner[e], b = corner[(e + 1) & 3];
+        const float t0 = float(i) / dashes, t1 = t0 + 0.57f / dashes;
+        dl->AddLine(P(a.x + (b.x - a.x) * t0, a.y + (b.y - a.y) * t0), P(a.x + (b.x - a.x) * t1, a.y + (b.y - a.y) * t1),
+                    Faded(IM_COL32(0x8D, 0x82, 0x73, 255), alpha), 2.4f * s);
+      }
+  }
+  if (tex) {
+    const float half = w * (on ? 1.0f : 0.84f) * 0.5f * kStickerSide / kStickerIcon, r = degrees * 0.01745329f;
+    const float cs = std::cos(r) * half, sn = std::sin(r) * half;
+    const auto put = [&](float dx, float dy, ImU32 tint) {
+      const float x = cx + dx, y = cy + dy;
+      dl->AddImageQuad(reinterpret_cast<ImTextureID>(tex), P(x - cs + sn, y - sn - cs), P(x + cs + sn, y + sn - cs), P(x + cs - sn, y + sn + cs),
+                       P(x - cs - sn, y - sn + cs), ImVec2(0, 0), ImVec2(1, 0), ImVec2(1, 1), ImVec2(0, 1), Faded(tint, alpha));
+    };
+    if (on) put(2, 5, IM_COL32(0, 0, 0, 110)), put(0, 0, kWhite);
+    else put(0, -w * 0.02f, IM_COL32(255, 255, 255, 77));
+  }
+  if (!on) Image(kLock, cx + w * 0.12f, cy - w * 0.48f, w * 0.38f, w * 0.38f);
+}
+void Page::Stamp(const std::string& text, float cx, float cy, float cap, float degrees, ImU32 colour) const {
+  const float tw = Width(text, cap), hw = (tw + cap * 1.5f) / 2, hh = cap, r = degrees * 0.01745329f, cs = std::cos(r), sn = std::sin(r);
+  const auto at = [&](float x, float y) { return ImVec2(cx + x * cs - y * sn, cy + x * sn + y * cs); };
+  const auto on = [&](float x, float y) { const ImVec2 q = at(x, y); return P(q.x, q.y); };
+  dl->AddQuad(on(-hw, -hh), on(hw, -hh), on(hw, hh), on(-hw, hh), Faded(colour, alpha), cap * 0.17f * s);
+  const ImVec2 q = at(-tw / 2, cap / 2);
+  Text(text, q.x, q.y - cap, cap, {.colour = colour, .degrees = degrees, .outline = false});
+}
+void Page::Rank(const std::string& a, const std::string& b, const std::string& c, int rank) const {
+  Image(kRankBack, 768, 0, 512, 256);
+  if (rank >= 0 && rank < 10)
+    Image(kRankPlates, 972, 72, 90, 90, {.degrees = 45, .part = {float(rank % 5) * 101.6f + 2, float(rank / 5) * 101.4f + 2, 99, 99}});
+  const auto line = [&](const std::string& t, float x, float y, float cap, ImU32 col) {
+    Text(t, x, y, cap, {.colour = col, .align = Align::kRight, .slant = 0.2f, .degrees = -2.2f, .max_w = 260});
+  };
+  line(a, 970, 74, 24, kWhite);
+  line(b, 948, 113, 20, kOrange);
+  line(c, 968, 148, 20, kOrange);
+}
 void Page::Photo(Art photo, float x, float y, float w, float h) const {
   Fill(x - 2, y - 2, w + 4, h + 4, IM_COL32(0, 0, 0, 150));
   Fill(x, y, w, h, IM_COL32(0xEF, 0xEC, 0xE4, 255));
