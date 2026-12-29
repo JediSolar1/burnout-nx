@@ -3183,6 +3183,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         return;
       }
       const ms::Page p = BeginStyled(args, 0.45f, 645);
+      const auto shown = [](const std::string& t) { return t.empty() || !std::isdigit(uint8_t(t[0])) ? Upper(t) : t; };  // "1280x720" stays as it is
       const int visible = 9, first = StyledScroll(&s.cfg_scroll, s.row, rows, visible);
       if (rows) p.Selected(370, 218 + float(s.row - first) * 44, 640, 50);
       else p.Text("THE SETTINGS ARE NOT AVAILABLE", 92, 209, 17, {.colour = ms::kGrey});
@@ -3199,7 +3200,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         p.Text(ConfigLabel(st.key, Upper(st.label)), 92, y - 9, 17, {.colour = ink, .max_w = 365});
         const bool pending = st.restart && st.value != st.running;
         std::string value = st.value >= 0 && st.value < int(st.choices.size()) ? st.choices[size_t(st.value)].label : st.custom;
-        if (value.empty() || !std::isdigit(uint8_t(value[0]))) value = Upper(value);  // "1280x720" stays as it is
+        value = shown(value);
         if (pending) value += " *";
         const float vw = p.Text(value, 566, y - 9, 17, {.colour = chosen ? ms::kWhite : pending ? ms::kYellow : ms::kCream, .align = ms::Align::kCentre, .max_w = 170});
         if (chosen) {
@@ -3217,7 +3218,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         const ConfigInfo* info = FindConfigInfo(st.key);
         std::vector<DetailRow> best;
         const auto add = [&](const char* name, const char* raw, ms::Art wheel) {
-          if (const int at = raw[0] ? ChoiceOf(st, raw) : -1; at >= 0) best.push_back({name, Upper(st.choices[size_t(at)].label), wheel});
+          if (const int at = raw[0] ? ChoiceOf(st, raw) : -1; at >= 0) best.push_back({name, shown(st.choices[size_t(at)].label), wheel});
         };
         if (info) {
           add(st.key == "renut_lsfg_mode" ? "SMOOTHEST" : "BEST LOOKING", info->best, ms::kWheelGold);
