@@ -710,3 +710,15 @@ Details, Settings and World Tour.
 The port's pages do the same (`burnout_menu_style.cpp`). A page's art is read before the page covers the game's menu:
 read after it, 74 ms of the bare background movie showed on the PC. The art is freed once a race is up and read again
 when a page is opened from the pause menu.
+
+## The base's natives that fit this game, counted (2026-12-29)
+
+`tools/natives_find.py` finds 406 natives (317 exact, 89 to check by hand). 325 have a loop or 45 guest instructions and more. For 275 of
+those both sides were counted: this port's Switch code of the function, and the native compiled with the same flags, through llvm-mca for
+the Cortex-A57. Every instruction counts once, a loop's body once, callees not at all: good for comparing, not for a real call's cost.
+117 natives need 80 % of the cycles or less, 89 between 80 and 100 %, 69 more than the game's code. The other 50 do not compile outside the
+game they were written for.
+
+In the crash event's profile (console, 2026-12-29) only 13 of the found functions appear, 3.0 % of the samples together. The four counted
+of the five largest need 83 to 87 %: `82567FC8` 74 to 64 cycles, `8259ECC0` (tan) 187 to 155, `8256FA20` 39 to 34, `8259C1F8` (atan2)
+135 to 118. None went in. The mixer's `sub_8256D640`, 53 % of the audio thread in split screen, has no counterpart among them.
