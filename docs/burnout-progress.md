@@ -1102,4 +1102,10 @@ player's files while the game runs. How the game's menus move, and where the ran
   and 24 fps. In the 40 fps run the clock fell behind once, for about 2 s, while the PC held single frames for up to 0.6 s: a frame gets
   at most four steps, as in single player.
 - A single player's crash has the same fault (2.00 at 60 fps). Not changed: it is the owner's choice.
-- Not measured on a console yet. Its split screen was 21 to 36 fps in earlier sessions, so those speeds were up to about 1.2 times.
+- The console's own numbers explain the report: the owner's split-screen session of 14:51 (PR-0.2.0, three cores, two controllers signed in)
+  ran at 58 to 60 fps for most of the race, so at almost 2 times the speed. Earlier sessions at 21 to 42 fps were up to 1.4 times too fast.
+- The menus' and displays' clock (the timer at 0x8284663C) keeps real time in split screen too, at 24 and at 60 fps. The menu movies advance
+  by a fixed 1/60 s a drawn frame, in single player as in split screen; the fix does not touch that.
+- Switch guard build of `9fd90408` in the emulator, 480 s to a Traffic Attack: 1,714,092 calls compared, 0 differences, 5 differed once and
+  not when repeated; 11,044,757 stack forwards checked, 0 differences; 0 errors; the pictures are right. Split screen was not in it.
+- The fixed build is packed as a local test package. Not measured on a console yet.
