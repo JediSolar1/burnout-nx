@@ -1070,3 +1070,6 @@ player's files while the game runs. How the game's menus move, and where the ran
 - `plugins` test after the interface's new fields: 33 passed, 0 failed (PC part). Both plugins also build for the Switch.
 - `tools/tests/updater_popup_render.cpp` does not compile: `updater_popup.cpp` includes an SDK header since 2026-12-19. Not repaired.
 - For the console only: the look on the handheld screen, the cost of the movie behind the pages, the time the art takes to load, memory.
+- Switch guard build of `20f87149` in the emulator: Online Play and the mod notice are drawn right, no badge before a player file is
+  loaded. A run of 430 s to a Traffic Attack (no crash in it; the car stood still for most of the event): 2,035,772 calls compared,
+  0 differences, 10 differed once and not when repeated; 13,130,548 stack forwards checked, 0 differences; the pictures are right.
