@@ -3,6 +3,7 @@
  */
 #include "renut_engine/gpu/render/present_alias_rule.h"  // port 1252 (tested: tools/tests/present_alias_rule_test.cpp)
 #include "renut_engine/gpu/render/textures.h"
+#include "renut_engine/gpu/render/texture_notes.h"
 #include "renut_engine/gpu/render/alpha_rule.h"  // port 1547 (tested: tools/tests/alpha_proof_test.py)
 #include "renut_engine/gpu/render/texture_whole_rule.h"  // port 1094 (tested: tools/tests/texture_whole_rule_test.cpp)
 #include "renut_engine/gpu/render/content_check_rule.h"  // port 1430 (tested: tools/tests/content_check_rule_test.cpp)
@@ -1397,6 +1398,8 @@ bool Upload(HostTexture &t, const TextureFetch &fetch, bool defer_read) {
   KnowGuestExtent(fetch, t);
   t.alpha_known = false;  // port 1547
   WaitStreamReadsLocked(t);  // pgr3-nx (2026-12-03): the bytes a stream read is still writing come first
+  if (const BeforeUploadFn before = g_before_upload.load(std::memory_order_acquire); before && !t.gpu_written)
+    before(t.guest_va, t.sample_pages[0] << 12, u32(fetch.Format()), fetch.Tiled(), t.width, t.height);
   // blur-nx (2026-11-18, the census's #7 and #24): which textures upload again, and how much.
   if (::renut::gpu::host_batch::CensusOn()) {
     const uint64_t bytes = uint64_t(t.width) * t.height * 4;  // (a size's measure: four bytes a texel)
@@ -3954,6 +3957,13 @@ void NoteTextureUnlockRange(u32 resource) {
   }
   if (best && end > first)
     NoteTextureLockRange(resource, first, end - first, read_only != 0);
+}
+
+std::atomic<BeforeUploadFn> g_before_upload{nullptr};  // burnout-nx: texture_notes.h
+
+void NoteTextureWritten(u32 resource_va, u32 guest_address, u32 size) {
+  NoteTextureLockRange(resource_va, guest_address, size);
+  NoteTextureUnlocked(resource_va);
 }
 
 void NoteTextureUnlocked(u32 resource_va, bool lock_range) {

@@ -903,8 +903,7 @@ void LsfgPrepare(bool asked) {
   // burnout-nx (2026-12-19, the owner): the menus' prompts, the Xbox 360's buttons or the Switch's (burnout_menu_patch.h).
   if (rex::cvar::GetFlagInfo("burnout_360_icons")) {
     PutRow(s, "360 Icons", "burnout_360_icons", on_off(), 0,
-           "On: the menus show the Xbox 360's button icons. Off: the Switch buttons you press. The game's own menus "
-           "change at the next start.");
+           "On: the menus show the Xbox 360's button icons. Off: the Switch buttons you press.");
   }
   add(T_XBOXLAYOUT, "input_xbox_layout", false, on_off(), 1, Tr(H_XBOXLAYOUT));
   add(T_SIDEWAYS, "input_joycon_sideways", false, on_off(), 1, Tr(H_SIDEWAYS));

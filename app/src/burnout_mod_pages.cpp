@@ -224,8 +224,7 @@ const ConfigInfo* FindConfigInfo(const std::string& key) {
        "On is much faster. Leave it on.", "true", "", "true"},
       {"banjo_show_fps", "Shows the frames per second in the top left corner.", "Almost no effect.", "", "", "true"},
       {"burnout_360_icons",
-       "On shows Xbox 360 button icons in the menus. Off shows the Switch buttons you press. The game's own menus change "
-       "at the next start.",
+       "On shows Xbox 360 button icons in the menus. Off shows the Switch buttons you press.",
        "No effect.", "", "", "true"},
   };
   for (const ConfigInfo& i : kInfo)
