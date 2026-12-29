@@ -1301,6 +1301,20 @@ bool OpenPluginRow(uint32_t option) {
   return true;
 }
 
+// 2026-12-29 (owner: split screen feels like twice the speed). The Xbox 360 game holds split screen at 30 frames a
+// second and moves it two 60ths of a second or more a frame. Nothing holds it here, so its clock ran at frames / 30
+// (PC: 2.00 at 60 fps, 1.00 at 24). Split screen is kept on the single player's timing instead: as many 60ths as real
+// time asks for. The game asks for two steps again after each of its steps; the request is taken back here, once a
+// frame, before the next frame reads it (sub_821152D0). A single player's crash asks for the same and is left alone.
+void SplitScreenRealTime(uint8_t* base) {
+  constexpr uint32_t kLocalPlayers = 0x82CE000C;    // the ones on this console only (online rivals are counted apart)
+  constexpr uint32_t kTwoStepsWanted = 0x828BA557;  // byte
+  constexpr uint32_t kStepMode = 0x828BA55C;        // word: 0 a fixed count a frame, 1 real time
+  if (GuestWord(base, kLocalPlayers) < 2 || !*GuestHost(base, kTwoStepsWanted)) return;
+  *GuestHost(base, kTwoStepsWanted) = 0;
+  if (!GuestWord(base, kStepMode)) *GuestHost(base, kStepMode + 3) = 1;
+}
+
 }  // namespace burnout::menu_patch
 
 REX_EXTERN(__imp__sub_821EC580);  // the game's dispatch of a screen's option (r3: the screen manager, r4: the option)
@@ -1550,6 +1564,7 @@ void OnOptionsHotkey(int player) {
 REX_HOOK_RAW(sub_82426FC0) {
   namespace mp = burnout::menu_patch;
   mp::g_guest_base.store(base, std::memory_order_relaxed);  // MP-B 0.3.1 (CurrentScreen before any option)
+  mp::SplitScreenRealTime(base);
   mp::UpdateSheets();
   {
     // burnout_test_screen_script (test runs only): the next step's option once its screen has stood for 2.5 s.

@@ -1093,3 +1093,13 @@ player's files while the game runs. How the game's menus move, and where the ran
 - Two runs before it froze at the title screen (0x9) with `renut_direct_verify = true` in the settings file, as run `sync2082_g` had on the
   sync branch; one run with that setting passed. With `renut_direct = false`, the Switch default, none froze. The cause is not known.
 - The everyday build with `-DBURNOUT_TEST_PAGES=OFF` is packed as a local test package. Not run on a console yet.
+
+## 2026-12-29, 15:25: split screen ran too fast (owner's report, every build including 0.1.1)
+
+- Reproduced on the PC: the game's clock ran 2.00 times real time in a split-screen race at 60 fps and 1.00 at 24 fps. Cause and fix are in
+  `docs/burnout-notes.md`, "The game's time steps".
+- After the fix, PC, split-screen race with the clock against real time for 25 to 30 s each: 1.00 at 60 fps (a crash included), 40 fps
+  and 24 fps. In the 40 fps run the clock fell behind once, for about 2 s, while the PC held single frames for up to 0.6 s: a frame gets
+  at most four steps, as in single player.
+- A single player's crash has the same fault (2.00 at 60 fps). Not changed: it is the owner's choice.
+- Not measured on a console yet. Its split screen was 21 to 36 fps in earlier sessions, so those speeds were up to about 1.2 times.

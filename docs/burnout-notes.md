@@ -741,3 +741,17 @@ of the five largest need 83 to 87 %: `82567FC8` 74 to 64 cycles, `8259ECC0` (tan
   black (350 bytes). Probably the resolve is not written back to the game's memory; not proven.
 - **Names.** `sub_82090850` writes a character of 0x100 and above as `\x` and four digits, into a buffer sized for one byte each. A clip name
   with many such characters can overflow it. This is the game's own code, seen with a byte-swapped test name; not changed.
+
+## The game's time steps (2026-12-29; read in the code, measured on the PC)
+
+- The game moves in steps of 1/60 s. `sub_82363E68` answers how many the next frame gets, from real time, between a least and a most.
+  `sub_8211FA28`, the main loop, passes 1 and 4, or 2 and 8 while the byte at 0x828BA558 ("two steps") is set.
+- `sub_821152D0` copies that byte once a frame from the wanted one (0x828BA557) and sets the device's presentation interval to 2 or 1 with
+  it: the Xbox 360 then shows 30 frames a second. The port paces nothing there, so two steps at more than 30 fps is too fast: frames / 30.
+- The word at 0x828BA55C is the mode: 1 follows real time (within least and most), 0 gives exactly the least, whatever the time.
+- Two steps are asked for all through split screen, and in a single player's event from the car's crash until it drives again. The crash
+  also sets mode 0. Both are asked for again after each of the game's steps.
+- The clock is a float in seconds at 0x82AB6FA4. PC, clock against real time: single player 1.00 at any rate, 2.00 during a crash at
+  60 fps; split screen 2.00 at 60 fps and 1.00 at 24 fps.
+- Split screen now follows single player's timing (`SplitScreenRealTime` in `burnout_menu_patch.cpp`). A single player's crash is as before.
+- The count of players at 0x82CE000C is of those on this console: `sub_8232D168` counts online rivals and AI drivers apart.
