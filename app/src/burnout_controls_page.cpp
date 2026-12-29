@@ -26,6 +26,7 @@
 #include <rex/ui/immediate_drawer.h>
 
 #include "burnout_menu_patch.h"  // Icons360
+#include "burnout_menu_style.h"
 #include "controls_art.h"  // the atlas, embedded by CMake (app/CMakeLists.txt)
 #include "game_menu.h"
 
@@ -452,14 +453,429 @@ void SwitchTab() {
   REXLOG_INFO("[controls] {} shown", s.pro ? "PRO CONTROLLER" : "JOY-CON PAIR");
 }
 
+struct ListRow {
+  int action;  // -1: a group's heading
+  Group group;
+  float y, h;
+};
+std::vector<ListRow> ListRows(float* height) {
+  std::vector<ListRow> rows;
+  float y = 0.0f;
+  for (int i = 0; i < kActionCount; ++i) {
+    if (!i || kActions[i].group != kActions[i - 1].group) {
+      rows.push_back({-1, kActions[i].group, y, 20.0f});
+      y += 24.0f;
+    }
+    rows.push_back({i, kActions[i].group, y, 23.0f});
+    y += 26.0f;
+    if (i + 1 < kActionCount && kActions[i + 1].group != kActions[i].group) y += 1.0f;
+  }
+  *height = y;
+  return rows;
+}
+
+// What a setting does, in the details panel.
+std::vector<std::string> SettingText(int row) {
+  switch (row) {
+    case kPlayer: return {"Choose whose controls to view and change.", "Each player keeps their own settings", "and bindings."};
+    case kXbox: return {"On: the face buttons go by their place,", "as on an Xbox 360 controller.", "Off: they go by their letter."};
+    case kSideways: return {"For one Joy-Con held sideways.", "Likely incompatible with this game:", "it has too few buttons."};
+    case kSidewaysStick: return {"Turns the stick for the sideways grip.", "It has an effect only while", "Joy-Con sideways is on."};
+    case kThrottle:
+      return {"Push the right stick right to accelerate.", "Full right is full throttle. Halfway is half.",
+              "The right stick no longer moves the camera.", "ZR still accelerates fully."};
+    case kHotkey:
+      return {"Hold these buttons together in a race to", "open the Options page.", "Three buttons at least."};
+    default: return {"Resets this player's settings, bindings and", "hotkey. Other players keep theirs."};
+  }
+}
+
+// ---- 2026-12-29 (0.2.0): the same screens in the game's own look (burnout_menu_style.h, the owner's pictures 15 to
+// 15h). What the page does, its rows and its boxes are those above and below; only the drawing is here. The plain
+// screens stay for a game whose art is not the one expected. These screens name the Switch's own buttons always; the
+// prompts follow 360 ICONS.
+namespace ms = burnout::menu_style;
+bool g_styled = false;
+std::vector<float> g_prompt_starts;  // of the prompts last drawn
+struct {
+  std::string page;
+  double start = 0.0;
+  ms::Glide row, side;
+} g_move;
+
+std::string Upper(std::string text) {
+  for (char& ch : text) ch = char(std::toupper(uint8_t(ch)));
+  return text;
+}
+bool TapPrompt(const Canvas& c, size_t i) {
+  return i + 1 < g_prompt_starts.size() && Tapped(c, g_prompt_starts[i] - 13, 636, g_prompt_starts[i + 1] - g_prompt_starts[i], 48);
+}
+// The two layouts' names at the top right, and the taps on them in either look.
+int TapTab(const Canvas& c) {  // -1: none, 0 and 1 a layout, 2 the other one
+  if (g_styled) return Tapped(c, 750, 98, 196, 44) ? 0 : Tapped(c, 952, 98, 196, 44) ? 1 : Tapped(c, 696, 98, 50, 44) || Tapped(c, 1152, 98, 50, 44) ? 2 : -1;
+  return Tapped(c, 464, 56, 173, 39) || Tapped(c, 647, 56, 145, 39) ? 2 : Tapped(c, 913, 70, 145, 30) ? 0 : Tapped(c, 1068, 70, 145, 30) ? 1 : -1;
+}
+
+ms::Page BeginPage(const Canvas& c, const char* subtitle, float dim, const std::vector<ms::Prompt>& prompts) {
+  const double now = ImGui::GetTime();
+  if (g_move.page != subtitle || now < g_move.start) g_move = {}, g_move.page = subtitle, g_move.start = now;
+  ms::Page p(c.dl, ImGui::GetIO().DisplaySize);
+  p.Backdrop(dim);
+  const float t = float(std::clamp((now - g_move.start) / 0.25, 0.0, 1.0));
+  p.Title("CONTROLS", subtitle, 1.0f - (1.0f - t) * (1.0f - t));
+  for (int i = 0; i < 2; ++i) {
+    const bool on = s.pro == (i == 1);
+    const float x = i ? 1050.0f : 848.0f;
+    if (on) p.Brush(x, 120, 196, 38, IM_COL32(0xB8, 0x92, 0x1A, 255), 0.95f);
+    p.Text(i ? "PRO CONTROLLER" : "JOY-CON PAIR", x, 111, 17, {.colour = on ? ms::kWhite : ms::kGrey, .align = ms::Align::kCentre});
+  }
+  p.Button("LB", 704, 107, 26);
+  p.Button("RB", 1160, 107, 26);
+  g_prompt_starts = p.Prompts(prompts, 652, 1110);
+  return p;
+}
+
+// A symbol about its middle, with the dark edge of the menus' letters.
+void Symbol(const Canvas& c, const std::string& name, float x, float y, float size, uint32_t rgb) {
+  for (int i = 0; i < 8; ++i)
+    c.Glyph(name, x - size / 2 + 1.6f * std::cos(float(i) * 0.7854f), y - size / 2 + 1.6f * std::sin(float(i) * 0.7854f), size / 64, 0x0A0806);
+  c.Glyph(name, x - size / 2, y - size / 2, size / 64, rgb);
+}
+// Several of them, ending at `right`, or about it.
+void Symbols(const Canvas& c, const ms::Page& p, uint64_t buttons, float right, float y, float size, uint32_t rgb, const char* between, bool centre = false) {
+  std::vector<std::string> names;
+  const std::string all = ctl::ButtonsText(buttons, " ");
+  for (size_t from = 0; from < all.size();) {
+    const size_t to = std::min(all.find(' ', from), all.size());
+    names.push_back(all.substr(from, to - from));
+    from = to + 1;
+  }
+  const float cap = size * 0.42f, gap = p.Width(between, cap) + 4, width = float(names.size()) * size + float(names.size() - 1) * gap;
+  float x = centre ? right - width / 2 : right - width;
+  for (size_t i = 0; i < names.size(); ++i, x += size + gap) {
+    if (i) p.Text(between, x - gap / 2, y - cap / 2, cap, {.colour = ms::kCream, .align = ms::Align::kCentre});
+    Symbol(c, names[i], x + size / 2, y, size, rgb);
+  }
+}
+
+// The controller shown: where each button of it is when it is drawn `h` high, its top at `y`, its middle at `cx`.
+struct PadShape {
+  float cx, y, h, k, x0, x1, right_x;
+  PadShape(float cx_, float y_, float h_) : cx(cx_), y(y_), h(h_) {
+    if (s.pro) k = h / 446, x0 = cx - 317 * k, x1 = x0 + 635 * k, right_x = x0;
+    else k = h / 543, x0 = cx - 211 * k, right_x = cx + 17 * k, x1 = right_x + 195 * k;
+  }
+  void Draw(const Canvas& c, bool little) const {
+    if (s.pro) return c.Image(little ? "pro_small" : "pro", x0, y, 635 * k, h);
+    c.Image(little ? "joycon_left_small" : "joycon_left", x0, y, 194 * k, h);
+    c.Image(little ? "joycon_right_small" : "joycon_right", right_x, y, 195 * k, h);
+  }
+  bool At(const std::string& name, ImVec2* at) const {
+    static const struct {
+      const char *name, *also;
+      ImVec2 joycon, pro;
+      bool right;
+    } kPlaces[] = {{"LS", "LSTICK", {95, 141}, {145, 136}, false}, {"MINUS", "", {148, 60}, {240, 89}, false}, {"ZL", "", {60, 14}, {128, 24}, false},
+                   {"L", "", {22, 42}, {74, 58}, false},           {"UP", "", {95, 249}, {221, 190}, false},   {"LEFT", "", {53, 289}, {191, 221}, false},
+                   {"RIGHT", "", {137, 289}, {252, 221}, false},   {"DOWN", "", {95, 329}, {221, 252}, false}, {"X", "", {99, 102}, {482, 95}, true},
+                   {"A", "", {141, 141}, {531, 136}, true},        {"Y", "", {57, 141}, {433, 136}, true},     {"B", "", {99, 181}, {482, 178}, true},
+                   {"PLUS", "", {46, 60}, {394, 89}, true},        {"ZR", "", {135, 14}, {505, 24}, true},     {"R", "", {174, 42}, {560, 58}, true},
+                   {"RS", "RSTICK", {99, 289}, {400, 222}, true}};
+    for (const auto& place : kPlaces)
+      if (name == place.name || name == place.also) {
+        const ImVec2 v = s.pro ? place.pro : place.joycon;
+        *at = ImVec2((place.right ? right_x : x0) + v.x * k, y + v.y * k);
+        return true;
+      }
+    return false;  // SL and SR: on the rails, not to be seen here
+  }
+};
+
+struct Call {
+  std::string glyph, text;
+  bool bound;
+};
+void DrawOverlayStyled(const Canvas& c, const std::vector<Call>& left, const std::vector<Call>& right) {
+  const ms::Page p = BeginPage(c, "NINTENDO SWITCH", 0.5f, {{"Previous / Next", {"LB", "RB"}}, {"Back", {"B"}}, {"View All Bindings", {"A"}}});
+  p.Strip(392, 412, 10, 1270);
+  const PadShape pad = s.pro ? PadShape(640, 262, 268) : PadShape(640, 226, 336);
+  pad.Draw(c, false);
+  const float ex = s.pro ? 8.0f : 26.0f;
+  auto lead = [&](const std::vector<ImVec2>& points) {
+    std::vector<ImVec2> px;
+    for (const ImVec2& q : points) px.push_back(c.At(q.x, q.y));
+    c.dl->AddPolyline(px.data(), int(px.size()), IM_COL32(8, 6, 4, 230), 0, 6.0f * c.scale);
+    c.dl->AddCircleFilled(px[0], 6.5f * c.scale, IM_COL32(8, 6, 4, 230), 20);
+    c.dl->AddPolyline(px.data(), int(px.size()), ms::kYellow, 0, 2.6f * c.scale);
+    c.dl->AddCircleFilled(px[0], 4.5f * c.scale, ms::kYellow, 20);
+  };
+  for (int side = 0; side < 2; ++side) {
+    const std::vector<Call>& calls = side ? right : left;
+    const float top = side ? 226.0f : 246.0f, widest = side ? 58.0f : 90.0f;
+    const float step = calls.size() > 1 ? std::min(widest, (516.0f - top) / float(calls.size() - 1)) : widest;
+    const float h = std::min(42.0f, step - 3), cap = std::min(18.0f, h * 0.45f);
+    for (int pass = 0; pass < 2; ++pass)  // the lines first, under every row
+      for (size_t i = 0; i < calls.size(); ++i) {
+        const Call& call = calls[i];
+        const float y = top + float(i) * step, x = side ? 918.0f : 64.0f;
+        if (pass) {
+          p.Dark(x + 146, y, 292, h);
+          if (!call.glyph.empty()) Symbol(c, call.glyph, x + 26, y, std::min(36.0f, h), call.bound ? 0xF3D9A6 : 0xA9A39A);
+          p.Text(call.text, x + 54, y - cap / 2, cap, {.colour = call.bound ? ms::kOrange : ms::kGrey, .max_w = 232});
+          continue;
+        }
+        ImVec2 at;
+        if (call.glyph.empty() || !pad.At(call.glyph, &at)) continue;
+        if (!side && call.glyph == "PLUS") {  // from the other half: over the controller
+          lead({at, {at.x, 214}, {392, 214}, {378, y}, {362, y}});
+        } else if (!side) {
+          lead({at, {pad.x0 - ex, at.y}, {pad.x0 - ex - 18, y}, {362, y}});
+        } else {
+          std::vector<ImVec2> path{at};
+          float hy = at.y;
+          if (call.glyph == "Y") hy = pad.y + (s.pro ? 157 : 161) * pad.k, path.push_back({at.x + hy - at.y, hy});  // between A and B
+          path.insert(path.end(), {{pad.x1 + ex, hy}, {pad.x1 + ex + 18, y}, {912, y}});
+          lead(path);
+        }
+      }
+  }
+  p.Text("One Joy-Con pair per player. Up to two pairs.", 84, 560, 14, {.colour = ms::kCream});
+  p.Text("Full-size controller supported.", 1196, 560, 14, {.colour = ms::kCream, .align = ms::Align::kRight});
+}
+
+ImVec2 StyledSettingAt(int row) { return {row % 2 ? 650.0f : 66.0f, 216.0f + 28.0f * float(row / 2)}; }
+void SettingsStyled(const Canvas& c, const ms::Page& p, bool active) {
+  const ctl::Settings now = ctl::GetSettings(s.player);
+  p.Shade(22, 176, 1236, 144, 0.66f);
+  p.YellowLine(640, 177, 1216);
+  p.YellowLine(640, 319, 1216);
+  p.Text("PLAYER SETTINGS", 72, 184, 14, {.colour = ms::kYellow});
+  const float w = 562;
+  if (s.focus < kSettingCount) {
+    const ImVec2 at = StyledSettingAt(s.focus);
+    const double t = ImGui::GetTime();
+    p.Selected(g_move.side.Step(at.x + w / 2, t), g_move.row.Step(at.y, t), w + 24, 28);
+  }
+  for (int row = 0; row < kSettingCount; ++row) {
+    const ImVec2 at = StyledSettingAt(row);
+    const bool focus = s.focus == row;
+    if (!focus) p.Dark(at.x + w / 2, at.y, w, 25);
+    p.Text(Upper(kSettingNames[row]), at.x + 38, at.y - 8, 16, {.colour = focus ? ms::kWhite : ms::kOrange, .max_w = 300});
+    const float right = at.x + w - 46;
+    if (active && row != kPlayer && Tapped(c, at.x, at.y - 14, w, 28)) Focus(row), Activate();
+    if (row == kPlayer) {
+      for (int i = 0; i < ctl::kPlayers; ++i) {
+        const float x = right - 98 + float(i) * 34;
+        const bool on = i == s.player;
+        if (on) p.Brush(x, at.y, 34, 22, ms::kOrange, 1.0f);
+        p.Text("P" + std::to_string(i + 1), x, at.y - 7, 14, {.colour = on ? ms::kWhite : ms::kGrey, .align = ms::Align::kCentre});
+        if (active && Tapped(c, x - 17, at.y - 14, 34, 28)) Focus(kPlayer), s.player = i;
+      }
+    } else if (row == kHotkey) {
+      Symbols(c, p, now.options_combo, right + 42, at.y, ctl::ButtonCount(now.options_combo) > 5 ? 17.0f : 24.0f, focus ? 0xF6C21C : 0xF3D9A6, "+");
+    } else if (row == kReset) {
+      p.Text("RESET", right, at.y - 8, 16, {.colour = ms::kYellow, .align = ms::Align::kCentre});
+    } else {
+      const bool on = row == kXbox ? now.xbox_layout : row == kSideways ? now.sideways : row == kSidewaysStick ? now.sideways_stick : now.stick_throttle;
+      p.Wheel(on ? ms::kWheelGold : ms::kWheelBronze, at.x + 8, at.y - 11, 22);
+      p.Text(on ? "ON" : "OFF", right, at.y - 8, 16, {.colour = focus ? ms::kWhite : ms::kCream, .align = ms::Align::kCentre});
+    }
+  }
+}
+
+void ListStyled(const Canvas& c, const ms::Page& p, bool active) {
+  constexpr float kTop = 330, kStep = 26.5f;
+  constexpr int kVisible = 9;
+  const ctl::ButtonMap map = ctl::GetMap(s.player);
+  p.Shade(22, kTop, 767, 292, 0.66f);
+  p.YellowLine(405, kTop + 1, 747);
+  p.YellowLine(405, kTop + 291, 747);
+  p.Text("ACTION", 72, kTop + 8, 13, {.colour = ms::kYellow});
+  p.Text("CURRENT INPUT", 664, kTop + 8, 13, {.colour = ms::kYellow, .align = ms::Align::kCentre});
+  float unused = 0.0f;
+  const std::vector<ListRow> rows = ListRows(&unused);
+  int first = int(s.list_scroll), chosen = 0;  // (here a count of rows)
+  for (int i = 0; i < int(rows.size()); ++i)
+    if (rows[size_t(i)].action == s.focus - kSettingCount) chosen = i;
+  if (s.focus < kSettingCount) chosen = 0;
+  const int above = chosen && rows[size_t(chosen - 1)].action < 0 ? chosen - 1 : chosen;  // with its heading
+  first = std::clamp(std::clamp(first, chosen - kVisible + 1, above), 0, std::max(0, int(rows.size()) - kVisible));
+  s.list_scroll = float(first);
+  if (s.focus >= kSettingCount) p.Selected(g_move.side.Step(400, ImGui::GetTime()), g_move.row.Step(kTop + 41 + float(chosen - first) * kStep, ImGui::GetTime()), 700, kStep);
+  for (int i = first; i < int(rows.size()) && i < first + kVisible; ++i) {
+    const ListRow& r = rows[size_t(i)];
+    const float y = kTop + 41 + float(i - first) * kStep;
+    if (r.action < 0) {
+      p.Brush(400, y, 676, 24, IM_COL32(0xB8, 0x89, 0x0F, 255), 0.95f);
+      p.Text(kGroupNames[int(r.group)], 76, y - 6, 13);
+      continue;
+    }
+    const Action& a = kActions[r.action];
+    const bool focus = s.focus == kSettingCount + r.action;
+    if (!focus) p.Dark(400, y, 676, kStep - 3);
+    p.Text(Upper(a.name), 82, y - 8, 16, {.colour = focus ? ms::kWhite : ms::kOrange, .max_w = 420});
+    const uint32_t ink = focus ? 0xF6C21C : 0xF3D9A6;
+    if (a.stick) Symbol(c, a.stick, 664, y, 25, ink);
+    else if (const uint64_t bound = BoundTo(map, a)) Symbols(c, p, bound, 664, y, focus ? 28.0f : 25.0f, ink, "OR", true);
+    else p.Text("NOT BOUND", 664, y - 7, 14, {.colour = ms::kGrey, .align = ms::Align::kCentre});
+    if (active && Tapped(c, 62, y - kStep / 2, 676, kStep)) {
+      Focus(kSettingCount + r.action);
+      if (focus) Activate();
+    }
+  }
+  p.Fill(750, kTop + 30, 5, 250, IM_COL32(0, 0, 0, 153));
+  p.Fill(750, kTop + 30 + 250 * float(first) / float(rows.size()), 5, 250 * float(kVisible) / float(rows.size()), ms::kOrange);
+}
+
+// What a button does in a race, on a map.
+std::string DoesNow(const ctl::ButtonMap& map, uint64_t button) {
+  for (const Action& a : kActions)
+    if (BoundTo(map, a) & button) return Upper(a.name);
+  return "NOTHING";
+}
+void DetailsStyled(const Canvas& c, const ms::Page& p) {
+  constexpr float X = 810, W = 404, kTop = 330;
+  const std::string who = "P" + std::to_string(s.player + 1);
+  p.Shade(764, kTop, 494, 292, 0.66f);
+  p.YellowLine(1011, kTop + 1, 474);
+  p.YellowLine(1011, kTop + 291, 474);
+  const ctl::ButtonMap map = ctl::GetMap(s.player);
+  if (s.focus >= kSettingCount) {
+    const Action& a = kActions[s.focus - kSettingCount];
+    p.Text(who + " / SELECTED ACTION", X, kTop + 14, 14, {.colour = ms::kYellow});
+    p.Text(Upper(a.name), X, kTop + 40, 25, {.max_w = W});
+    const PadShape pad(1011, kTop + 74, 128);
+    pad.Draw(c, true);
+    const uint64_t bound = BoundTo(map, a);
+    const std::string names = a.stick ? a.stick : ctl::ButtonsText(bound, " ");
+    for (size_t from = 0; from < names.size();) {
+      const size_t to = std::min(names.find(' ', from), names.size());
+      if (ImVec2 at; pad.At(names.substr(from, to - from), &at)) {
+        c.dl->AddCircle(c.At(at.x, at.y), 11 * c.scale, IM_COL32(10, 8, 6, 255), 28, 6 * c.scale);
+        c.dl->AddCircle(c.At(at.x, at.y), 11 * c.scale, ms::kYellow, 28, 3.4f * c.scale);
+      }
+      from = to + 1;
+    }
+    p.YellowLine(1011, kTop + 214, W + 20);
+    p.Text("CURRENT INPUT", X, kTop + 228, 16, {.colour = ms::kOrange});
+    if (a.stick) Symbol(c, a.stick, X + W - 24, kTop + 236, 40, 0xF6C21C);
+    else if (bound) Symbols(c, p, bound, X + W - 4, kTop + 236, ctl::ButtonCount(bound) > 3 ? 28.0f : 40.0f, 0xF6C21C, "OR");
+    else p.Text("NOT BOUND", X + W, kTop + 228, 16, {.colour = ms::kGrey, .align = ms::Align::kRight});
+    const bool note = !s.notice.empty();
+    p.Paragraph(note ? s.notice : "Changing a binding applies to the selected player.", X, kTop + 257, 13, W, {.colour = note ? ms::kYellow : ms::kCream}, 2);
+    return;
+  }
+  p.Text(who + " / PLAYER SETTING", X, kTop + 13, 14, {.colour = ms::kYellow});
+  p.Text(Upper(kSettingNames[s.focus]), X, kTop + 36, 25, {.max_w = W});
+  const ctl::Settings now = ctl::GetSettings(s.player);
+  // What each button does with the setting off and on, the one in use marked.
+  struct Line {
+    const char* glyph;
+    std::string off, on;
+  };
+  std::vector<Line> lines;
+  bool on = false;
+  if (s.focus == kXbox) {
+    on = now.xbox_layout;
+    // The player's own bindings stay in both; the rest is the layout's.
+    const ctl::ButtonMap plain = ctl::DefaultMap(on), other = ctl::DefaultMap(!on);
+    ctl::ButtonMap swapped = map;
+    for (size_t i = 0; i < map.size(); ++i)
+      if (map[i] == plain[i]) swapped[i] = other[i];
+    for (const auto& [glyph, button] : {std::pair<const char*, uint64_t>{"A", btn::kA}, {"B", btn::kB}, {"X", btn::kX}, {"Y", btn::kY}})
+      lines.push_back({glyph, DoesNow(on ? swapped : map, button), DoesNow(on ? map : swapped, button)});
+  } else if (s.focus == kThrottle) {
+    on = now.stick_throttle;
+    const std::string zr = DoesNow(map, btn::kZR);
+    lines = {{"RS", "CAMERA", "ACCELERATE"}, {"ZR", zr, zr}};
+  } else if (s.focus == kSideways) {
+    on = now.sideways;
+    lines = {{"SL", DoesNow(map, btn::kSL), DoesNow(map, btn::kZL)}, {"SR", DoesNow(map, btn::kSR), DoesNow(map, btn::kZR)}};
+  } else if (s.focus == kSidewaysStick) {
+    on = now.sideways_stick;
+    lines = {{"LS", "AS IT IS BUILT", "TURNED A QUARTER"}};
+  }
+  float y = kTop + 88;
+  if (!lines.empty()) {
+    const float step = lines.size() > 2 ? 29.0f : 36.0f, a = X + 168, b = X + 322;
+    p.Fill((on ? b : a) - 76, y - 17, 152, 30 + step * float(lines.size()), IM_COL32(240, 164, 40, 51));
+    for (int i = 0; i < 2; ++i) {
+      const float x = i ? b : a;
+      const bool used = on == (i == 1);
+      p.Wheel(i ? ms::kWheelGold : ms::kWheelBronze, x - 52, y - 13, 26);
+      p.Text(std::string(i ? "ON" : "OFF") + (used ? ": NOW" : ""), x - 18, y - 8, 16, {.colour = used ? ms::kWhite : ms::kGrey});
+    }
+    y += 31;
+    for (const Line& line : lines) {
+      Symbol(c, line.glyph, X + 40, y, 30, 0xF3D9A6);
+      const auto cell = [&](const std::string& text, float x) {
+        p.Text(text, x, y - 7, 14, {.colour = line.off == line.on ? ms::kCream : ms::kYellow, .align = ms::Align::kCentre, .max_w = 146});
+      };
+      cell(line.off, a), cell(line.on, b);
+      y += step;
+    }
+  } else if (s.focus == kHotkey) {
+    Symbols(c, p, now.options_combo, 1011, y + 24, ctl::ButtonCount(now.options_combo) > 5 ? 34.0f : 48.0f, 0xF6C21C, "+", true);
+    y += 66;
+  } else {
+    if (s.focus == kPlayer) p.Text("PLAYER " + std::to_string(s.player + 1), X, y - 6, 18, {.colour = ms::kOrange});
+    y += 26;
+  }
+  std::string text;
+  for (const std::string& line : SettingText(s.focus)) text += (text.empty() ? "" : " ") + line;
+  const bool note = !s.notice.empty();
+  p.Paragraph(note ? s.notice : text, X, std::max(y + 2, kTop + (lines.size() > 2 ? 232.0f : 200.0f)), lines.size() > 2 ? 13.0f : 14.0f, W, {.colour = note ? ms::kYellow : ms::kWhite},
+              lines.size() > 2 ? 3 : 4);
+}
+
+void DrawBindingsStyled(const Canvas& c, bool active) {
+  const char* change = s.focus >= kSettingCount ? "Change Binding" : s.focus == kPlayer ? "Next Player" : s.focus == kHotkey ? "Change Hotkey" : s.focus == kReset ? "Reset" : "Toggle Setting";
+  const ms::Page p = BeginPage(c, "CONTROLLER BINDINGS", 0.5f, {{"Previous / Next", {"LB", "RB"}}, {"Back", {"B"}}, {change, {"A"}}});
+  SettingsStyled(c, p, active);
+  ListStyled(c, p, active);
+  DetailsStyled(c, p);
+}
+
+// The band of a box over the dimmed page, 684 wide from x 298.
+ms::Page BeginBox(const Canvas& c, float h) {
+  const ImGuiIO& io = ImGui::GetIO();
+  c.dl->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(6, 5, 4, 168));
+  ms::Page p(c.dl, io.DisplaySize);
+  p.Shade(-60, 236, 1400, h, 0.94f);
+  p.YellowLine(640, 236, 1000);
+  p.YellowLine(640, 236 + h, 1000);
+  return p;
+}
+void ConfirmStyled(const Canvas& c, bool stick, bool enable) {
+  const ms::Page p = BeginBox(c, 220);
+  p.Text(stick ? "ENABLE JOY-CON SIDEWAYS STICK?" : "ENABLE JOY-CON SIDEWAYS?", 640, 270, 30, {.align = ms::Align::kCentre, .max_w = 660});
+  p.Text("Single Joy-Con play is likely incompatible", 640, 322, 17, {.align = ms::Align::kCentre});
+  p.Text("with this game. It has too few buttons.", 640, 349, 17, {.align = ms::Align::kCentre});
+  p.Brush(enable ? 778 : 494, 410, 250, 42, IM_COL32(0xB8, 0x92, 0x1A, 255), 0.98f);
+  p.Text("CANCEL", 494, 399, enable ? 20.0f : 22.0f, {.colour = enable ? ms::kOrange : ms::kWhite, .align = ms::Align::kCentre});
+  p.Text("ENABLE ANYWAY", 778, 399, enable ? 22.0f : 20.0f, {.colour = enable ? ms::kWhite : ms::kOrange, .align = ms::Align::kCentre});
+}
+void CaptureStyled(const Canvas& c, const std::string& title, bool hotkey, float cancel, uint64_t shown, bool pressed) {
+  const ms::Page p = BeginBox(c, 246);
+  p.Text(hotkey ? "CHANGE HOTKEY" : "CHANGE BINDING", 640, 260, 16, {.colour = ms::kYellow, .align = ms::Align::kCentre});
+  p.YellowLine(640, 290, 500);
+  p.Text(title, 640, 306, 30, {.align = ms::Align::kCentre, .max_w = 660});
+  const bool refused = !s.capture_error.empty();
+  p.Text(refused ? s.capture_error : hotkey ? "Hold at least three buttons together, then let go." : "Press the new input on the active controller.", 640, 354, 17,
+         {.colour = refused ? ms::kYellow : ms::kWhite, .align = ms::Align::kCentre, .max_w = 900});
+  p.Button("B", 358, 412, 32);
+  p.Text("HOLD TO CANCEL", 402, 418, 17);
+  p.Progress(402, 444, 150, cancel, 7);
+  if (!hotkey) p.Text(pressed ? "NEW" : "NOW", 838, 418, 16, {.colour = ms::kGrey, .align = ms::Align::kRight});
+  const int n = ctl::ButtonCount(shown);
+  if (shown) Symbols(c, p, shown, hotkey ? 960 : 884, 428, n > 4 ? 34.0f : n > 3 ? 44.0f : hotkey ? 54.0f : 60.0f, 0xF6C21C, hotkey ? "+" : "OR", !hotkey);
+  else p.Text("NOT BOUND", 860, 418, 16, {.colour = ms::kCream});
+}
+
 // ---- The Race Overlay ----
 bool DrawOverlay(Canvas c, const ImGuiIO& io, const Keys& k, bool active) {
   constexpr float kTop = 130.0f, kView = 481.0f;
   const ctl::ButtonMap map = ctl::GetMap(s.player);
-  Backdrop(c, io, 0.24f);
-  Header(c, "OPTIONS  /  NINTENDO SWITCH", "CONTROLS", 36, 0.93f);
-  c.Box(42, kTop, 1196, kView, Rgb(kCharcoal, 0.5f), Rgb(kBorder, 0.5f));
-
   // What each button does: the game's actions in their order, then the others'.
   auto actions_of = [&](uint64_t button) {
     std::string text;
@@ -489,6 +905,18 @@ bool DrawOverlay(Canvas c, const ImGuiIO& io, const Keys& k, bool active) {
     if (a.on_overlay && a.control != Control::kCount && !BoundTo(map, a))
       extras.push_back({"", std::string(a.name) + ": no button", ImVec2(0, 0), false, false});
 
+  if (g_styled) {
+    std::vector<Call> left, right;
+    for (const Callout& co : Callouts()) {
+      const std::string text = co.button ? actions_of(co.button) : std::string("Steer / Aftertouch");
+      (co.box.x < 640 ? left : right).push_back({co.glyph, text.empty() ? "NO ACTION" : Upper(text), !text.empty()});
+    }
+    for (const Extra& e : extras) (e.right ? right : left).push_back({e.glyph, Upper(e.text), e.bound});
+    DrawOverlayStyled(c, left, right);
+  } else {
+  Backdrop(c, io, 0.24f);
+  Header(c, "OPTIONS  /  NINTENDO SWITCH", "CONTROLS", 36, 0.93f);
+  c.Box(42, kTop, 1196, kView, Rgb(kCharcoal, 0.5f), Rgb(kBorder, 0.5f));
   float left_y = 427.0f, right_y = 473.0f, bottom = 560.0f;
   std::vector<ImVec2> extra_at;
   for (const Extra& e : extras) {
@@ -551,44 +979,22 @@ bool DrawOverlay(Canvas c, const ImGuiIO& io, const Keys& k, bool active) {
   c.Text(55, 671, "One Joy-Con pair per player  /  Up to two pairs", 14, kCream, {1});
   c.Text(735, 671, "Full-size controller supported", 14, kCream, {1}, 1.0f);
   ActionButton(c, 642, "View all bindings");
+  }
 
   if (!active) return true;
-  if (k.previous || k.next || Tapped(c, 464, 56, 173, 39) || Tapped(c, 647, 56, 145, 39)) SwitchTab();
-  if (Tapped(c, 913, 70, 145, 30) && s.pro) SwitchTab();
-  if (Tapped(c, 1068, 70, 145, 30) && !s.pro) SwitchTab();
-  if (k.confirm || Tapped(c, 981, 642, 259, 38)) {
+  if (const int tab = TapTab(c); k.previous || k.next || tab == 2 || tab == int(!s.pro)) SwitchTab();
+  if (k.confirm || (g_styled ? TapPrompt(c, 2) : Tapped(c, 981, 642, 259, 38))) {
     s.screen = Screen::kBindings;
     s.notice.clear();
     REXLOG_INFO("[controls] Controller Bindings (player {})", s.player + 1);
     return true;
   }
-  return !k.back;
+  return !(k.back || (g_styled && TapPrompt(c, 1)));
 }
 
 // ---- Controller Bindings ----
 // The settings: two columns of rows, 36 units apart.
 ImVec2 SettingAt(int row) { return {row % 2 ? 647.0f : 61.0f, 157.0f + 36.0f * float(row / 2)}; }
-
-struct ListRow {
-  int action;  // -1: a group's heading
-  Group group;
-  float y, h;
-};
-std::vector<ListRow> ListRows(float* height) {
-  std::vector<ListRow> rows;
-  float y = 0.0f;
-  for (int i = 0; i < kActionCount; ++i) {
-    if (!i || kActions[i].group != kActions[i - 1].group) {
-      rows.push_back({-1, kActions[i].group, y, 20.0f});
-      y += 24.0f;
-    }
-    rows.push_back({i, kActions[i].group, y, 23.0f});
-    y += 26.0f;
-    if (i + 1 < kActionCount && kActions[i + 1].group != kActions[i].group) y += 1.0f;
-  }
-  *height = y;
-  return rows;
-}
 
 void DrawSettings(const Canvas& c, bool active) {
   const ctl::Settings now = ctl::GetSettings(s.player);
@@ -688,22 +1094,6 @@ void DrawList(Canvas c, bool active) {
   ScrollBar(c, 756, kTop + 2, kView - 4, s.list_scroll, kView, height);
 }
 
-// What a setting does, in the details panel.
-std::vector<std::string> SettingText(int row) {
-  switch (row) {
-    case kPlayer: return {"Choose whose controls to view and change.", "Each player keeps their own settings", "and bindings."};
-    case kXbox: return {"On: the face buttons go by their place,", "as on an Xbox 360 controller.", "Off: they go by their letter."};
-    case kSideways: return {"For one Joy-Con held sideways.", "Likely incompatible with this game:", "it has too few buttons."};
-    case kSidewaysStick: return {"Turns the stick for the sideways grip.", "It has an effect only while", "Joy-Con sideways is on."};
-    case kThrottle:
-      return {"Push the right stick right to accelerate.", "Full right is full throttle. Halfway is half.",
-              "The right stick no longer moves the camera.", "ZR still accelerates fully."};
-    case kHotkey:
-      return {"Hold these buttons together in a race to", "open the Options page.", "Three buttons at least."};
-    default: return {"Resets this player's settings, bindings and", "hotkey. Other players keep theirs."};
-  }
-}
-
 void DrawDetails(const Canvas& c) {
   const std::string who = "P" + std::to_string(s.player + 1);
   c.Box(784, 322, 454, 306, Rgb(kCharcoal, 0.94f), Rgb(kBorder, 0.94f));
@@ -764,16 +1154,18 @@ bool DrawBindings(const Canvas& c, const ImGuiIO& io, const Keys& k, bool active
       if (k.up) Focus(f == kSettingCount ? int(kReset) : f - 1);
       if (k.down && f < last) Focus(f + 1);
     }
-    if (k.previous || k.next || Tapped(c, 464, 56, 173, 39) || Tapped(c, 647, 56, 145, 39)) SwitchTab();
-    if (Tapped(c, 913, 70, 145, 30) && s.pro) SwitchTab();
-    if (Tapped(c, 1068, 70, 145, 30) && !s.pro) SwitchTab();
-    if (k.back || Tapped(c, 42, 646, 160, 43)) {  // to the Race Overlay, its layout, player and scroll as they are
+    if (const int tab = TapTab(c); k.previous || k.next || tab == 2 || tab == int(!s.pro)) SwitchTab();
+    if (k.back || (g_styled ? TapPrompt(c, 1) : Tapped(c, 42, 646, 160, 43))) {  // to the Race Overlay, its layout, player and scroll as they are
       s.screen = Screen::kOverlay;
       Save();
       REXLOG_INFO("[controls] back to the Race Overlay");
-    } else if (k.confirm || Tapped(c, 981, 648, 255, 38)) {
+    } else if (k.confirm || (g_styled ? TapPrompt(c, 2) : Tapped(c, 981, 648, 255, 38))) {
       Activate();
     }
+  }
+  if (g_styled) {
+    DrawBindingsStyled(c, active && s.modal == Modal::kNone);
+    return true;
   }
   Backdrop(c, io, 0.27f);
   Header(c, "OPTIONS  /  CONTROLS", "CONTROLLER BINDINGS", 29, 0.96f);
@@ -802,6 +1194,9 @@ void DrawConfirm(const Canvas& c, const ImGuiIO& io, const Keys& k, bool active)
     if (k.left) enable = false;
     if (k.right) enable = true;
   }
+  if (g_styled) {
+    ConfirmStyled(c, stick, enable);
+  } else {
   c.dl->AddRectFilled(ImVec2(0, 0), io.DisplaySize, Rgb(kCharcoal, 0.64f));
   c.Box(298, 251, 684, 218, Rgb(kCharcoal), Rgb(kBorder), 6.0f);
   c.Fill(298, 251, 684, 4, Rgb(kAmber));
@@ -814,8 +1209,10 @@ void DrawConfirm(const Canvas& c, const ImGuiIO& io, const Keys& k, bool active)
   };
   choice(327, 170, enable ? BackGlyph() : ConfirmGlyph(), "Cancel", !enable);
   choice(723, 225, enable ? ConfirmGlyph() : ctl::MenuButton(Control::kRight), "Enable anyway", enable);
+  }
   if (!active) return;
-  const bool tap_cancel = Tapped(c, 327, 393, 170, 38), tap_enable = Tapped(c, 723, 393, 225, 38);
+  const bool tap_cancel = g_styled ? Tapped(c, 369, 386, 250, 48) : Tapped(c, 327, 393, 170, 38);
+  const bool tap_enable = g_styled ? Tapped(c, 653, 386, 250, 48) : Tapped(c, 723, 393, 225, 38);
   if (tap_enable || (k.confirm && enable)) {
     SetSwitch(s.player, stick ? "joycon_sideways_stick" : "joycon_sideways", true);
     if (stick && !ctl::GetSettings(s.player).sideways) s.notice = "It has no effect until Joy-Con sideways is on.";
@@ -921,6 +1318,13 @@ void DrawCapture(const Canvas& c, const ImGuiIO& io, bool active) {
       }
     }
   }
+  // What is held now; before any press, the buttons in force.
+  const uint64_t shown = s.capture_seen ? s.capture_seen : held && s.capture_ready ? held
+                         : hotkey ? ctl::GetSettings(s.player).options_combo : BoundTo(ctl::GetMap(s.player), *action);
+  if (g_styled) {
+    CaptureStyled(c, Upper(hotkey ? "Options menu hotkey" : action->name), hotkey,
+                  s.capture_back_since > 0.0 ? float(std::min(1.0, (now - s.capture_back_since) / kCancelHold)) : 0.0f, shown, s.capture_seen || (held && s.capture_ready));
+  } else {
   c.dl->AddRectFilled(ImVec2(0, 0), io.DisplaySize, Rgb(kCharcoal, 0.6f));
   c.Box(337, 246, 606, 228, Rgb(kCharcoal), Rgb(kBorder), 6.0f);
   c.Fill(337, 246, 606, 4, Rgb(kAmber));
@@ -933,11 +1337,9 @@ void DrawCapture(const Canvas& c, const ImGuiIO& io, bool active) {
   c.Text(414, 433, "Hold to cancel", 16, kCream, {1});
   if (s.capture_back_since > 0.0)
     c.Fill(414, 439, 110.0f * float(std::min(1.0, (now - s.capture_back_since) / kCancelHold)), 2, Rgb(kAmber));
-  // What is held now; before any press, the buttons in force.
-  const uint64_t shown = s.capture_seen ? s.capture_seen : held && s.capture_ready ? held
-                         : hotkey ? ctl::GetSettings(s.player).options_combo : BoundTo(ctl::GetMap(s.player), *action);
   const float w = c.Glyphs(shown, 0, 0, 0.66f, kCream, hotkey ? "+" : "or", true);
   c.Glyphs(shown, 914.0f - w, 404, 0.66f, s.capture_seen ? kAmber : kCream, hotkey ? "+" : "or");
+  }
   if (done) {
     s.modal = Modal::kNone;
     s.wait_release = true;
@@ -1005,6 +1407,7 @@ std::vector<uint8_t> GlyphCoverage(const std::string& name) {
 
 bool Draw(const ImGuiIO& io, ImDrawList* dl, rex::ui::ImmediateDrawer* drawer, const Keys& keys, bool active) {
   LoadArt(drawer);
+  g_styled = ms::Load(drawer);
   Canvas c;
   c.dl = dl;
   c.scale = std::min(io.DisplaySize.x / 1280.0f, io.DisplaySize.y / 720.0f);

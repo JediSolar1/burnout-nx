@@ -28,7 +28,8 @@ constexpr Source kSources[kArtCount] = {
     {0x321000, 512, 64},   {0x507000, 256, 128},  {0xb5a000, 64, 64},   {0x513000, 128, 128},  {0x1b6c000, 128, 256},
     {0x75a000, 0, 0},      {0x755000, 0, 0},      {0x769000, 0, 0},     {0xa71000, 512, 256},  {0xcf5000, 512, 256},
     {0x1917000, 256, 256}, {0x18e4000, 256, 256}, {0x1a1b000, 256, 256}, {0x196c000, 256, 256}, {0x17e8000, 256, 256},
-    {0x1906000, 256, 256}, {0xa4a000, 0, 0},      {0x531000, 0, 0},       {0x226000, 0, 0},       {0, 0, 0}};
+    {0x1906000, 256, 256}, {0xa4a000, 0, 0},      {0x531000, 0, 0},       {0x226000, 0, 0},       {0, 0, 0},
+    {0x1870000, 0, 0},     {0x1a3d000, 0, 0}};
 
 struct Texture {
   std::unique_ptr<rex::ui::ImmediateTexture> tex;
@@ -378,8 +379,19 @@ float Page::Width(const std::string& text, float cap) const {
   return w * cap / kCap;
 }
 
-float Page::Text(const std::string& utf8, float x, float y, float cap, const TextStyle& o) const {
+float Page::Text(const std::string& full, float x, float y, float cap, const TextStyle& o) const {
+  std::string utf8 = full;
   float w = Width(utf8, cap);
+  if (o.max_w > 0 && w * 0.6f > o.max_w) {
+    std::string cut = utf8;
+    while (!cut.empty() && Width(cut + "...", cap) * 0.6f > o.max_w) {
+      while (cut.size() > 1 && (uint8_t(cut.back()) & 0xC0) == 0x80) cut.pop_back();  // a whole UTF-8 letter
+      cut.pop_back();
+    }
+    while (!cut.empty() && cut.back() == ' ') cut.pop_back();
+    utf8 = cut + "...";
+    w = Width(utf8, cap);
+  }
   if (o.max_w > 0 && w > o.max_w) {  // smaller, on the same middle line
     const float fit = cap * o.max_w / w;
     y += (cap - fit) * 0.5f, cap = fit, w = o.max_w;
@@ -486,10 +498,19 @@ float Page::Button(const char* name, float x, float y, float h) const {
       Image(kButtons, x, y, w, h, {.part = i.part});
       return w;
     }
+  if (const auto* atlas = menu_patch::Buttons(); atlas && atlas->icons.count(name)) {  // the others, where the game's menu shows them
+    const auto& i = atlas->icons.at(name);
+    const float u0 = std::min(i.u0, i.u1) * 128, v0 = std::min(i.v0, i.v1) * 256, w = std::fabs(i.u1 - i.u0) * 128, d = std::fabs(i.v1 - i.v0) * 256;
+    if (w > 0 && d > 0) {
+      Image(kButtons, x, y, w * h / d, h, {.part = {u0, v0, w, d}});
+      return w * h / d;
+    }
+  }
   return Text(name, x, y + h * 0.2f, h * 0.6f);
 }
 
-void Page::Prompts(const std::vector<Prompt>& prompts, float y, float x) const {
+std::vector<float> Page::Prompts(const std::vector<Prompt>& prompts, float y, float x) const {
+  std::vector<float> starts{x};
   Page hidden = *this;
   hidden.alpha = 0;  // measures a button without showing it
   for (auto p = prompts.rbegin(); p != prompts.rend(); ++p) {
@@ -501,7 +522,10 @@ void Page::Prompts(const std::vector<Prompt>& prompts, float y, float x) const {
     }
     x -= 5;
     x -= Text(p->text, x, y, 17, {.align = Align::kRight, .slant = 0.2f}) + 26;
+    starts.push_back(x + 26);
   }
+  std::reverse(starts.begin(), starts.end());
+  return starts;
 }
 
 void Page::Pair(Art l, Art r, ImVec4 pl, ImVec4 pr, float x, float y, float w, float h, ImU32 tint) const {
@@ -622,6 +646,30 @@ void Page::Rank(const std::string& a, const std::string& b, const std::string& c
   line(a, 970, 74, 24, IM_COL32(of >> 16, (of >> 8) & 255, of & 255, 255));
   line(b, 948, 113, 20, kOrange);
   line(c, 968, 148, 20, kOrange);
+}
+void Page::Polaroid(ImTextureID cover, const std::string& caption, float x, float y, float w, float degrees) const {
+  const float k = w / 256, r = degrees * 0.01745329f, cs = std::cos(r), sn = std::sin(r), cx = x + w / 2, cy = y + w / 2;
+  auto turn = [&](float px, float py) {  // a point of the 256 x 256 card, turned about its middle
+    const float dx = (px - 128) * k, dy = (py - 128) * k;
+    return ImVec2(cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);
+  };
+  auto at = [&](float px, float py) { const ImVec2 q = turn(px, py); return P(q.x, q.y); };
+  for (int i = 3; i >= 0; --i) {  // a soft shadow
+    const float g = float(i) * 4;
+    dl->AddQuadFilled(at(12 - g, 14 - g), at(244 + g, 14 - g), at(244 + g, 250 + g), at(12 - g, 250 + g), Faded(IM_COL32(0, 0, 0, 60), alpha));
+  }
+  dl->AddQuadFilled(at(16, 14), at(240, 14), at(240, 202), at(16, 202), Faded(IM_COL32(0x16, 0x13, 0x10, 255), alpha));
+  if (cover)
+    dl->AddImageQuad(cover, at(16, 14), at(240, 14), at(240, 202), at(16, 202), ImVec2(0, 0), ImVec2(1, 0), ImVec2(1, 0.839f), ImVec2(0, 0.839f), Faded(kWhite, alpha));
+  else {
+    const ImVec2 m = turn(128, 108);
+    Image(kTyre, m.x - 90 * k, m.y - 90 * k, 180 * k, 180 * k, {.tint = IM_COL32(255, 255, 255, 60), .degrees = degrees});
+    Text("NO COVER", m.x, m.y - 9 * k, 18 * k, {.colour = kGrey, .align = Align::kCentre, .degrees = degrees, .outline = false});
+  }
+  Image(kPolaroid, x, y, w, w, {.degrees = degrees});
+  const ImVec2 c = turn(128, 214);
+  Text(caption, c.x, c.y, 15 * k, {.colour = kInk, .align = Align::kCentre, .degrees = degrees, .max_w = 206 * k, .outline = false});
+  Image(kTape, x + w * 0.413f, y - w * 0.107f, w * 0.24f, w * 0.393f, {.tint = IM_COL32(255, 255, 255, 217), .degrees = 64, .part = {0, 0, 110, 250}});
 }
 void Page::Photo(Art photo, float x, float y, float w, float h) const {
   Fill(x - 2, y - 2, w + 4, h + 4, IM_COL32(0, 0, 0, 150));

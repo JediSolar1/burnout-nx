@@ -514,6 +514,7 @@ struct StyledArgs {
   ImTextureID art, plate;
   std::string title;  // the opener's, when the page names none
   const std::vector<ms::Prompt>* prompts = nullptr;  // in place of the view's
+  std::string subtitle = {};  // the same as `title`
 };
 
 ImU32 StatusColour(uint32_t flags, ImU32 none) {
@@ -964,7 +965,7 @@ int PlayerRank() {
 // The page's frame: what is behind it darkened, the title, the prompts. Returns the page to draw on.
 ms::Page BeginStyled(const StyledArgs& a, float dim, float prompt_y) {
   const PluginView& v = *a.v;
-  std::string title = v.title.empty() ? a.title : v.title, sub = v.subtitle;
+  std::string title = v.title.empty() ? a.title : v.title, sub = v.subtitle.empty() ? a.subtitle : v.subtitle;
   if (sub.size() > 2 && sub.front() == '[') sub = sub.substr(1, sub.size() - 2);
   if (v.style == BNX_PAGE_STYLE_TABLE && !v.heading_text.empty()) sub = v.heading_text;
   const double now = ImGui::GetTime();
@@ -1393,6 +1394,84 @@ void DrawClipsStyled(const StyledArgs& a) {
   ms::Art wheel;
   if (!now.empty() && a.row < rows && WheelOf(v.rows[size_t(a.row)].flags, &wheel)) now[0].wheel = wheel;
   Details(p, 934, 358, 606, v.panel_heading, v.help, now, {});
+}
+
+// 14 JUKEBOX: the songs (gold on, bronze off) and the fixed rows at the left; at the right the chosen song's cover on a
+// taped polaroid, its names and the player.
+void DrawJukeboxStyled(StyledArgs a) {
+  const PluginView& v = *a.v;
+  const int songs = v.list, rows = v.list + v.footers;
+  std::vector<ms::Prompt> prompts;
+  if (a.row < songs) prompts.push_back(PromptOf(v.alt_button.c_str(), v.alt_action));
+  if (v.player_show && !v.player_dim[0]) prompts.push_back(PromptOf(v.player_button[0].c_str(), v.player_action[0]));
+  prompts.push_back({"Back", {"B"}});
+  prompts.push_back({a.row < songs ? "Play Song" : (v.rows[size_t(a.row)].flags & BNX_ROW_SELECTOR) ? "Change" : "Select", {"A"}});
+  a.prompts = &prompts;
+  const ms::Page p = BeginStyled(a, 0.45f, 652);
+  p.Text(v.heading_text, 136, 190, 14, {.colour = ms::kYellow});
+  p.Text(v.heading_tag, 540, 190, 14, {.colour = ms::kYellow, .align = ms::Align::kCentre});
+  p.Text("ON", 640, 190, 14, {.colour = ms::kYellow, .align = ms::Align::kCentre});
+  p.YellowLine(376, 214, 640);
+  const int visible = 8, first = StyledScroll(a.scroll, a.row < songs ? a.row : *a.scroll, songs, visible);
+  const auto foot = [&](int i) { return 572 + float(i - songs) * 38; };
+  if (rows) SelectedAt(p, 376, a.row < songs ? 244 + float(a.row - first) * 41 : foot(a.row), 660, 44);
+  if (!songs) p.Text(v.empty_text, 376, 380, 18, {.colour = ms::kGrey, .align = ms::Align::kCentre, .max_w = 560});
+  for (int i = first; i < songs && i < first + visible; ++i) {
+    const PluginRow& r = v.rows[size_t(i)];
+    const float y = 244 + float(i - first) * 41;
+    const bool chosen = i == a.row, on = r.value == "ON", bad = (r.flags & BNX_ROW_DIM) != 0;
+    if (!chosen) p.Dark(376, y, 620, 35);
+    if (r.flags & BNX_ROW_MARK) p.Chevron(75, y, 20, false);  // the song that is heard
+    p.Text(r.text, 96, y - (chosen ? 9.0f : 8.0f), chosen ? 18.0f : 16.5f,
+           {.colour = chosen ? ms::kWhite : on ? ms::kOrange : ms::kGrey, .slant = chosen ? 0.12f : 0.0f, .max_w = 380});
+    p.Text(bad ? r.value : r.tag, 540, y - 7, 14, {.colour = bad ? ms::kBad : r.tag == "CUSTOM" ? ms::kYellow : ms::kCream, .align = ms::Align::kCentre, .max_w = 110});
+    p.Wheel(on ? ms::kWheelGold : ms::kWheelBronze, 626, y - 14, 28);
+  }
+  ScrollBar(p, 706, 228, 312, first, visible, songs);
+  for (int i = songs; i < rows; ++i) {
+    const PluginRow& r = v.rows[size_t(i)];
+    const float y = foot(i);
+    const bool chosen = i == a.row;
+    const ImU32 ink = chosen ? ms::kWhite : (r.flags & BNX_ROW_DIM) ? ms::kGrey : ms::kOrange;
+    if (!chosen) p.Dark(376, y, 600, 34);
+    const size_t colon = r.text.find(':');
+    if (!(r.flags & BNX_ROW_SELECTOR) || colon == std::string::npos) {
+      p.Text(r.text, 376, y - 8, 17, {.colour = ink, .align = ms::Align::kCentre, .max_w = 560});
+      continue;
+    }
+    const float w = p.Text(r.text.substr(0, colon), 240, y - 8, 17, {.colour = ink, .align = ms::Align::kCentre});
+    const size_t value = r.text.find_first_not_of(' ', colon + 1);
+    p.Text(value == std::string::npos ? "" : r.text.substr(value), 480, y - 8, 17, {.align = ms::Align::kCentre, .max_w = 150});
+    p.Chevron(392, y, 20, true);
+    p.Chevron(568, y, 20, false);
+    if (!v.shortcut_button.empty() && p.Button(v.shortcut_button.c_str(), 240 - w / 2 - 50, y - 13, 26) <= 0)
+      p.Text(v.shortcut_button == "LT" ? "ZL" : v.shortcut_button, 240 - w / 2 - 40, y - 7, 14, {.colour = ms::kCream});
+  }
+  p.Paragraph(v.note, 86, 642, 12.5f, 480, {.colour = ms::kCream}, 3);
+
+  if (!v.panel_show) return;
+  p.Shade(970 - 313, 468, 626, 148, 0.72f);
+  p.Polaroid(a.art, Upper(v.panel_line[2]), 806, 164, 300, 4);
+  p.YellowLine(970, 474, 480);
+  p.Text(Upper(v.panel_line[0]), 970, 486, 24, {.align = ms::Align::kCentre, .max_w = 440});
+  p.Text(Upper(v.panel_line[1]), 970, 520, 18, {.colour = ms::kOrange, .align = ms::Align::kCentre, .max_w = 440});
+  if (v.player_show) {
+    uint32_t elapsed = v.elapsed_ms;  // the time runs on between two readings of the plugin
+    if (!v.player_paused && elapsed) elapsed += uint32_t(std::clamp(ImGui::GetTime() - v.read_time, 0.0, 1.0) * 1000.0);
+    if (v.duration_ms) elapsed = std::min(elapsed, v.duration_ms);
+    if (v.duration_ms) p.Segments(766, 556, 320, 20, int(uint64_t(elapsed) * 20 / v.duration_ms), 16);
+    p.Text(v.duration_ms ? Clock(elapsed) + " / " + Clock(v.duration_ms) : Clock(elapsed), v.duration_ms ? 1104.0f : 766.0f, 557, 15, {});
+    p.Text(v.player_state, 766, 586, 15, {.colour = ms::kYellow, .max_w = 250});
+    ms::Page faint = p;
+    if (!v.player_dim[1]) p.Button("LB", 1056, 580, 24);
+    else faint.alpha *= 0.35f, faint.Button("LB", 1056, 580, 24);
+    p.Text("SONG", 1096, 586, 14, {.colour = ms::kCream});
+    faint.alpha = p.alpha * 0.35f;
+    (v.player_dim[2] ? faint : p).Button("RB", 1152, 580, 24);
+  }
+  p.YellowLine(970, 618, 480);
+  // The heading matters only while the song shown is not the one heard: the note then names that one.
+  p.Text(v.panel_note, 970, 628, 12.5f, {.colour = ms::kCream, .align = ms::Align::kCentre, .max_w = 480});
 }
 
 void DrawStyledPage(const StyledArgs& a) {
@@ -1875,7 +1954,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
   // ---- The title: the hazard strip, PAUSED, [JUKEBOX] / [MODS] ----
   const float title_y = 60.0f * u;
   const bool ach_page = s.page == Page::kAchievements;
-  const bool styled = (s.page == Page::kPlugin && s.view.style != BNX_PAGE_STYLE_PLAIN) ||  // MP-B 0.3.1: its own title
+  const bool styled = (s.page == Page::kPlugin && (s.view.style != BNX_PAGE_STYLE_PLAIN || (g_style && s.view.layout == BNX_PAGE_LAYOUT_PANEL))) ||  // MP-B 0.3.1: its own title
                       s.page == Page::kOptions || s.page == Page::kNotice || (g_style && (s.page == Page::kConfig || s.page == Page::kMods || ach_page));
   if (styled) {
   } else if (s.page == Page::kConfig) {
@@ -2215,6 +2294,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         }
       }
       const PluginView& v = s.view;
+      const bool panel_styled = g_style && v.style == BNX_PAGE_STYLE_PLAIN && v.layout == BNX_PAGE_LAYOUT_PANEL;  // the Jukebox
       const int songs = v.list, rows = v.list + v.footers;
       if (rows) s.row = std::clamp(s.row, 0, rows - 1);
       bool close_asked = false;  // MP-B 0.1.0: the plugin closes its own page (page_close)
@@ -2294,7 +2374,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         ImGui::End();
         return;
       }
-      if (v.style != BNX_PAGE_STYLE_PLAIN) {
+      if (v.style != BNX_PAGE_STYLE_PLAIN || panel_styled) {
         // ---- MP-B 0.3.1: one of the online menus' own layouts, with its own title and buttons ----
         if (!s.plate_tried) {
           s.plate_tried = true;
@@ -2322,7 +2402,13 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
               args.art = reinterpret_cast<ImTextureID>(art.tex.get());
             }
         args.title = s.from == From::kClips ? "BURNOUT CLIPS" : s.from == From::kPause ? "PAUSED" : "ONLINE";
-        DrawStyledPage(args);
+        if (panel_styled) {
+          if (s.from == From::kDriverDetails) args.title = "DRIVER DETAILS";
+          args.subtitle = s.title;
+          DrawJukeboxStyled(args);
+        } else {
+          DrawStyledPage(args);
+        }
         ImGui::End();
         return;
       }

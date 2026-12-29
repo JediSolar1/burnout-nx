@@ -24,7 +24,7 @@ enum Art {
   kSelL, kSelR, kDarkL, kDarkR, kStripL, kStripR, kBrushL, kBrushR, kLine, kChevron, kTorn,
   kButtons, kWheelGold, kWheelSilver, kWheelBronze, kRankBack, kRankPlates,
   kFirstLate, kPhoto0 = kFirstLate, kPhoto1, kPhoto2, kPhoto3, kPhoto4, kPhoto5,  // read when a page first shows them
-  kSplat, kTyre, kLock, kFolder,
+  kSplat, kTyre, kLock, kFolder, kPolaroid, kTape,
   kArtCount
 };
 
@@ -46,7 +46,7 @@ struct TextStyle {
   ImU32 colour = kWhite;
   Align align = Align::kLeft;
   float slant = 0.0f, degrees = 0.0f;
-  float max_w = 0.0f;  // smaller text sooner than wider
+  float max_w = 0.0f;  // smaller text sooner than wider, down to 60 %; then it is cut
   bool outline = true;
 };
 struct ImageStyle {
@@ -76,7 +76,8 @@ struct Page {
 
   void Backdrop(float dim) const;                       // darkens what is behind and draws the dirty edge
   void Title(const std::string& title, const std::string& subtitle, float in = 1.0f) const;  // in: 0 to 1, sliding in
-  void Prompts(const std::vector<Prompt>& prompts, float y = 640, float right = 1100) const;
+  // Returns where each prompt starts, and the end of the last one: for a tap.
+  std::vector<float> Prompts(const std::vector<Prompt>& prompts, float y = 640, float right = 1100) const;
   void Selected(float cx, float cy, float w, float h) const;    // the chosen row's strip with its two yellow lines
   void Dark(float cx, float cy, float w, float h, float a = 1) const;
   void Strip(float cy, float h, float x0, float x1) const;
@@ -87,6 +88,8 @@ struct Page {
   void Segments(float x, float y, float w, int count, int on, float h = 20) const;
   void Progress(float x, float y, float w, float part, float h = 16) const;
   void Board(float x, float y, float w, float h, float degrees) const;  // the popups' torn black board
+  // A taped polaroid, `w` wide and high: a cover (none: a plain stand-in) and a line of ink under it.
+  void Polaroid(ImTextureID cover, const std::string& caption, float x, float y, float w, float degrees) const;
   void Photo(Art photo, float x, float y, float w, float h) const;  // one of the game's crash photos in a white frame
   float Button(const char* xbox_name, float x, float y, float h) const;
 
