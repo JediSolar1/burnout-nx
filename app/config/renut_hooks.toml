@@ -1,1 +1,22 @@
 # Burnout-specific evidence will be recorded here.
+
+# The cars' reflections drawn in turns (app/src/burnout_reflections.cpp). The first two hooks are Xerenge's by shipa-2
+# (https://github.com/shipa-2/Xerenge, rexglue/functions.toml, GPL-3.0, with its owner's permission): asked at the top of
+# the game's loop over the reflection cube's six faces; a face left out goes to the loop's increment.
+[[midasm_hook]]
+name = "BurnoutReflectionFaceSkipped"
+address = 0x8216A5F8
+registers = ["r26", "r20"]
+jump_address_on_true = 0x8216A76C
+
+[[midasm_hook]]
+name = "BurnoutReflectionFaceSkippedGarage"
+address = 0x8216A93C
+registers = ["r26"]
+jump_address_on_true = 0x8216AAEC
+
+# Split screen, after the second player's picture (0x820F2DC8).
+[[midasm_hook]]
+name = "BurnoutReflectionSplitDone"
+address = 0x820F2DF8
+registers = []

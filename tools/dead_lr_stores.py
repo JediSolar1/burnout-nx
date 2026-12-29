@@ -37,6 +37,10 @@ WHOLE_CTX = re.compile(r'(?<![\w.])ctx(?![\w.])')
 COPIES = re.compile(r'^(?:env = ctx;|if \(temp\.s64 != 0\) \{ ctx = env;.*)$')  # setjmp: what is dead after it is dead in the copy
 UNKNOWN = ('REX_CALL_INDIRECT', 'REX_PROMOTED')
 JUMPS = re.compile(r'\bgoto |\breturn;|\bswitch \(')
+# burnout-nx (2026-12-29): mid-asm hooks whose function gets the registers it names and never looks at the guest's lr
+# (app/src/burnout_reflections.cpp). As "unknown" three of them made lr live at the exit of every function: 6,728 stores left
+# out instead of 17,169.
+HOOKS_WITHOUT_LR = {'BurnoutReflectionFaceSkipped', 'BurnoutReflectionFaceSkippedGarage', 'BurnoutReflectionSplitDone'}
 W, R, U, C = 'write', 'read', 'unknown call (reads)', 'call'
 
 
@@ -71,7 +75,7 @@ def events(line, dead, certain):
     if any(u in rest for u in UNKNOWN):
         out.append((U,))
     hook = lds.HOOK_CALL.match(rest)
-    if hook and hook.group(1) in (lds.MID_ASM_HOOKS or ()):
+    if hook and hook.group(1) in (lds.MID_ASM_HOOKS or ()) and hook.group(1) not in HOOKS_WITHOUT_LR:
         out.append((U,))
 
     def call(c):

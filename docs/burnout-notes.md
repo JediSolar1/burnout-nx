@@ -755,3 +755,17 @@ of the five largest need 83 to 87 %: `82567FC8` 74 to 64 cycles, `8259ECC0` (tan
   60 fps; split screen 2.00 at 60 fps and 1.00 at 24 fps.
 - Split screen now follows single player's timing (`SplitScreenRealTime` in `burnout_menu_patch.cpp`). A single player's crash is as before.
 - The count of players at 0x82CE000C is of those on this console: `sub_8232D168` counts online rivals and AI drivers apart.
+
+## The cars' reflections in turns (2026-12-29; after Xerenge by shipa-2, measured on the PC)
+
+- `burnout_reflection_faces` (default 2; 6 is as the Xbox 360): how many of the reflection cube's six sides are drawn a frame, for each player.
+  2 keeps a side for up to two more frames, 1 for up to five. `app/src/burnout_reflections.cpp`; three hooks in `renut_hooks.toml`.
+- The game draws the cube before each player's picture: `sub_8216A448` in an event, `sub_8216A7B8` in the garage. Split screen
+  (`sub_820F2DC8`) does it twice a frame into the one texture, so with sides left out player 2 needs a cube of its own.
+- In-run A/B 100001 against all six, 4 s halves, the game's AI driving. Main thread a frame, driving / paused: 2 sides: split-screen road rage
+  -11 / -14 %, split-screen race -7 / -15 %, single-player race -3 / -13 %. 1 side: road rage -16 / -22 %, single-player race -18 / -19 %.
+  Draws: -19 to -24 % with 2 sides while driving, -25 to -31 % with 1. The control (6 against 6): +2.5 / +0.6 %. Not measured on a Switch.
+- Paused, the car's picture is the same to the pixel with 6 and with 2 sides (player 2 in split screen, and single player).
+- A mid-asm hook is an "unknown call" to `tools/dead_lr_stores.py`: three of them made it keep 10,441 more stores of lr in the whole game. A
+  hook whose function never looks at lr is named in its `HOOKS_WITHOUT_LR`.
+- A PC measurement of thread time needs `QueryThreadCycleTime`: `GetThreadTimes` counts whole 15.6 ms ticks.

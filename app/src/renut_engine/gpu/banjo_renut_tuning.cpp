@@ -62,6 +62,15 @@ extern "C" uint32_t threadGetCurHandle(void);
 extern "C" [[gnu::weak]] void RexLibraryCallsWaits(bool on);  // port 1699: sdk/src/core/library_calls_switch.cpp (A/B 1190)
 #endif
 
+#if REX_PLATFORM_WIN32  // burnout-nx (2026-12-29): MainThreadTicks
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <intrin.h>
+#endif
+
 #include <plume_render_interface.h>
 #if REX_PLATFORM_SWITCH
 #include <plume_vulkan.h>  // the VkPipeline of a plume pipeline (BeforePipelineBind)
@@ -1459,6 +1468,19 @@ double ProcessCpuMs() {
 uint64_t MainThreadTicks() {
 #if REX_PLATFORM_SWITCH
   return os::switch_cpu_profiler::CurrentThreadTicks();
+#elif REX_PLATFORM_WIN32
+  // burnout-nx (2026-12-29): the calling thread's CPU time on the PC too, in the Switch's 19.2 MHz ticks. By its cycles:
+  // GetThreadTimes counts whole 15.6 ms timer ticks, and a thread that wakes on the tick reads as nearly idle.
+  static const struct { uint64_t tsc = __rdtsc(); std::chrono::steady_clock::time_point at = std::chrono::steady_clock::now(); } start;
+  ULONG64 cycles = 0;
+  if (!QueryThreadCycleTime(GetCurrentThread(), &cycles)) return 0;
+  static double hz = 0;  // measured once, over the first second or more
+  if (hz == 0) {
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start.at).count();
+    if (seconds < 1.0) return 0;
+    hz = double(__rdtsc() - start.tsc) / seconds;
+  }
+  return uint64_t(double(cycles) / hz * 19.2e6);
 #else
   return 0;
 #endif
