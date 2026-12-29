@@ -1,460 +1,302 @@
-/**
- * burnout-nx (2026-11-27): the mod loader. See rex/filesystem/mods.h for the layout and the rules.
- */
-
+// Port 1950: rex/filesystem/mods.h.
 #include <rex/filesystem/mods.h>
-#include <rex/filesystem/mod_rules.h>
 
-#include <algorithm>
 #include <cstdio>
-#include <mutex>
+#include <memory>
+#include <string>
+#include <system_error>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
+#include <fmt/format.h>
+
+#include <rex/cold_sort.h>
 #include <rex/cvar.h>
-#include <rex/filesystem.h>
 #include <rex/filesystem/devices/host_path_device.h>
+#include <rex/filesystem/devices/host_path_entry.h>
 #include <rex/logging.h>
-#include <rex/string/utf8.h>
+#include <rex/string.h>
 
-REXCVAR_DEFINE_BOOL(mods, true, "Filesystem",
-                    "Lay the mods that are on in mods/mods.ini over the game's files at start (rex/filesystem/mods.h). "
-                    "false: the game's own files only, whatever mods.ini says.");
-REXCVAR_DEFINE_STRING(mods_root, "", "Filesystem",
-                      "The mods folder. Empty: mods/ next to the executable (sdmc:/switch/<package>/mods).");
+#include "devices/stand_in_rule.h"
+#include "name_match.h"
 
-namespace rex::filesystem {
+REXCVAR_DEFINE_STRING(mods_off, "", "Filesystem",
+                      "Mods left out: the names of their folders in the mods folder, with | between them, for example \"Old textures|Test\". "
+                      "(A folder whose name ends with .off is left out too.) Read at start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
-#if defined(__SWITCH__)
-void SetReadOnlyGameRoot(const std::filesystem::path& root);  // core/filesystem_posix.cpp (port 203)
-#endif
-
+namespace rex::filesystem::mods {
 namespace {
 
-constexpr const char* kIniName = "mods.ini";
-constexpr const char* kModIniName = "mod.ini";
-constexpr const char* kFilesName = "files";
-constexpr const char* kReadmeName = "README.txt";
+constexpr size_t kMostParts = 32;      // folders in folders (a link that leads back into itself ends here)
+constexpr size_t kMostFiles = 100000;  // of all mods together
+constexpr size_t kMostNotesInLog = 20;  // a mod; the rest in mods.log alone
 
-constexpr const char* kIniHeader =
-    "# Mods: one line per folder in this mods folder, \"<folder> = on\" or \"<folder> = off\".\n"
-    "# The order is the load order: where two mods change the same game file, the one lower in this list wins.\n"
-    "# A folder that is not listed is added at the end, off (on when its mod.ini says default = on). A change takes\n"
-    "# effect the next time the game starts. Pause > Options > MODS writes this file.\n";
+PlacedHook g_placed_hook = nullptr;
 
-constexpr const char* kReadme =
-    "Mods folder\n"
-    "===========\n"
-    "\n"
-    "Each mod is a folder here. Inside it, a \"files\" folder holds the mod's replacements for the game's files, laid\n"
-    "out as game_root is:\n"
-    "\n"
-    "  mods/My Mod/mod.ini               optional, see below\n"
-    "  mods/My Mod/files/data/...        replaces (or adds to) game_root/data/...\n"
-    "  mods/My Mod/files/tracks/...      replaces (or adds to) game_root/tracks/...\n"
-    "\n"
-    "Nothing in game_root is changed. A mod that is on has its files read in place of the game's; switched off, the\n"
-    "game reads its own again.\n"
-    "\n"
-    "Switching mods on and off\n"
-    "-------------------------\n"
-    "In the game: Pause > Options > MODS, A switches the chosen mod Enabled or Disabled. Or edit\n"
-    "mods.ini in this folder: one line per mod, \"My Mod = on\" or \"My Mod = off\". Either way the change takes effect\n"
-    "the next time the game starts.\n"
-    "\n"
-    "A new folder dropped in here is listed at the next start, off (unless its mod.ini says default = on). Where two\n"
-    "mods change the same file, the one lower in mods.ini wins.\n"
-    "\n"
-    "mod.ini (optional)\n"
-    "------------------\n"
-    "  name = My Mod\n"
-    "  version = 1.0\n"
-    "  author = Someone\n"
-    "  description = One line on what it changes.\n"
-    "\n"
-    "Plugin mods\n"
-    "-----------\n"
-    "A mod can also be a plugin: code of its own (a module file in its folder) that the game loads at start. Its\n"
-    "mod.ini says \"kind = plugin\". The Jukebox is one. A plugin runs with the game's own rights: install only\n"
-    "plugins you trust. A plugin that is missing its module, damaged or made for another version of the game is\n"
-    "left out (the MODS page says why) and the game runs without it.\n"
-    "\n"
-    "The log (logs/renut_*.log) lists at each start which mods were loaded and how many files each replaced.\n";
+bool IsFolder(const Entry* entry) { return entry && (entry->attributes() & kFileAttributeDirectory); }
 
-std::string Trim(std::string_view s) {
-  const auto a = s.find_first_not_of(" \t\r\n");
-  if (a == std::string_view::npos) return {};
-  const auto b = s.find_last_not_of(" \t\r\n");
-  return std::string(s.substr(a, b - a + 1));
-}
-
-bool ReadText(const std::filesystem::path& path, std::string* text) {
-  text->clear();
-  FILE* f = OpenFile(path, "rb");
-  if (!f) return false;
-  char buffer[4096];
-  size_t n;
-  while ((n = std::fread(buffer, 1, sizeof(buffer), f)) > 0) {
-    text->append(buffer, n);
-    if (text->size() > (1u << 20)) break;  // a text of a megabyte is not one of these files
-  }
-  std::fclose(f);
-  if (text->rfind("\xEF\xBB\xBF", 0) == 0) text->erase(0, 3);  // Notepad's byte order mark
-  return true;
-}
-
-bool WriteText(const std::filesystem::path& path, const std::string& text) {
-  FILE* f = OpenFile(path, "wb");
-  if (!f) return false;
-  const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
-  return std::fclose(f) == 0 && ok;
-}
-
-bool IsDirectory(const std::filesystem::path& path) {
+// What lies in a folder, in the order of the names.
+struct Listed {
+  std::string name;
   FileInfo info;
-  return GetInfo(path, &info) && info.type == FileInfo::Type::kDirectory;
-}
-
-// The mod folders: every folder in the mods folder whose name does not start with a dot.
-std::vector<std::string> ModFolders(const std::filesystem::path& root) {
-  std::vector<std::string> folders;
-  for (const FileInfo& info : ListFiles(root)) {
-    if (info.type != FileInfo::Type::kDirectory) continue;
-    std::string name = path_to_utf8(info.name);
-    if (name.empty() || name[0] == '.') continue;
-    folders.push_back(std::move(name));
-  }
-  return folders;
-}
-
-void ReadModIni(const std::filesystem::path& folder, ModInfo* mod) {
-  std::string text;
-  if (!ReadText(folder / kModIniName, &text)) return;
-  size_t at = 0;
-  while (at < text.size()) {
-    size_t end = text.find('\n', at);
-    if (end == std::string::npos) end = text.size();
-    const std::string line = Trim(std::string_view(text).substr(at, end - at));
-    at = end + 1;
-    if (line.empty() || line[0] == '#' || line[0] == ';' || line[0] == '[') continue;
-    const size_t eq = line.find('=');
-    if (eq == std::string::npos) continue;
-    const std::string key = rex::string::utf8_lower_ascii(Trim(std::string_view(line).substr(0, eq)));
-    std::string value = Trim(std::string_view(line).substr(eq + 1));
-    if (value.size() >= 2 && value.front() == '"' && value.back() == '"') value = value.substr(1, value.size() - 2);
-    if (value.size() > 400) value.resize(400);
-    if (key == "name" && !value.empty()) mod->name = value;
-    else if (key == "version") mod->version = value;
-    else if (key == "author") mod->author = value;
-    else if (key == "description") mod->description = value;
-    else if (key == "id" && !value.empty()) mod->id = rex::string::utf8_lower_ascii(value);
-    else if (key == "kind") {
-      const std::string kind = rex::string::utf8_lower_ascii(value);
-      mod->plugin = kind == "plugin";
-      mod->code = mod->plugin || kind == "code";
-    } else if (key == "menu_label") {
-      // Upper case letters, digits and spaces only (the game's menu font), 18 characters at most.
-      std::string label;
-      for (char c : value) {
-        if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
-        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ') label += c;
-      }
-      if (label.size() > 18) label.resize(18);
-      mod->menu_label = Trim(label);
-    }
-    else if (key == "default") mod->default_on = rex::string::utf8_lower_ascii(value) == "on";
-    else if (key == "requires") {
-      size_t from = 0;
-      while (from <= value.size()) {
-        size_t comma = value.find(',', from);
-        if (comma == std::string::npos) comma = value.size();
-        // 0.5.0: "id >= 1.2" is allowed; the version part is the plugin host's to check (plugins/host), the id is
-        // what this loader goes by.
-        std::string_view one = std::string_view(value).substr(from, comma - from);
-        one = one.substr(0, one.find(">="));
-        const std::string need = rex::string::utf8_lower_ascii(Trim(one));
-        if (!need.empty()) mod->needs.push_back(need);
-        from = comma + 1;
-      }
-    }
-  }
-}
-
-// A mod's manifest: mod.ini, or the folder's name for what it leaves out. A damaged file gives what it can.
-ModInfo ReadMod(const std::filesystem::path& root, const std::string& folder) {
-  ModInfo mod;
-  mod.folder = folder;
-  mod.name = folder;
-  ReadModIni(root / to_path(folder), &mod);
-  if (mod.id.empty()) mod.id = rex::string::utf8_lower_ascii(folder);
-  return mod;
-}
-
-// What ApplyMods did at this start, for ListMods (the game menu).
-struct Ran {
-  std::string folder;
-  uint32_t replaced = 0, added = 0;
 };
-std::mutex g_ran_mutex;
-std::vector<Ran> g_ran;
-std::vector<std::pair<std::string, std::string>> g_problems;  // folder, why it was not loaded
+[[gnu::cold]] std::vector<Listed> ListInOrder(const std::filesystem::path& folder) {
+  std::vector<Listed> list;
+  for (FileInfo& info : ListFilesQuick(folder)) {
+    std::string name = rex::path_to_utf8(info.name);
+    if (!IsLitter(name)) list.push_back({std::move(name), std::move(info)});
+  }
+  rex::ColdSortWhole(list.begin(), list.end(), [](const Listed& a, const Listed& b) { return CompareNames(a.name, b.name) < 0; });
+  return list;
+}
+
+// A file with that name alone, wherever it lies in the game.
+struct Loose {
+  uint32_t count = 0;
+  std::string path;
+};
+[[gnu::cold]] void LookForNames(const Entry& folder, std::unordered_map<std::string, Loose>& names) {
+  for (const auto& child : folder.children()) {
+    if (IsFolder(child.get())) {
+      LookForNames(*child, names);
+    } else if (const auto it = names.find(Folded(child->name())); it != names.end() && it->second.count++ == 0) {
+      it->second.path = child->path();
+    }
+  }
+}
+
+enum class Put : uint8_t { kNo, kReplaced, kAdded };
+
+// Folders on the way are made in the tree where there are none (not on the card).
+[[gnu::cold]] Put PutEntry(HostPathDevice& device, HostPathEntry& root, std::string_view path, const std::filesystem::path& host, const FileInfo& info) {
+  HostPathEntry* folder = &root;
+  std::string_view name = path;
+  for (size_t end; (end = name.find('\\')) != std::string_view::npos; name.remove_prefix(end + 1)) {
+    const std::string_view part = name.substr(0, end);
+    Entry* const next = folder->GetChild(part);
+    if (next && !IsFolder(next)) return Put::kNo;
+    folder = next ? static_cast<HostPathEntry*>(next) : folder->AddFolder(part);
+  }
+  const Entry* const old = folder->GetChild(name);
+  if (name.empty() || IsFolder(old)) return Put::kNo;
+  std::unique_ptr<HostPathEntry> entry(HostPathEntry::Create(&device, folder, host, info, nullptr, /*overrides=*/false));
+  if (!SameName(entry->name(), name)) return Put::kNo;  // (NAME.lz4b that is none, or that has a plain NAME beside it)
+  if (!info.write_timestamp) entry->MarkTimesPending();
+  const bool replaced = old != nullptr;
+  folder->PutChild(std::move(entry));
+  return replaced ? Put::kReplaced : Put::kAdded;
+}
+
+[[gnu::cold]] std::string Readable(const std::vector<std::string>& parts) {
+  std::string s;
+  for (const std::string& part : parts) (s += s.empty() ? "" : "/") += part;
+  return s;
+}
+
+[[gnu::cold]] bool SameText(const std::filesystem::path& path, const std::string& text) {
+  FileInfo info{};
+  if (!GetInfo(path, &info) || info.total_size != text.size()) return false;
+  FILE* const file = OpenFile(path, "rb");
+  if (!file) return false;
+  std::string there(text.size(), '\0');
+  const bool same = std::fread(there.data(), 1, there.size(), file) == there.size() && there == text;
+  std::fclose(file);
+  return same;
+}
 
 }  // namespace
 
-std::vector<ModsIniLine> ParseModsIni(const std::string& text) {
-  std::vector<ModsIniLine> lines;
-  size_t at = 0;
-  while (at < text.size()) {
-    size_t end = text.find('\n', at);
-    if (end == std::string::npos) end = text.size();
-    const std::string line = Trim(std::string_view(text).substr(at, end - at));
-    at = end + 1;
-    if (line.empty() || line[0] == '#' || line[0] == ';' || line[0] == '[') continue;
-    // The last '=': a folder's name may hold one. A line with none is a folder that is on.
-    ModsIniLine entry;
-    const size_t eq = line.rfind('=');
-    if (eq == std::string::npos) {
-      entry.folder = line;
+void SetPlacedHook(PlacedHook hook) { g_placed_hook = hook; }
+
+bool PutFile(HostPathDevice& device, std::string_view path, const std::filesystem::path& host_file) {
+  Entry* const root = device.is_read_only() ? device.ResolvePath("") : nullptr;
+  const size_t slash = path.rfind('\\');
+  FileInfo info{};
+  return root && !IsProgram(slash == std::string_view::npos ? path : path.substr(slash + 1)) && GetInfo(host_file, &info) &&
+         info.type == FileInfo::Type::kFile &&
+         // (the file keeps its own name on the card; in the game it has the path's)
+         [&] {
+           info.name = rex::to_path(slash == std::string_view::npos ? path : path.substr(slash + 1));
+           return PutEntry(device, *static_cast<HostPathEntry*>(root), path, host_file, info) != Put::kNo;
+         }();
+}
+
+ModSet::ModSet() = default;
+ModSet::~ModSet() = default;
+
+std::unique_ptr<ModSet> ModSet::Find(const std::filesystem::path& folder) {
+  std::error_code ec;
+  if (folder.empty() || !std::filesystem::is_directory(folder, ec) || ec) return nullptr;
+  auto set = std::make_unique<ModSet>();
+  set->folder_ = folder;
+  const std::string off = REXCVAR_GET(mods_off);
+  for (Listed& there : ListInOrder(folder)) {
+    const Kind kind = KindOf(there.name, there.info.type == FileInfo::Type::kDirectory, off);
+    if (kind == Kind::kOther) continue;
+    Mod& mod = set->mods_.emplace_back();
+    mod.name = std::move(there.name);
+    mod.kind = kind;
+  }
+  if (set->mods_.empty()) return nullptr;
+  size_t files = 0;
+  for (Mod& mod : set->mods_) {
+    if (mod.kind == Kind::kPacked) {
+      mod.notes.push_back("still packed: unpack it into a folder here");
+    } else if (mod.kind == Kind::kMod) {
+      std::vector<std::string> parts;
+      set->List(mod, folder / rex::to_path(mod.name), parts);
+      if (files + mod.files.size() > kMostFiles) {
+        mod.notes.push_back(fmt::format("left out: more than {} files in the mods folder", kMostFiles));
+        mod.files.clear();
+      }
+      files += mod.files.size();
+    }
+  }
+  return set;
+}
+
+void ModSet::List(Mod& mod, const std::filesystem::path& folder, std::vector<std::string>& parts) {
+  for (auto& [name, info] : ListInOrder(folder)) {
+    if (mod.files.size() > kMostFiles) return;
+    const bool is_folder = info.type == FileInfo::Type::kDirectory;
+    if (!is_folder) FindStandIn(name, [](uint32_t, uint64_t*) { return true; });  // the name it would stand for
+    parts.push_back(name);
+    if (IsProgram(name)) {
+      mod.notes.push_back(Readable(parts) + ": not used: the game's program is built into this port and cannot be changed by a mod");
+    } else if (!is_folder) {
+      File& file = mod.files.emplace_back();
+      file.host = folder / info.name;
+      file.parts = parts;
+      file.info = std::move(info);
+    } else if (parts.size() < kMostParts) {
+      List(mod, folder / info.name, parts);
+    }
+    parts.pop_back();
+  }
+}
+
+void ModSet::PutInto(HostPathDevice& device, HostPathEntry& root, bool update) {
+  if (!device.is_read_only()) {
+    for (Mod& mod : mods_) {
+      if (!mod.files.empty()) mod.notes.push_back("not used while the game may write to its own folder (allow_game_relative_writes)");
+    }
+    return;
+  }
+  // (once: the game's folder and the title update's both come here)
+  const auto note = [](Mod& mod, std::string text) {
+    for (const std::string& there : mod.notes) {
+      if (there == text) return;
+    }
+    mod.notes.push_back(std::move(text));
+  };
+  const auto is_file = [&](const std::string& path) {
+    const Entry* const entry = root.ResolvePath(path);
+    return entry && !IsFolder(entry);
+  };
+  const auto is_folder = [&](const std::string& path) { return IsFolder(root.ResolvePath(path)); };
+
+  // Where each file belongs, by the game's own files: a mod is not looked up in what another one added.
+  std::vector<std::vector<Place>> places(mods_.size());
+  std::unordered_map<std::string, Loose> names;
+  for (size_t m = 0; m < mods_.size(); ++m) {
+    for (const File& file : mods_[m].files) {
+      const Place& place = places[m].emplace_back(FindPlace(file.parts, is_file, is_folder));
+      if (place.fit == Fit::kName) names.try_emplace(Folded(place.path));
+    }
+  }
+  if (!names.empty()) LookForNames(root, names);
+
+  std::vector<std::string> placed;
+  std::unordered_map<std::string, size_t> owner;  // a path in the game, folded: the mod whose file is there
+  for (size_t m = 0; m < mods_.size(); ++m) {
+    Mod& mod = mods_[m];
+    std::unordered_map<std::string, size_t> chosen;  // a path, folded: which of the mod's files
+    for (size_t f = 0; f < mod.files.size(); ++f) {
+      Place& place = places[m][f];
+      File& file = mod.files[f];
+      if (place.fit == Fit::kName) {
+        const Loose& loose = names[Folded(place.path)];
+        if (loose.count > 1) {
+          note(mod, fmt::format("{}: the game has {} files of this name: put it into the folder it has in the game", Readable(file.parts), loose.count));
+          file.used = true;  // (said)
+        }
+        if (loose.count != 1) continue;
+        place.path = loose.path;
+      } else if (place.fit == Fit::kNew && update) {
+        continue;
+      }
+      file.used = true;
+      const auto [it, first] = chosen.try_emplace(Folded(place.path), f);
+      if (first) continue;
+      const size_t other = it->second;
+      const bool meant = IsMeant(places[m][other].fit, places[m][other].dropped, place.fit, place.dropped);
+      note(mod, fmt::format("{} is not used: {} is for the same file of the game", Readable(mod.files[meant ? other : f].parts),
+                            Readable(mod.files[meant ? f : other].parts)));
+      if (meant) it->second = f;
+    }
+    for (size_t f = 0; f < mod.files.size(); ++f) {
+      const Place& place = places[m][f];
+      const auto it = chosen.find(Folded(place.path));
+      if (it == chosen.end() || it->second != f) continue;
+      const File& file = mod.files[f];
+      const Put put = PutEntry(device, root, place.path, file.host, file.info);
+      if (put == Put::kNo) {
+        note(mod, Readable(file.parts) + " could not be put in place of " + place.path);
+        continue;
+      }
+      const auto [at, first] = owner.try_emplace(it->first, m);
+      if (first) {
+        placed.push_back(place.path);
+      } else {
+        if (!update) ++mods_[at->second].taken_over;
+        at->second = m;
+      }
+      ++(update ? mod.in_update : put == Put::kReplaced ? mod.replaced : mod.added);
+      mod.places.push_back(fmt::format("{} {}{} <- {}", put == Put::kReplaced ? "=" : "+", update ? "(title update) " : "", place.path, Readable(file.parts)));
+    }
+  }
+  if (placed.empty()) return;
+  in_use_ = true;
+  if (g_placed_hook) g_placed_hook(device, placed);
+}
+
+void ModSet::Report() const {
+  std::string text = fmt::format("{} found, in the order they are loaded: of two mods with the same file the later one is used.\n"
+                                 "= a file of the game's replaced, + a file the game did not have\n",
+                                 mods_.size());
+  for (const Mod& mod : mods_) {
+    std::string line = mod.name + ": ";
+    std::vector<std::string> notes = mod.notes;
+    if (mod.kind == Kind::kOff) {
+      line += "switched off";
+    } else if (mod.kind == Kind::kPacked) {
+      line += "not used";
     } else {
-      entry.folder = Trim(std::string_view(line).substr(0, eq));
-      const std::string state = rex::string::utf8_lower_ascii(Trim(std::string_view(line).substr(eq + 1)));
-      entry.enabled = !(state == "off" || state == "false" || state == "0" || state == "no" || state == "disabled");
-    }
-    if (entry.folder.empty()) continue;
-    const bool again = std::any_of(lines.begin(), lines.end(), [&](const ModsIniLine& l) {
-      return rex::string::utf8_equal_case(l.folder, entry.folder);
-    });
-    if (!again) lines.push_back(std::move(entry));  // a folder listed twice: its first line
-  }
-  return lines;
-}
-
-std::string WriteModsIni(const std::vector<ModsIniLine>& lines) {
-  std::string text = kIniHeader;
-  text += '\n';
-  for (const ModsIniLine& line : lines) {
-    text += line.folder;
-    text += line.enabled ? " = on\n" : " = off\n";
-  }
-  return text;
-}
-
-std::vector<ModsIniLine> MergeModsIni(const std::vector<ModsIniLine>& ini, std::vector<std::string> folders,
-                                     const std::function<bool(const std::string&)>& default_on) {
-  std::vector<ModsIniLine> merged;
-  for (const ModsIniLine& line : ini) {
-    const auto it = std::find_if(folders.begin(), folders.end(), [&](const std::string& folder) {
-      return rex::string::utf8_equal_case(folder, line.folder);
-    });
-    if (it == folders.end()) continue;  // listed, but its folder is gone
-    merged.push_back({*it, line.enabled});  // the folder's own spelling
-    folders.erase(it);
-  }
-  std::sort(folders.begin(), folders.end(), [](const std::string& a, const std::string& b) {
-    return rex::string::utf8_lower_ascii(a) < rex::string::utf8_lower_ascii(b);
-  });
-  for (std::string& folder : folders) {
-    const bool on = default_on ? default_on(folder) : true;
-    merged.push_back({std::move(folder), on});
-  }
-  return merged;
-}
-
-std::filesystem::path ModsRoot() {
-  const std::string given = REXCVAR_GET(mods_root);
-  if (!given.empty()) return to_path(given);
-  const auto folder = GetExecutableFolder();
-  return folder.empty() ? std::filesystem::path() : folder / "mods";
-}
-
-std::vector<ModInfo> ListMods() {
-  std::vector<ModInfo> mods;
-  const auto root = ModsRoot();
-  if (root.empty() || !IsDirectory(root)) return mods;
-  std::string text;
-  ReadText(root / kIniName, &text);
-  std::vector<Ran> ran;
-  std::vector<std::pair<std::string, std::string>> problems;
-  {
-    std::lock_guard lock(g_ran_mutex);
-    ran = g_ran;
-    problems = g_problems;
-  }
-  const auto default_on = [&](const std::string& folder) { return ReadMod(root, folder).default_on; };
-  for (const ModsIniLine& line : MergeModsIni(ParseModsIni(text), ModFolders(root), default_on)) {
-    ModInfo mod = ReadMod(root, line.folder);
-    mod.enabled = line.enabled;
-    for (const Ran& r : ran) {
-      if (r.folder == mod.folder) {
-        mod.running = true;
-        mod.replaced = r.replaced;
-        mod.added = r.added;
+      size_t unused = 0;
+      for (const File& file : mod.files) {
+        if (file.used || IsDocument(file.parts.back())) continue;
+        ++unused;
+        notes.push_back(Readable(file.parts) + ": the game has no such file, and no such folder to put it in");
       }
+      line += fmt::format("{} replaced, {} added", mod.replaced, mod.added);
+      if (mod.taken_over) line += fmt::format(", {} of them replaced again by a mod further down", mod.taken_over);
+      if (mod.in_update) line += fmt::format(", {} in the title update", mod.in_update);
+      if (unused) line += fmt::format(", {} not used", unused);
     }
-    for (const auto& [folder, why] : problems)
-      if (folder == mod.folder) mod.problem = why;
-    mods.push_back(std::move(mod));
+    REXFS_INFO("mods: {}", line);
+    for (size_t i = 0; i < notes.size() && i < kMostNotesInLog; ++i) REXFS_WARN("mods: {}: {}", mod.name, notes[i]);
+    if (notes.size() > kMostNotesInLog) REXFS_WARN("mods: {}: {} more notes in mods.log", mod.name, notes.size() - kMostNotesInLog);
+    text += "\n" + line + "\n";
+    for (const std::string& note : notes) text += "  ! " + note + "\n";
+    for (const std::string& place : mod.places) text += "  " + place + "\n";
   }
-  return mods;
+  const std::filesystem::path path = folder_ / "mods.log";
+  if (SameText(path, text)) return;
+  FILE* const file = OpenFile(path, "wb");
+  if (!file || std::fwrite(text.data(), 1, text.size(), file) != text.size()) REXFS_WARN("mods: {} could not be written", rex::path_to_utf8(path));
+  if (file) std::fclose(file);
 }
 
-bool SaveMods(const std::vector<ModInfo>& mods) {
-  const auto root = ModsRoot();
-  if (root.empty()) return false;
-  std::vector<ModsIniLine> lines;
-  for (const ModInfo& mod : mods) lines.push_back({mod.folder, mod.enabled});
-  return WriteText(root / kIniName, WriteModsIni(lines));
-}
-
-void ApplyMods(HostPathDevice* game_device) {
-  const auto root = ModsRoot();
-  if (!game_device || root.empty()) return;
-  if (!IsDirectory(root)) {
-    // The folder and its page, so a player finds where mods go. A failure here only means there are no mods.
-    std::error_code ec;
-    std::filesystem::create_directories(root, ec);
-    if (ec || !IsDirectory(root)) {
-      REXFS_INFO("[mods] no mods folder at {} (not created: {})", path_to_utf8(root), ec.message());
-      return;
-    }
-    WriteText(root / kReadmeName, kReadme);
-    WriteText(root / kIniName, WriteModsIni({}));
-    REXFS_INFO("[mods] {} created: no mods", path_to_utf8(root));
-    return;
-  }
-
-  std::string text;
-  const bool had_ini = ReadText(root / kIniName, &text);
-  const std::vector<ModsIniLine> listed = ParseModsIni(text);
-  const auto default_on = [&](const std::string& folder) { return ReadMod(root, folder).default_on; };
-  const std::vector<ModsIniLine> lines = MergeModsIni(listed, ModFolders(root), default_on);
-  // mods.ini follows the folders: a new mod's line is added (on), a removed one's dropped.
-  const bool same = had_ini && listed.size() == lines.size() &&
-                    std::equal(listed.begin(), listed.end(), lines.begin(), [](const ModsIniLine& a, const ModsIniLine& b) {
-                      return a.folder == b.folder && a.enabled == b.enabled;
-                    });
-  if (!same && !WriteText(root / kIniName, WriteModsIni(lines))) {
-    REXFS_WARN("[mods] {} could not be written", path_to_utf8(root / kIniName));
-  }
-  FileInfo readme;
-  if (!GetInfo(root / kReadmeName, &readme)) WriteText(root / kReadmeName, kReadme);
-
-  if (lines.empty()) {
-    REXFS_INFO("[mods] {}: no mods", path_to_utf8(root));
-    return;
-  }
-  if (!REXCVAR_GET(mods)) {
-    REXFS_INFO("[mods] {} mod folder(s), none loaded: the mods key is false", lines.size());
-    return;
-  }
-#if defined(__SWITCH__)
-  SetReadOnlyGameRoot(root);  // port 203: a mod's files are read as the game's are, a descriptor per handle
-#endif
-
-  // The top of a mod laid out from its own folder: these are the mod's, not the game's.
-  const std::vector<std::string> not_game = {kModIniName, "readme.txt", "readme.md", "readme", "license.txt", "license"};
-  // 0.4.0: the mods that load: on, and every mod they need loading too (repeated until nothing changes, so the
-  // order of the lines does not matter for dependencies).
-  std::vector<ModInfo> infos;
-  for (const ModsIniLine& line : lines) {
-    infos.push_back(ReadMod(root, line.folder));
-    infos.back().enabled = line.enabled;
-  }
-  std::vector<std::string> loading;
-  for (const ModInfo& m : infos)
-    if (m.enabled) loading.push_back(m.id);
-  std::vector<std::pair<std::string, std::string>> problems;
-  for (bool changed = true; changed;) {
-    changed = false;
-    for (const ModInfo& m : infos) {
-      if (std::find(loading.begin(), loading.end(), m.id) == loading.end()) continue;
-      std::string missing;
-      ModRule rule{m.id, m.name, m.needs, true};
-      if (!ModNeedsMet(rule, loading, &missing)) {
-        loading.erase(std::find(loading.begin(), loading.end(), m.id));
-        problems.push_back({m.folder, "it needs \"" + missing + "\", which is not on or not installed"});
-        REXFS_WARN("[mods] not loaded: {} needs \"{}\", which is not on or not installed", m.folder, missing);
-        changed = true;
-      }
-    }
-  }
-  uint32_t loaded = 0;
-  std::vector<Ran> ran;
-  for (const ModInfo& info : infos) {
-    const ModsIniLine line{info.folder, info.enabled};
-    if (!line.enabled) {
-      REXFS_INFO("[mods] off: {}", line.folder);
-      continue;
-    }
-    if (std::find(loading.begin(), loading.end(), info.id) == loading.end()) continue;  // a need not met
-    if (info.code) {  // code, not files: started by the program (see its own log lines), nothing laid over
-      REXFS_INFO("[mods] on:  {} ({})", line.folder,
-                 info.plugin ? "a plugin: its module is loaded next" : "kind = code; its folder holds its data");
-      ran.push_back({line.folder, 0, 0});
-      ++loaded;
-      continue;
-    }
-    const auto folder = root / to_path(line.folder);
-    const auto files = folder / kFilesName;
-    const bool has_files = IsDirectory(files);
-    const HostPathDevice::OverlayCount count =
-        has_files ? game_device->Overlay(files, {}) : game_device->Overlay(folder, not_game);
-    REXFS_INFO("[mods] on:  {} ({} game file(s) replaced, {} added{})", line.folder, count.replaced, count.added,
-               count.replaced + count.added ? "" : has_files ? ": its files folder is empty" : ": it has no files");
-    ran.push_back({line.folder, count.replaced, count.added});
-    ++loaded;
-  }
-  REXFS_INFO("[mods] {} of {} mod(s) loaded from {}", loaded, lines.size(), path_to_utf8(root));
-  std::lock_guard lock(g_ran_mutex);
-  g_ran = std::move(ran);
-  g_problems = std::move(problems);
-}
-
-bool ModRunning(const std::string& id) {
-  const auto root = ModsRoot();
-  if (root.empty()) return false;
-  std::vector<Ran> ran;
-  {
-    std::lock_guard lock(g_ran_mutex);
-    ran = g_ran;
-  }
-  for (const Ran& r : ran)
-    if (ReadMod(root, r.folder).id == id) return true;
-  return false;
-}
-
-void ReportModNotRunning(const std::string& folder, const std::string& why) {
-  std::lock_guard lock(g_ran_mutex);
-  std::erase_if(g_ran, [&](const Ran& r) { return r.folder == folder; });
-  std::erase_if(g_problems, [&](const auto& p) { return p.first == folder; });
-  g_problems.emplace_back(folder, why);
-}
-
-std::filesystem::path ModFolder(const std::string& id) {
-  const auto root = ModsRoot();
-  if (root.empty() || !IsDirectory(root)) return {};
-  for (const std::string& folder : ModFolders(root))
-    if (ReadMod(root, folder).id == id) return root / to_path(folder);
-  return {};
-}
-
-}  // namespace rex::filesystem
-
-namespace rex::filesystem {
-namespace {
-GeneratedFiles g_generated = nullptr;
-}  // namespace
-
-void SetGeneratedFiles(GeneratedFiles make) { g_generated = make; }
-
-void ApplyGeneratedFiles(HostPathDevice* game_device) {
-  if (!g_generated || !game_device) return;
-  const std::filesystem::path folder = g_generated(game_device);
-  if (folder.empty() || !IsDirectory(folder)) return;
-#if defined(__SWITCH__)
-  SetReadOnlyGameRoot(folder);  // read as the game's files are, a descriptor per handle
-#endif
-  const HostPathDevice::OverlayCount count = game_device->Overlay(folder, {});
-  REXFS_INFO("[mods] generated files laid over the game's: {} replaced, {} added ({})", count.replaced, count.added,
-             path_to_utf8(folder));
-}
-
-}  // namespace rex::filesystem
+}  // namespace rex::filesystem::mods

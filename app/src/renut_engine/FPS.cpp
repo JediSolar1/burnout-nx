@@ -20,7 +20,9 @@ namespace banjo::renderdoc { void GameFrame(); }  // me/banjo_renderdoc.cpp (ban
 void BurnoutSetFpsCounterShown(bool shown) { fpsManager.showFPS = shown; }
 
 void RenutCountShownFrame() {
-    static FPSCounter *const shown_counter = fpsManager.GetCreateCounter("Shown");
+    static FPSCounter *shown_counter;  // (one thread, port 1691: no guard)
+    if (!shown_counter) [[unlikely]]
+        shown_counter = fpsManager.GetCreateCounter("Shown");
     shown_counter->Tick();
 }
 
@@ -71,21 +73,4 @@ REX_HOOK_RAW(appMainDraw){
     banjo::renderdoc::GameFrame();  // PC diagnostic capture by time (banjo_renderdoc_game_s)
 }
 #endif  // KATAMARI_BANJO_ADDRESS_HOOKS
-
-void FPSCounter::Tick(){
-    auto Time = std::chrono::steady_clock::now();
-    std::chrono::duration<double, std::milli> delta = Time - lastTick;
-    lastTick = Time;
-    float ms = static_cast<float>(delta.count());
-    frameTimes.push_back(ms);
-    if (frameTimes.size() > AverageCount) {
-        frameTimes.erase(frameTimes.begin());
-    }
-    float total = 0.0f;
-    for (float f : frameTimes) {
-        total += f;
-    }
-    averageMs = total / frameTimes.size();
-    averageFps = 1000.0f / averageMs;
-}
 

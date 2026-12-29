@@ -36,7 +36,7 @@
 #include <rex/filesystem/devices/host_path_device.h>
 #include <rex/filesystem/entry.h>
 #include <rex/filesystem/file.h>
-#include <rex/filesystem/mods.h>
+#include <rex/filesystem/burnout_mods.h>
 #include <rex/graphics/pipeline/texture/util.h>
 #include <rex/hook.h>
 #include <rex/input/player_controls.h>  // 2026-12-19: the Options menu hotkey

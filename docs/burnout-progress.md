@@ -919,3 +919,87 @@ accept and back with A and B swapped, 360 ICONS on and off, the rows only the Sw
 - The card had an old `deko3d_glsl.bin` that replaced the NRO's shaders. The first cache of the day was made with it and
   thrown away. The file was set aside on the card.
 - The virtual pad can lose player 1 to a real controller in the middle of a run: look at a picture before trusting presses.
+
+## 2026-12-28: base sync 14672d47 to f06d9eab (ports 949-2082), what came
+
+Read before any file was changed. 14 commits, oldest first (2,621 files):
+
+| Commit | What |
+| --- | --- |
+| `c3b6d22b` | 949-960, 971-973: uam's colour-output check, the draw thread's host code, Hydro Thunder's and Space Marine's fixes |
+| `65840983` | 950 fix: `PrefetchLinesForWrite` |
+| `7c023d2f` | 974: the raw rule of the machine copies and `REX_STACK_FWD4` (the fault this port reported) |
+| `a362ebfb` | 975-976: game-code idea 6 off, its tool sees every call |
+| `cbb77d8b` | 977-984: idea 6 on again, fixes for Ridge Racer 6, tools |
+| `4618885d` | 985-987: Space Marine's pull request |
+| `ed55b295`, `9cfd28dd`, `1eb9c2b5`, `bc830e30` | The profiler's clock and temperature sessions |
+| `9c895ec8` | 988-2079: 28 released ports, no render thread (1800), the renderer's and the kernel's short ways, the menu's categories (1865, 2078), TAA (1866), CMAA2 (2060-2068), FSR 3.1 (1340-1346), mods folder (1950), code generation batches 9 and 10, uam |
+| `1626d3d0` | 2080: the cycle counter's own call table |
+| `f06d9eab` | 2081-2082: anti-aliasing of the whole picture, the profile check |
+
+Steps they ask of this port:
+
+- Code generation from the raw output, then the whole post-codegen pass (the generator, `post_codegen.py`, batches 8 and 9 and
+  the copy tools changed); `copy_writeback_check.py` 0 (1240), `duplicate_hooks_test.py` (1244), `leftover_addresses.py` (1168),
+  `data_code_ptrs.py` and `nonvolatile_clobber_scan.py` (1272, 1274), `abi_breakers.py` (1168), `list_pop.py` (2040).
+- The renderer's source checks: `dead_way_test`, `windows_names_test`, `setting_scope_test`, `cold_callers.py`.
+- uam, then the shader package, then the DKSH cache.
+- `renut_direct` (1800): one run with `renut_direct_verify`; the console comparison is for later.
+- The menu: every row still shows and saves; help texts for TAA, CMAA2 and FSR 3.1.
+- Natives: `natives_find.py` and a count of each with `native_bench/cycles.py`; none goes in without the owner.
+- For the optimised build, not now: `bulk_shard_map.py` before the training (1268).
+- For the console, not now: `stall_loads.py --write` from a long profile (1555), `renut_direct` on and off.
+
+What the sync's own checks found (each seen here, 2026-12-28):
+
+- `XenosRecomp/shader_recompiler.cpp`: the merge left the `RENUT_RECOMP` block without its `#endif` (this port's own
+  `POSITION1` block had stood there). `recomp_noop_jumps_test` and `translator_fetch_latch_test` found it. 1,319 sources
+  were then checked for unequal `#if` and `#endif`: no other.
+- `xam_net.cpp` (this port's own) did not mark the memory its receive calls write (port 1737): `export_cards_test`.
+- `tools/batch9/cc23.py`, idea 5562: `_BOTH` could read each local's name in two ways, so a line that does not match took 2^n
+  tries. One process ran for two hours on this game's code. `\w+` alone accepts the same text (20,000 made lines, old
+  against new). For the base: any game with a long hand-over at a promoted tiny call meets it.
+- The step's log is held back when it goes to a file: set `PYTHONUNBUFFERED=1` for a long run, and look at the
+  processes' own time when it stands still. `RENUT_POST_FROM=N` goes on from step N on the tree that step N-1 left.
+- `tools/cold_callers.py`: `Str` and `Bool` of the updater's `Json` call a `Find` that only shares a cold function's name.
+
+**The PC build and its first runs** (reproduced on this tree).
+- Five compile faults, all at the seams of the merge: the CONTROLS artwork's include folder (the base's port 1920 put the
+  line inside a condition this port does not meet), `ctx.lr` in two log lines (it is a type of its own now), the FPS counter
+  and 360 Icons rows (`RowChoices`; made with `PutRow` now) with the player number the default-button text needs, and the
+  cube diagnostic's look-up (`PageMap::find` gives a pointer).
+- `tools/batch9/p.py`, `small_callees`: a small callee was built into its callers without the register save and restore
+  helpers it calls, because only members named `f_sub_...` were followed (n_8235B618, n_8235ADD0, n_8235B4A0 did not
+  compile). It follows `f___save...` and `f___rest...` too now. `tools/batch9/cb.py`, idea 5422: a function without a
+  declaration to put its own behind stopped the whole rule; that function is left out now (63 places in 29 copies). For the base.
+- The first movie crashed the game on the PC, every time: `WriteI420` in `app/src/cpu/burnout_wmv_ffmpeg.cpp` had
+  the base's `CopyPlane(base + planes[k], ...)` (port 1477) instead of `Host(base, planes[k])`. Windows maps the guest's
+  0xE0000000 view one page higher, so every picture was written 4 KB too low, over the player's own objects. Found with a
+  write breakpoint on the overwritten word. The Switch has no such offset. The base's `katamari_wmv_ffmpeg.cpp` has
+  the fault in all four of its plane copies: for the base.
+- After it: the start movies play (81, 122 and 118 frames, all decoded, as before the sync), then menus, car select and a
+  Traffic Attack with a crash: no error in the log, and the pictures are those of the version before (the bright rim of
+  the right mirror is in both).
+
+**The guard build's crash (2026-12-29, reproduced and found on this tree).** The first guard build stopped in the emulator 25 to
+42 s after the start, on the game's own thread, at the first frames. Without the machine copies it ran; halving the list of 242
+(`banjo_cpu_native_off_ranges`) left one, `8211FA28`, the game's frame function, and with that one alone it stops. The crash
+report's registers name the cause: the first argument of `sub_82103D98` was 0. The call came through `rex_call_target_kept`
+(batch 9, idea 530), a stub that takes the guest registers' address from x27. x27 holds it only with `RENUT_FIXED_CTX`; the
+guard build has that off, because the guard runs a copy on other registers. The everyday build has it on and is not touched by
+this. Two more stubs had the same line (ideas 3505 and 2030). All three ask for `RENUT_FIXED_CTX` now. For the base.
+
+**The console, first runs of the synced everyday build** (V1, docked, CPU 1020, GPU 768, memory 1600 MHz, the forwarder's four cores; the owner's word of 2026-12-29).
+Start movie, title, save list, main menu, World Tour, car select, Road Rage, a race with crashes, its replay and results, the
+pause menu and a crash event: the pictures are right and the log has no error of the game or the renderer.
+`renut_direct` on / off / on, a run each, the crash event "Dock Fight" in Motor City, throttle held from the start:
+
+| Scene | on | off | on |
+| --- | --- | --- | --- |
+| Standing still, 1,724 draws | 53.5 | 60.0 | 54.2 |
+| After the impact, 10 s windows | 43.3 to 45.6 | 56.0 to 58.8 | 41.1 to 43.2 |
+
+It is off by default in this port now.
+
+**The CONTROLS screens' font.** Ten error lines at each start of the console, none before the sync: their ten sizes were made from the
+base's packed Roboto (port 1920). `game_menu.cpp` unpacks it first now.

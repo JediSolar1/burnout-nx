@@ -18,7 +18,7 @@
 
 #include <rex/audio/custom_music.h>
 #include <rex/filesystem.h>
-#include <rex/filesystem/mods.h>
+#include <rex/filesystem/burnout_mods.h>
 #include <rex/kernel/xam/apps/xmp_chooser.h>
 #include <rex/logging.h>
 #include <rex/memory.h>

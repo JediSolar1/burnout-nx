@@ -607,7 +607,7 @@ REX_HOOK_RAW(sub_82229FA8) {
   if (Online() && (g_lobby_connecting || g_lobby_logged_in)) {
     REXLOG_INFO("--online: network manager released (type {}, from {:08X}); lobby no longer "
                 "answered for",
-                ctx.r4.u32, ctx.lr);
+                ctx.r4.u32, uint32_t(ctx.lr));
   }
   g_lobby_connecting = false;
   g_lobby_logged_in = false;
@@ -797,7 +797,7 @@ REX_HOOK_RAW(sub_8222CE98) {
 // tell which check gave up on the connection.
 REX_HOOK_RAW(sub_82224DD0) {
   if (Online()) {
-    REXLOG_INFO("--online: network error {} shown (from {:08X})", int32_t(ctx.r4.u32), ctx.lr);
+    REXLOG_INFO("--online: network error {} shown (from {:08X})", int32_t(ctx.r4.u32), uint32_t(ctx.lr));
   }
   __imp__sub_82224DD0(ctx, base);
 }

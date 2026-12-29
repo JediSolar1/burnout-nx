@@ -17,8 +17,9 @@ int socket_ioctl(SocketHandle handle, uint32_t cmd, uint8_t* arg) {
   return ioctlsocket(static_cast<SOCKET>(handle), cmd, reinterpret_cast<u_long*>(arg));
 }
 
+// Port 1034 (burnout-nx).
 uint32_t last_error_wsa() {
-  return uint32_t(WSAGetLastError());
+  return static_cast<uint32_t>(WSAGetLastError());
 }
 
 int socket_set_nonblocking(SocketHandle handle, bool on) {
@@ -28,14 +29,13 @@ int socket_set_nonblocking(SocketHandle handle, bool on) {
 
 int socket_bytes_waiting(SocketHandle handle) {
   u_long waiting = 0;
-  if (ioctlsocket(static_cast<SOCKET>(handle), FIONREAD, &waiting) != 0) return -1;
-  return int(waiting);
+  return ioctlsocket(static_cast<SOCKET>(handle), FIONREAD, &waiting) == 0 ? int(waiting) : -1;
 }
 
 bool socket_service_start() {
   static const bool ok = [] {
-    WSADATA wsa;
-    return WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+    WSADATA data;
+    return WSAStartup(MAKEWORD(2, 2), &data) == 0;
   }();
   return ok;
 }

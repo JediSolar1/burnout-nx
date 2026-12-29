@@ -1,0 +1,2 @@
+# The busy indirect call sites that neither the promotions nor the list without a cache names (tools/indirect_busy.py),
+# <function> <site>. burnout-nx: empty. The base's sites are another game's, and no census has been made here yet.

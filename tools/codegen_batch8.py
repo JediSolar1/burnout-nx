@@ -71,6 +71,9 @@ import re
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from named_functions import Copies  # noqa: E402
+
 # ---------------------------------------------------------------------------------------------------------------------------
 # The tree: every file read once, every edit works on the text in memory, the changed files written at the end
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -103,6 +106,7 @@ class Tree:
         self._orig = {}
         self._cur = {}
         self._journal = None
+        self._names = Copies(self.gen)  # the edits know a function by sub_<address>: a hot copy is in memory with the addresses, on disk with the names
 
     def hot(self, pattern):
         """The hot copies' files, in the order the batch's scripts walked them."""
@@ -115,6 +119,8 @@ class Tree:
         if path not in self._cur:
             with open(path, encoding='utf-8', newline='') as f:
                 s = f.read()
+            if os.path.basename(os.path.dirname(path)) == 'hot':
+                s = self._names.by_address(s.encode('utf-8')).decode('utf-8')
             self._orig[path] = s
             self._cur[path] = s
         return self._cur[path]
@@ -141,12 +147,16 @@ class Tree:
             self._cur[path] = old
         self._journal = None
 
+    def on_disk(self, path):
+        """The file's text as flush() writes it."""
+        return self._names.by_name(self.raw(path).encode('utf-8'))
+
     def flush(self):
         n = 0
         for path, s in self._cur.items():
             if s != self._orig[path]:
-                with open(path, 'w', encoding='utf-8', newline='') as f:
-                    f.write(s)
+                with open(path, 'wb') as f:
+                    f.write(self.on_disk(path))
                 n += 1
         return n
 
@@ -159,6 +169,25 @@ def pch_add(t, marker, block):
     if not s.endswith('\n'):
         s += '\n'
     t.put(t.pch, s + marker + '\n' + block.strip('\n') + '\n// end of ' + marker.lstrip('/ ') + '\n')
+
+
+# Port 987 (spacemarine-nx's pull request 4, BanhMi93P; reworked): REX_LOAD_UNALIGNED, which ideas 355, 358 and 359 write,
+# comes from tools/vec_unaligned_loads.py, which leaves it out when it is off (RENUT_VEC_UNALIGNED=0): Space Marine's build
+# then failed where idea 355 matched. The same definition here, when one of them wrote it and the pch lacks it: token for token
+# the same as that tool's (a second identical #define is no error and no warning), with its PC view-border handling
+# (rex::ppc::LoadBlockUnaligned), under #ifndef. RENUT_BATCH8_LOAD_UNALIGNED=0: not added, as before.
+_M_LU = "// batch 8: REX_LOAD_UNALIGNED (tools/vec_unaligned_loads.py's own, when that tool did not define it)"
+_B_LU = """#include <rex/ppc/vec_unaligned_loads.h>
+#ifndef REX_LOAD_UNALIGNED
+#define REX_LOAD_UNALIGNED(ea) REX_BSWAP128(rex::ppc::LoadBlockUnaligned(base, (u32)(ea)))
+#endif"""
+
+
+def need_load_unaligned(t, n):
+    # only when the pch has no definition: with tools/vec_unaligned_loads.py on (the base's default) the pch is unchanged
+    if n and os.environ.get('RENUT_BATCH8_LOAD_UNALIGNED', '1') != '0' and '#define REX_LOAD_UNALIGNED' not in t.text(t.pch):
+        pch_add(t, _M_LU, _B_LU)
+    return n
 
 
 def each_hot(t, pattern, fn):
@@ -1012,7 +1041,7 @@ def i355_lvsl_pair_unaligned_load(t):
             out[j] = '%ssimde_mm_store_si128((simde__m128i*)%s.u8, REX_LOAD_UNALIGNED(%s));  // was a vperm of lvx(%s), lvx(%s + %d) by lvsl(%s) (idea 355)' % (ind, vd, R, R, R, kval, R)
             k += 1
         return out, k
-    return each_hot_lines(t, '*.h', fn)
+    return need_load_unaligned(t, each_hot_lines(t, '*.h', fn))  # port 987
 
 
 # --- i356: the 16-byte reversal of a vector load as two permutes (no mask register) -----------------------------------------
@@ -1175,7 +1204,7 @@ def i358_unaligned_copy_loop(t):
                     out[j] = '%ssimde_mm_store_si128((simde__m128i*)%s.u8, REX_LOAD_UNALIGNED(%s.u32 - %d));  // was a vperm of the next two blocks by the lvsl of the loop head (idea 358)' % (ind, vd, rname, delta)
                     k += 1
         return out, k
-    return each_hot_lines(t, '*.h', fn)
+    return need_load_unaligned(t, each_hot_lines(t, '*.h', fn))  # port 987
 
 
 # --- i359: the vec3 load (lvlx A | vsldoi(lvrx A + 12, 4)) as one unaligned load -----------------------------------------------
@@ -1382,7 +1411,7 @@ def i359_vec3_load_unaligned(t):
     n = each_hot_lines(t, '*.h', fn)
     if n:
         pch_add(t, _M360, _B360)
-    return n
+    return need_load_unaligned(t, n)  # port 987: REX_VEC3_LOAD reads with REX_LOAD_UNALIGNED
 
 
 # --- i361 / i362: the variable halfword and byte shifts after the generator's own mask --------------------------------------
@@ -1493,6 +1522,17 @@ def i380_site_word_key_low(t):
     return n
 
 
+def sdk_anchor_on_a_page():
+    """Port 1041: does the sdk's definition of RexSiteAnchor (sdk/src/system/function_dispatcher.cpp) start on a page?"""
+    path = os.path.join(os.environ.get('REXSDK_DIR') or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'sdk'),
+                        'src', 'system', 'function_dispatcher.cpp')
+    try:
+        text = open(path, encoding='utf-8').read()
+    except OSError:
+        return False
+    return bool(re.search(r'__attribute__\(\([^;{]*\baligned\(4096\)[^;{]*\)\)\s*void RexSiteAnchor\(PPCContext& ctx, uint8_t\* base\) \{', text))
+
+
 @edit(381, 'i381_anchor_page', 'RexSiteAnchor on a page of its own, the function address by one adrp')
 def i381_anchor_page(t):
     """RexSiteAnchor on a page of its own and the function address made as `adrp page + offset` (one instruction) instead of
@@ -1509,8 +1549,10 @@ def i381_anchor_page(t):
     head, s, tail = sp
     anchor_old = '#if defined(REX_INDIRECT_SHARED)\n[[gnu::noinline, gnu::used]] inline void RexSiteAnchor(PPCContext& ctx, uint8_t* base) {'
     if anchor_old not in head:
-        log('i381: RexSiteAnchor not found in the pch, skipped')
-        return 0
+        # Port 1041: the pch only declares it; the program's one definition is the sdk's, which has to be on a page of its own.
+        if 'extern "C" __attribute__((visibility("hidden"))) void RexSiteAnchor(' not in head or not sdk_anchor_on_a_page():
+            log('i381: no page-aligned RexSiteAnchor in the pch or the sdk, skipped')
+            return 0
     head = head.replace(anchor_old, '#if defined(REX_INDIRECT_SHARED)\n[[gnu::noinline, gnu::used, gnu::aligned(4096)]] inline void RexSiteAnchor(PPCContext& ctx, uint8_t* base) {', 1)
     old = '[[gnu::always_inline]] static inline PPCFunc* rex_word_function_(uint64_t word) {'
     n = s.count('(intptr_t)&RexSiteAnchor +')
@@ -1868,6 +1910,8 @@ def _trail_pch(t):
     if 'rex_pf_trail2_' in s:
         return True
     a = '#define REX_PF_TRAIL(ea, site, ...) rex_pf_trail_(ctx, (u32)(ea) >> 6)\n'
+    if s.count(a) == 0:  # (port 1850: with rules on trial the entry has their mark; a visit on trial, `.., 1)`, is not merged)
+        a = a.replace(')\n', ' | REX_PF_TRIAL_(__VA_ARGS__))\n')
     b = '#define REX_PF_TRAIL(ea, site, ...) ((void)0)\n'
     if s.count(a) != 1 or s.count(b) != 1:
         return False
@@ -2205,7 +2249,7 @@ def _digest(t):
     h = hashlib.sha256()
     for p in [t.pch] + t.hot('*.h'):
         if os.path.isfile(p):
-            h.update(os.path.basename(p).encode() + b'\0' + t.raw(p).encode('utf-8') + b'\0')
+            h.update(os.path.basename(p).encode() + b'\0' + t.on_disk(p) + b'\0')
     return h.hexdigest()
 
 

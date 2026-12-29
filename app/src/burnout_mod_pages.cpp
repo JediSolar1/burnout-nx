@@ -33,7 +33,7 @@
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
 #include <rex/filesystem/mod_rules.h>
-#include <rex/filesystem/mods.h>
+#include <rex/filesystem/burnout_mods.h>
 #include <rex/logging.h>
 #include <rex/runtime.h>
 #include <rex/system/achievement_manager.h>
@@ -132,7 +132,11 @@ const char* const kConfigKeys[] = {"language", "frame_cap", "banjo_renut_render_
                                    // LSFG"): the rows ports 728-731 gave the game menu's Settings: anti-aliasing per
                                    // console mode (Off / SMAA / FXAA, in place of the SMAA row), the upscale filter
                                    // (Nearest / Bilinear / FSR Full / FSR Lite), frame generation and its network.
-                                   "renut_aa_handheld", "renut_aa_docked", "banjo_renut_upscale_filter",
+                                   "renut_aa_handheld", "renut_aa_docked",
+                                   // The base's port 1866: what adjusts TAA, one of the anti-aliasing choices.
+                                   "renut_taa_frames", "renut_taa_motion", "renut_taa_ghost_removal",
+                                   "renut_taa_flicker", "renut_taa_sharpness", "renut_taa_jitter", "renut_taa_objects",
+                                   "banjo_renut_upscale_filter",
                                    "renut_lsfg_mode", "renut_lsfg_performance",
                                    "msaa_level", "four_core_mode", "banjo_show_fps", "burnout_360_icons"};
 // The concept's names for them (upper case, as the game's menus).
@@ -145,6 +149,10 @@ const char* ConfigLabel(const std::string& key, const std::string& fallback) {
       {"banjo_renut_dynamic_resolution_docked", "DOCKED DYNAMIC RESOLUTION"}, {"ssasr_brightness", "BRIGHTNESS"},
       {"banjo_renut_smaa", "SMAA"}, {"msaa_level", "MSAA"}, {"four_core_mode", "4-CORE MODE"},
       {"renut_aa_handheld", "HANDHELD ANTI-ALIASING"}, {"renut_aa_docked", "DOCKED ANTI-ALIASING"},
+      {"renut_taa_frames", "TAA FRAMES BLENDED"}, {"renut_taa_motion", "TAA CLEARNESS IN MOTION"},
+      {"renut_taa_ghost_removal", "TAA GHOST REMOVAL"}, {"renut_taa_flicker", "TAA FLICKER REDUCTION"},
+      {"renut_taa_sharpness", "TAA SHARPNESS"}, {"renut_taa_jitter", "TAA PIXEL SHIFT"},
+      {"renut_taa_objects", "TAA MOVING OBJECTS"},
       {"banjo_renut_upscale_filter", "UPSCALE FILTER"}, {"renut_lsfg_mode", "FRAME GENERATION (LSFG)"},
       {"renut_lsfg_performance", "FRAME GENERATION MODEL"},
       {"banjo_show_fps", "FPS COUNTER"}, {"burnout_360_icons", "360 ICONS"}};
@@ -179,13 +187,32 @@ const ConfigInfo* FindConfigInfo(const std::string& key) {
        "Lets the 3D picture change size on the TV, always near full size.",
        "On is sharper but slower than the fixed 1280x720.", "false", "true", "false"},
       {"ssasr_brightness", "Makes the picture darker or brighter. 0 is the game's own look.", "No effect.", "", "", "0"},
-      {"renut_aa_handheld", "Smooths jagged edges in handheld mode.",
-       "SMAA costs the most, FXAA costs less, Off is free.", "Off", "SMAA", "SMAA"},
-      {"renut_aa_docked", "Smooths jagged edges on the TV.", "SMAA costs the most, FXAA costs less, Off is free.", "Off",
-       "SMAA", "SMAA"},
+      {"renut_aa_handheld",
+       "Smooths jagged edges in handheld mode. CMAA2 smooths only clear edges, so small text stays sharp. TAA blends "
+       "several frames for the calmest picture.",
+       "Off is free. FXAA is the cheapest of the others.", "Off", "SMAA", "SMAA"},
+      {"renut_aa_docked",
+       "Smooths jagged edges on the TV. CMAA2 smooths only clear edges, so small text stays sharp. TAA blends several "
+       "frames for the calmest picture.",
+       "Off is free. FXAA is the cheapest of the others.", "Off", "SMAA", "SMAA"},
+      {"renut_taa_frames", "How many frames TAA blends. More is steadier, fewer smears less. Only used with TAA.",
+       "No effect.", "", "", "8"},
+      {"renut_taa_motion", "How quickly TAA renews the picture where it moves. Higher is clearer, lower is smoother.",
+       "No effect.", "", "", "80"},
+      {"renut_taa_ghost_removal", "Higher leaves no trails behind moving things. Lower keeps fine detail smoother.",
+       "No effect.", "", "", "70"},
+      {"renut_taa_flicker", "Keeps thin lines from flickering where nothing moves. Only used with TAA.", "No effect.",
+       "", "", "50"},
+      {"renut_taa_sharpness", "Sharpens the picture after TAA, which softens it a little. 0 is none.",
+       "Almost no effect.", "", "", "40"},
+      {"renut_taa_jitter", "The tiny shift that lets TAA smooth edges. Lower it only if something trembles.",
+       "No effect.", "", "100", "100"},
+      {"renut_taa_objects", "TAA also follows cars and other things that move by themselves.",
+       "Off is a little cheaper, but they can leave a short trail.", "false", "true", "true"},
       {"banjo_renut_smaa", "Smooths jagged edges.", "On costs a little speed.", "false", "true", "true"},
       {"banjo_renut_upscale_filter", "How a small 3D picture is stretched to fill the screen.",
-       "Only matters when the resolution is lower than the screen. FSR Full costs the most.", "3", "2", "0"},
+       "Only matters when the resolution is lower than the screen. FSR 3.1 also smooths edges, in place of MSAA and the "
+       "anti-aliasing above, and costs the most.", "3", "2", "0"},
       {"renut_lsfg_mode",
        "Adds generated frames between the real ones, so motion looks smoother. Needs files from your own copy of "
        "Lossless Scaling.",

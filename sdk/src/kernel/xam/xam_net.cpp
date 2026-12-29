@@ -250,6 +250,7 @@ u32 NetDll_XNetRandom_entry(u32 caller, mapped_void buffer_ptr, u32 length) {
   // For now, constant values.
   // This makes replicating things easier.
   std::memset(buffer_ptr, 0xBB, length);
+  rex::memory::MarkExportWrite(buffer_ptr.host_address(), length);  // port 1737
 
   return 0;
 }
@@ -373,6 +374,7 @@ int ReceiveInto(XSocket* socket, uint32_t buffer, uint32_t length, uint32_t from
   const int got = socket->RecvFrom(REX_KERNEL_MEMORY()->TranslateVirtual<uint8_t*>(buffer), length, 0, &native_from,
                                    &native_length);
   if (got < 0) return -1;
+  rex::memory::MarkExportWrite(REX_KERNEL_MEMORY()->TranslateVirtual<uint8_t*>(buffer), size_t(got));  // port 1737
   if (from) {
     auto* out = REX_KERNEL_MEMORY()->TranslateVirtual<XSOCKADDR_IN*>(from);
     out->sin_family = native_from.sin_family;
@@ -1464,6 +1466,7 @@ u32 NetDll_recv_entry(u32 caller, u32 socket_handle, mapped_void buf_ptr, u32 bu
   }
 
   const int received = socket->Recv(buf_ptr, buf_len, flags);
+  if (received > 0) rex::memory::MarkExportWrite(buf_ptr.host_address(), size_t(received));  // port 1737
   if (received < 0) XThread::SetLastError(socket->offline() ? socket->last_error() : rex::net::last_error_wsa());
   return received;
 }
@@ -1484,6 +1487,7 @@ u32 NetDll_recvfrom_entry(u32 caller, u32 socket_handle, mapped_void buf_ptr, u3
   uint32_t native_fromlen = fromlen_ptr ? fromlen_ptr.value() : 0;
   int ret =
       socket->RecvFrom(buf_ptr, buf_len, flags, &native_from, fromlen_ptr ? &native_fromlen : 0);
+  if (ret > 0) rex::memory::MarkExportWrite(buf_ptr.host_address(), size_t(ret));  // port 1737
 
   if (from_ptr) {
     from_ptr->sin_family = native_from.sin_family;
