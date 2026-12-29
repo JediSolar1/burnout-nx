@@ -1108,4 +1108,22 @@ player's files while the game runs. How the game's menus move, and where the ran
   by a fixed 1/60 s a drawn frame, in single player as in split screen; the fix does not touch that.
 - Switch guard build of `9fd90408` in the emulator, 480 s to a Traffic Attack: 1,714,092 calls compared, 0 differences, 5 differed once and
   not when repeated; 11,044,757 stack forwards checked, 0 differences; 0 errors; the pictures are right. Split screen was not in it.
-- The fixed build is packed as a local test package. Not measured on a console yet.
+- The fixed build is packed as a local test package.
+- **Measured on the console the same afternoon** (V1, docked, CPU 1020, GPU 768, memory 1600 MHz; both cars driven by the agent mod's AI; the
+  game's clock at 0x82AB6FA4 read every 3 s over the network for about 60 s of the event):
+
+  | Build | Event | Cores | Frame rate | Game time to real time |
+  | --- | --- | --- | --- | --- |
+  | PR-0.2.0 (PGO), no fix | Road Rage | 3 | 28 to 39 | 1.065 (0.83 to 1.37 between readings) |
+  | PR-0.2.0 (PGO), no fix | race | 3 | 31 to 35 | 1.120 (0.95 to 1.39) |
+  | `9fd90408` (no PGO) | Road Rage | 3 | 20 to 29 | 1.000 |
+  | `9fd90408` (no PGO), 360 lines | race | 3 | 30 to 40 | 0.997 |
+  | `9fd90408` (no PGO), 360 lines | race | 4 | 29 to 42 | 1.003 |
+
+  The two builds differ in speed, so the table says nothing about frame rates; the last column is the point. No console run with the fix
+  reached 60 fps in split screen, so that case rests on the PC runs. The four-core run kept its network link this time.
+- Driving trap: the console's virtual controller had stopped working (neither HOME nor B arrived) after two real controllers had been used.
+  `detachController` followed by a wait of 3 s brought it back, as player 2; the agent mod's player 2 then has to lead the menus.
+- LOCALHOST refuses to stop while a room is open on it, with its message, and stays up (PC).
+- **The update popup showed the game's own main menu through itself** (its rows over the ticker, its prompts over the game's). It now counts as a
+  page that covers the menus (`updater::Covering`), so they are not drawn under it. Seen right on the PC.

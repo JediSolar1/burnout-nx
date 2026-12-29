@@ -53,6 +53,7 @@
 #include <rex/kernel/xam/online_provider.h>  // MP-B 0.3.2 (the test script's B)
 #include "mp/mp_online.h"  // MP-B 0.3.2: OnlineMenuReady (the online main menu movie is not drawn)
 #include "game_menu.h"
+#include "updater/updater.h"  // Covering
 
 REXCVAR_DEFINE_BOOL(burnout_360_icons, true, "Burnout/Menus",
                     "The menus' prompts show the Xbox 360's buttons. false: the Switch button that presses each one now. "
@@ -1647,7 +1648,7 @@ REX_HOOK_RAW(sub_82426FC0) {
   // main menu stands for the game's (the login done, the game's online main menu its screen), the game's own menu
   // movie for that screen is not drawn, whether the port's page is up or one of the game's message boxes is (QUICK
   // MATCH's questions): the first menu over the background movie is the screen's own; the boxes are later ones.
-  const bool page_covers = burnout::mod_pages::Covering() || blur::GameMenuCoveringGame();
+  const bool page_covers = burnout::mod_pages::Covering() || blur::GameMenuCoveringGame() || burnout::updater::Covering();
   const bool hide_main = !page_covers && burnout::mp::OnlineMenuReady() && mp::CurrentScreen() == mp::kScreenOnlineMain;
   if (!page_covers && !hide_main) {
     was_covering = false;

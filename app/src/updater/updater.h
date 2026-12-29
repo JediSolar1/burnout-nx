@@ -37,6 +37,7 @@ struct OfferInfo {
 Phase CurrentPhase();
 bool GetOffer(OfferInfo* out);
 float Progress();         // 0..1 while downloading
+bool Covering();          // the popup is up: the game's menus under it are not drawn (burnout_menu_patch.cpp)
 std::string Message();    // the failure's reason, or the preview's note
 // The player's choices (UI thread).
 void Install(bool keep_backup);  // A (false), Y (true)

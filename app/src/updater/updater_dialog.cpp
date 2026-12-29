@@ -17,6 +17,7 @@
 #include "updater_popup.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -39,6 +40,8 @@
 
 namespace burnout::updater {
 namespace {
+
+std::atomic<bool> g_covering{false};
 
 enum class Key { kA, kB, kX, kY };
 ImGuiKey KeyFor(Key k) {
@@ -105,6 +108,7 @@ class UpdaterDialog final : public rex::ui::ImGuiDialog {
       if (now - quiet_since_ < 1.0) return;  // the main menu settled for a second
       if (!GetOffer(&info_)) return;
       ui_ = Ui::kArming;
+      g_covering = true;
       shown_at_ = now;
       row_ = 0;
       burnout::controls_page::LoadArt(immediate_drawer_ ? immediate_drawer_() : nullptr);  // the prompts' symbols
@@ -140,6 +144,7 @@ class UpdaterDialog final : public rex::ui::ImGuiDialog {
     const Phase now_phase = CurrentPhase();
     if (now_phase == Phase::kClosed) {
       ui_ = Ui::kClosing;
+      g_covering = false;
       return;
     }
     float menu_size = 0.0f;
@@ -177,6 +182,8 @@ class UpdaterDialog final : public rex::ui::ImGuiDialog {
 };
 
 }  // namespace
+
+bool Covering() { return g_covering.load(std::memory_order_relaxed); }
 
 void RegisterDialog(rex::ui::ImGuiDrawer* drawer, std::function<rex::ui::ImmediateDrawer*()> immediate_drawer) {
   drawer->AddDialog(new UpdaterDialog(drawer, std::move(immediate_drawer)));
