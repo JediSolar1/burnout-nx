@@ -497,11 +497,6 @@ std::vector<std::string> SettingText(int row) {
 namespace ms = burnout::menu_style;
 bool g_styled = false;
 std::vector<float> g_prompt_starts;  // of the prompts last drawn
-struct {
-  std::string page;
-  double start = 0.0;
-  ms::Glide row, side;
-} g_move;
 
 std::string Upper(std::string text) {
   for (char& ch : text) ch = char(std::toupper(uint8_t(ch)));
@@ -517,12 +512,9 @@ int TapTab(const Canvas& c) {  // -1: none, 0 and 1 a layout, 2 the other one
 }
 
 ms::Page BeginPage(const Canvas& c, const char* subtitle, float dim, const std::vector<ms::Prompt>& prompts) {
-  const double now = ImGui::GetTime();
-  if (g_move.page != subtitle || now < g_move.start) g_move = {}, g_move.page = subtitle, g_move.start = now;
   ms::Page p(c.dl, ImGui::GetIO().DisplaySize);
   p.Backdrop(dim);
-  const float t = float(std::clamp((now - g_move.start) / 0.25, 0.0, 1.0));
-  p.Title("CONTROLS", subtitle, 1.0f - (1.0f - t) * (1.0f - t));
+  p.Title("CONTROLS", subtitle);
   for (int i = 0; i < 2; ++i) {
     const bool on = s.pro == (i == 1);
     const float x = i ? 1050.0f : 848.0f;
@@ -653,8 +645,7 @@ void SettingsStyled(const Canvas& c, const ms::Page& p, bool active) {
   const float w = 562;
   if (s.focus < kSettingCount) {
     const ImVec2 at = StyledSettingAt(s.focus);
-    const double t = ImGui::GetTime();
-    p.Selected(g_move.side.Step(at.x + w / 2, t), g_move.row.Step(at.y, t), w + 24, 28);
+    p.Selected(at.x + w / 2, at.y, w + 24, 28);
   }
   for (int row = 0; row < kSettingCount; ++row) {
     const ImVec2 at = StyledSettingAt(row);
@@ -701,7 +692,7 @@ void ListStyled(const Canvas& c, const ms::Page& p, bool active) {
   const int above = chosen && rows[size_t(chosen - 1)].action < 0 ? chosen - 1 : chosen;  // with its heading
   first = std::clamp(std::clamp(first, chosen - kVisible + 1, above), 0, std::max(0, int(rows.size()) - kVisible));
   s.list_scroll = float(first);
-  if (s.focus >= kSettingCount) p.Selected(g_move.side.Step(400, ImGui::GetTime()), g_move.row.Step(kTop + 41 + float(chosen - first) * kStep, ImGui::GetTime()), 700, kStep);
+  if (s.focus >= kSettingCount) p.Selected(400, kTop + 41 + float(chosen - first) * kStep, 700, kStep);
   for (int i = first; i < int(rows.size()) && i < first + kVisible; ++i) {
     const ListRow& r = rows[size_t(i)];
     const float y = kTop + 41 + float(i - first) * kStep;
@@ -730,7 +721,7 @@ void ListStyled(const Canvas& c, const ms::Page& p, bool active) {
 // What a button does in a race, on a map.
 std::string DoesNow(const ctl::ButtonMap& map, uint64_t button) {
   for (const Action& a : kActions)
-    if (BoundTo(map, a) & button) return Upper(a.name);
+    if (BoundTo(map, a) & button) return Upper(std::string(a.name).substr(0, std::string_view(a.name).find(" /")));
   return "NOTHING";
 }
 void DetailsStyled(const Canvas& c, const ms::Page& p) {

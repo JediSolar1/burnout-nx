@@ -7,10 +7,12 @@
 // is one log line and nothing on screen. Nothing is downloaded or written until the player presses A or Y.
 #pragma once
 
+#include <functional>
 #include <string>
 
 namespace rex::ui {
 class ImGuiDrawer;
+class ImmediateDrawer;
 }
 
 namespace burnout::updater {
@@ -46,6 +48,6 @@ void Dismiss();                  // B on the failure or the preview's note
 void RestartNow();
 
 // From RenutApp::OnCreateDialogs.
-void RegisterDialog(rex::ui::ImGuiDrawer* drawer);
+void RegisterDialog(rex::ui::ImGuiDrawer* drawer, std::function<rex::ui::ImmediateDrawer*()> immediate_drawer);
 
 }  // namespace burnout::updater

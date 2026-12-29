@@ -692,3 +692,20 @@ the table of script functions the handler stands before its name, not after it. 
 Confirmed on the current revision in the PC build with two player files: one read 10 with 409 stars while the game
 showed DOMINATOR, the other 1 with 10 stars while it showed HARMLESS. Before a player file is loaded the word is 1.
 Not seen: rank 11 (Elite). The menus show no badge for it.
+
+## How the game's own menus move (2026-12-29, measured)
+
+Reproduced on the PC build (Renut, Vulkan) by filming the game's window at about 57 pictures a second: main menu, Driver
+Details, Settings and World Tour.
+
+- A new row is chosen from one frame to the next: the yellow lines do not slide and the text does not grow.
+- A new screen replaces the old one from one frame to the next, its title and tread strip with it. The prompts' icons
+  follow one or two frames later.
+- A sideways row of pictures slides (World Tour's rank badges): about 0.25 s, slowing down.
+- Help longer than its strip stands for about a second, then scrolls at about 67 units a second (of 1280), leaves at the
+  left and comes in again from the right edge.
+- The top star of the rank badge glints every 6.6 s: about 0.9 s up, 1.2 s down.
+
+The port's pages do the same (`burnout_menu_style.cpp`). A page's art is read before the page covers the game's menu:
+read after it, 74 ms of the bare background movie showed on the PC. The art is freed once a race is up and read again
+when a page is opened from the pause menu.

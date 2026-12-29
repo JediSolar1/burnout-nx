@@ -35,6 +35,7 @@ constexpr ImU32 kOrange = IM_COL32(0xF0, 0xA4, 0x28, 255), kWhite = IM_COL32_WHI
 // Loads the art once; false while there is none (a file missing or of another version): the pages then keep their plain look.
 bool Load(rex::ui::ImmediateDrawer* drawer);
 // Gives the art's memory back. Only when no page has been drawn for some frames (the GPU may still read it).
+bool Loaded();
 void Release();
 
 // A picture of an achievement (RGBA) as a texture to put on the folder's paper: cut out of its black tile, `on` with the
@@ -71,11 +72,13 @@ struct Page {
   float Width(const std::string& text, float cap) const;
   // `y` is the top of the capitals, `cap` their height. Returns the width it took.
   float Text(const std::string& text, float x, float y, float cap, const TextStyle& o = {}) const;
+  // One centred line of help; longer than `w`, it stands for a second and then scrolls through, as the game's own does.
+  void Ticker(const std::string& text, float cx, float y, float cap, float w) const;
   std::vector<std::string> Wrap(const std::string& text, float cap, float w) const;
   float Paragraph(const std::string& text, float x, float y, float cap, float w, const TextStyle& o = {}, size_t max_lines = 99) const;
 
   void Backdrop(float dim) const;                       // darkens what is behind and draws the dirty edge
-  void Title(const std::string& title, const std::string& subtitle, float in = 1.0f) const;  // in: 0 to 1, sliding in
+  void Title(const std::string& title, const std::string& subtitle) const;
   // Returns where each prompt starts, and the end of the last one: for a tap.
   std::vector<float> Prompts(const std::vector<Prompt>& prompts, float y = 640, float right = 1100) const;
   void Selected(float cx, float cy, float w, float h) const;    // the chosen row's strip with its two yellow lines
@@ -90,6 +93,13 @@ struct Page {
   void Board(float x, float y, float w, float h, float degrees) const;  // the popups' torn black board
   // A taped polaroid, `w` wide and high: a cover (none: a plain stand-in) and a line of ink under it.
   void Polaroid(ImTextureID cover, const std::string& caption, float x, float y, float w, float degrees) const;
+  // On a turned board: a place on it (from its top left corner), a line of text and a yellow line there.
+  struct Tilted {
+    float x, y, w, h, degrees;
+    ImVec2 At(float bx, float by) const;
+  };
+  void BoardText(const Tilted& b, const std::string& text, float bx, float by, float cap, TextStyle o = {}) const;
+  void BoardLine(const Tilted& b, float by, float w) const;
   void Photo(Art photo, float x, float y, float w, float h) const;  // one of the game's crash photos in a white frame
   float Button(const char* xbox_name, float x, float y, float h) const;
 
@@ -105,11 +115,11 @@ struct Page {
   void Pair(Art l, Art r, ImVec4 pl, ImVec4 pr, float x, float y, float w, float h, ImU32 tint) const;
 };
 
-// A place that glides: the selection's lines follow the chosen row, screens slide in.
+// A place that glides: a sideways row of pictures, as the game's rank badges (a quarter of a second, slowing down).
 struct Glide {
   float at = 0, from = 0, to = 0;
   double start = -1;
-  float Step(float target, double now, double seconds = 0.12);
+  float Step(float target, double now, double seconds = 0.25);
 };
 
 }  // namespace burnout::menu_style

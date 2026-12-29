@@ -47,6 +47,7 @@
 #include "burnout_achievement_categories.h"
 #include "burnout_menu_patch.h"
 #include "burnout_menu_style.h"
+#include "updater/updater_popup.h"
 #include "game_menu.h"
 #include "mp/mp_online.h"
 #include <rex/kernel/xam/online_provider.h>
@@ -936,12 +937,8 @@ void DrawOptions(const StyledArgs& a) {
 // ---- 2026-12-29 (0.2.0): the same four layouts in the game's own look (burnout_menu_style.h; the owner's pictures of
 // 2026-12-28), on a 1280 x 720 page. The functions above stay for a game whose art is not the one expected.
 bool g_style = false;    // the art is there
-struct Motion {          // the chosen row's lines glide from row to row; a new page starts anew
-  std::string page;
-  double start = 0.0;
-  ms::Glide y;
-};
-Motion g_motion;
+// The movement is the game's own, measured frame by frame on the PC build (docs/burnout-notes.md): a new row or screen is
+// there at once, only a sideways row of pictures slides, long help scrolls, and a star of the rank badge glints.
 
 ms::Prompt PromptOf(const char* button, const std::string& action) {
   std::string text;  // the pages' words are in capitals; the game's own prompts are not
@@ -968,16 +965,9 @@ ms::Page BeginStyled(const StyledArgs& a, float dim, float prompt_y) {
   std::string title = v.title.empty() ? a.title : v.title, sub = v.subtitle.empty() ? a.subtitle : v.subtitle;
   if (sub.size() > 2 && sub.front() == '[') sub = sub.substr(1, sub.size() - 2);
   if (v.style == BNX_PAGE_STYLE_TABLE && !v.heading_text.empty()) sub = v.heading_text;
-  const double now = ImGui::GetTime();
-  if (g_motion.page != title + sub || now - g_motion.start < 0) {
-    g_motion = {};
-    g_motion.page = title + sub;
-    g_motion.start = now;
-  }
   ms::Page p(a.dl, ImVec2(a.W, a.H));
   p.Backdrop(dim);
-  const float t = float(std::clamp((now - g_motion.start) / 0.25, 0.0, 1.0));
-  p.Title(title, sub, 1.0f - (1.0f - t) * (1.0f - t));
+  p.Title(title, sub);
   if (!v.badge[0].empty()) p.Rank(v.badge[0], v.badge[1], v.badge[2], PlayerRank());
   std::vector<ms::Prompt> prompts;
   if (a.prompts) {
@@ -992,9 +982,6 @@ ms::Page BeginStyled(const StyledArgs& a, float dim, float prompt_y) {
   return p;
 }
 
-void SelectedAt(const ms::Page& p, float cx, float y, float w, float h) {
-  p.Selected(cx, g_motion.y.Step(y, ImGui::GetTime()), w, h);
-}
 bool WheelOf(uint32_t flags, ms::Art* wheel) {
   if (flags & BNX_ROW_GOOD) *wheel = ms::kWheelGold;
   else if (flags & BNX_ROW_WARN) *wheel = ms::kWheelSilver;
@@ -1012,10 +999,8 @@ void ScrollBar(const ms::Page& p, float x, float y, float h, int first, int visi
 }
 void HelpStrip(const ms::Page& p, const std::string& help, float cy, float w) {
   if (help.empty()) return;
-  const size_t lines = p.Wrap(help, 16, w - 120).size();
-  p.Brush(640, cy, w, lines > 1 ? 56.0f : 36.0f, ms::kGold, 0.8f);
-  if (lines > 1) p.Paragraph(help, 640, cy - 20, 15, w - 120, {.align = ms::Align::kCentre}, 2);
-  else p.Text(help, 640, cy - 8, 16, {.align = ms::Align::kCentre, .max_w = w - 120});
+  p.Brush(640, cy, w, 36, ms::kGold, 0.8f);
+  p.Ticker(help, 640, cy - 8, 16, w - 120);
 }
 
 // The details at the right: a heading between two lines, the text, the rows (a wheel each where they have one), and the
@@ -1097,7 +1082,7 @@ void DrawBrowserStyled(const StyledArgs& a) {
   int first = StyledScroll(a.scroll, a.row, rows, visible);
   if (first > 0 && (v.rows[size_t(first - 1)].flags & BNX_ROW_HEADING) && a.row < first + visible - 1) --first;
   const float step = 43, top = 204;
-  if (a.row >= first && a.row < first + visible) SelectedAt(p, 382, top + float(a.row - first) * step, 660, 44);
+  if (a.row >= first && a.row < first + visible) p.Selected(382, top + float(a.row - first) * step, 660, 44);
   for (int i = first; i < rows && i < first + visible; ++i) {
     const PluginRow& r = v.rows[size_t(i)];
     const float y = top + float(i - first) * step;
@@ -1148,7 +1133,7 @@ void DrawMenuStyled(const StyledArgs& a) {
   const float cx = side ? 350.0f : 640.0f, w = side ? 480.0f : 520.0f, top = side ? 226.0f : 238.0f;
   const float room = side ? 380.0f : 320.0f, step = std::min(51.0f, room / float(std::max(1, rows)));
   const auto at = [&](int i) { return top + float(i) * step + (i > a.row ? 8.0f : 0.0f) + (i >= a.row && i ? 8.0f : 0.0f); };
-  SelectedAt(p, cx, at(a.row), w + 120, std::min(58.0f, step + 12));
+  p.Selected(cx, at(a.row), w + 120, std::min(58.0f, step + 12));
   for (int i = 0; i < rows; ++i) {
     const PluginRow& r = v.rows[size_t(i)];
     const bool chosen = i == a.row, dim = (r.flags & BNX_ROW_DIM) != 0;
@@ -1181,7 +1166,7 @@ void DrawTableStyled(const StyledArgs& a) {
   }
   const int visible = 4, count = rows - first_row;
   const int first = first_row + StyledScroll(a.scroll, std::max(0, a.row - first_row), count, visible);
-  if (a.row >= first) SelectedAt(p, 640, 276 + float(a.row - first) * 68, 1130, 64);
+  if (a.row >= first) p.Selected(640, 276 + float(a.row - first) * 68, 1130, 64);
   for (int i = first; i < rows && i < first + visible; ++i) {
     const PluginRow& r = v.rows[size_t(i)];
     const float y = 276 + float(i - first) * 68;
@@ -1216,7 +1201,7 @@ void DrawOptionsStyled(const StyledArgs& a) {
   int first = StyledScroll(a.scroll, a.row, rows, visible);
   if (first > 0 && (v.rows[size_t(first - 1)].flags & BNX_ROW_HEADING) && a.row < first + visible - 1) --first;
   const auto at = [&](int i) { return top + float(i - first) * step; };
-  if (a.row >= first && a.row < first + visible) SelectedAt(p, 374, at(a.row), 660, step + 5);
+  if (a.row >= first && a.row < first + visible) p.Selected(374, at(a.row), 660, step + 5);
   for (int i = first; i < rows && i < first + visible; ++i) {
     const PluginRow& r = v.rows[size_t(i)];
     const float y = at(i);
@@ -1284,23 +1269,10 @@ void DrawNoticeStyled(const StyledArgs& a) {
   const float h = plain ? std::max(210.0f, float(text.size()) * line + 100) : 296.0f;
   const float x = 640 - w / 2, y = plain ? 222.0f : 190.0f, degrees = plain ? -2.0f : -1.6f;
   p.Board(x, y, w, h, degrees);
-  const float r = degrees * 0.01745329f, cs = std::cos(r), sn = std::sin(r);
-  const auto turned = [&](float bx, float by) {  // a place on the board, from its top left corner
-    bx -= w / 2, by -= h / 2;
-    return ImVec2(x + w / 2 + bx * cs - by * sn, y + h / 2 + bx * sn + by * cs);
-  };
-  const auto put = [&](const std::string& s, float bx, float by, float size, ms::TextStyle o) {
-    float tw = p.Width(s, size);
-    if (o.max_w > 0 && tw > o.max_w) by += size * (1 - o.max_w / tw) / 2, size *= o.max_w / tw, tw = o.max_w;
-    if (o.align == ms::Align::kCentre) bx -= tw / 2;
-    if (o.align == ms::Align::kRight) bx -= tw;
-    const ImVec2 at = turned(bx, by + size);
-    p.Text(s, at.x, at.y - size, size, {.colour = o.colour, .degrees = degrees});
-  };
-  const auto rule = [&](float by) {
-    const ImVec2 at = turned(w / 2, by);
-    p.Image(ms::kLine, at.x - 280, at.y - 4, 560, 8, {.degrees = degrees});
-  };
+  const ms::Page::Tilted board{x, y, w, h, degrees};
+  const auto turned = [&](float bx, float by) { return board.At(bx, by); };
+  const auto put = [&](const std::string& s, float bx, float by, float size, const ms::TextStyle& o) { p.BoardText(board, s, bx, by, size, o); };
+  const auto rule = [&](float by) { p.BoardLine(board, by, 560); };
   float by = plain ? h / 2 - (float(text.size()) * line - (line - cap)) / 2 : 30.0f;
   for (const std::string& s : text) put(s, w / 2, by, cap, {.align = ms::Align::kCentre}), by += line;
   if (!plain) {
@@ -1370,7 +1342,7 @@ void DrawClipsStyled(const StyledArgs& a) {
   const int rows = int(v.rows.size()), visible = std::min(rows, 6);
   const float step = std::min(52.0f, 250.0f / float(std::max(1, visible)));
   const int first = StyledScroll(a.scroll, a.row, rows, visible);
-  if (a.row >= first && a.row < first + visible) SelectedAt(p, 340, 384 + float(a.row - first) * step, 600, step - 2);
+  if (a.row >= first && a.row < first + visible) p.Selected(340, 384 + float(a.row - first) * step, 600, step - 2);
   for (int i = first; i < first + visible; ++i) {
     const PluginRow& r = v.rows[size_t(i)];
     const float y = 384 + float(i - first) * step;
@@ -1414,7 +1386,7 @@ void DrawJukeboxStyled(StyledArgs a) {
   p.YellowLine(376, 214, 640);
   const int visible = 8, first = StyledScroll(a.scroll, a.row < songs ? a.row : *a.scroll, songs, visible);
   const auto foot = [&](int i) { return 572 + float(i - songs) * 38; };
-  if (rows) SelectedAt(p, 376, a.row < songs ? 244 + float(a.row - first) * 41 : foot(a.row), 660, 44);
+  if (rows) p.Selected(376, a.row < songs ? 244 + float(a.row - first) * 41 : foot(a.row), 660, 44);
   if (!songs) p.Text(v.empty_text, 376, 380, 18, {.colour = ms::kGrey, .align = ms::Align::kCentre, .max_w = 560});
   for (int i = first; i < songs && i < first + visible; ++i) {
     const PluginRow& r = v.rows[size_t(i)];
@@ -1657,6 +1629,7 @@ struct ModPagesDialog::State {
   // The OPTIONS menu (Page::kOptions): opened by the online menus, B comes back to them.
   std::vector<std::pair<std::string, std::string>> hub_details[5];  // by Item::kind: what is inside, read once an opening
   int hub_read = -1;                                               // the opening they were read in
+  int test_update = 0;  // the PC's test pictures of the update popup: 1 + its Phase
   bool hub = false, hub_online = false, hub_return = false;
   std::string hub_badge[3];
   int hub_row = 0;
@@ -1684,6 +1657,7 @@ bool ModPagesDialog::WantsFrame() const {
   if ((burnout::menu_patch::FrontEndShown() && !s_->main_menu_reached) || burnout::mp::ClipsScreenUp() ||
       burnout::mp::OnlineMenuReady())
     return true;
+  if (ms::Loaded() && !burnout::menu_patch::FrontEndShown()) return true;  // (one frame: a race has no use for the menu art)
   if (burnout::menu_patch::CurrentScreen() != s_->last_screen) return true;  // (one frame: the screen's change is noted)
   return !s_->test_opened && !REXCVAR_GET(mod_pages_test_open).empty();  // (test runs: until the page was opened)
 }
@@ -1701,7 +1675,10 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     else if (test == "controls") Open(Page::kControls, From::kDriverDetails);
     else if (test == "options") s.hub = s.hub_online = true, Open(Page::kOptions, From::kDriverDetails);
     else if (test == "clips") burnout::mp::SetPageMode(1), OpenPlugin("multiplayer", "", From::kDriverDetails);
-    else if (test == "notice" || test.rfind("sample", 0) == 0) ShowNotice("ONLINE", "Multiplayer is not currently supported for this build.");
+    else if (test == "notice" || test.rfind("sample", 0) == 0) {
+      ShowNotice("ONLINE", "Multiplayer is not currently supported for this build.");
+      if (test.starts_with("sample_update")) s.test_update = 1 + std::atoi(test.c_str() + 13);
+    }
     else if (!test.empty()) OpenPlugin(test, test, From::kDriverDetails);
   }
   // MP-B 0.3.1 (emulator run emu_mpb031_b): IsOpen() is the request OR the open flag, and the request was taken
@@ -1764,6 +1741,8 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
                                      : s.page == Page::kConfig ? "CONFIGURATION (" + std::to_string(s.cfg.size()) + " rows)"
                                                                : std::string("MODS"));
   }
+  // Read before the page covers the game's menu: that one stays on screen for as long as it takes.
+  if (s.phase == State::Phase::kOpening) ms::Load(immediate_drawer_ ? immediate_drawer_() : nullptr);
   g_covering.store(s.phase == State::Phase::kOpening || s.phase == State::Phase::kOpen);
   {
     // MP-B 0.3.0 (owner, 2026-12-09): "PORT CREDITS:JediSolar1 (Github)" at the top left from the start screen through
@@ -1835,7 +1814,14 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       }
     }
   }
-  if (s.phase == State::Phase::kClosed) return;
+  if (s.phase == State::Phase::kClosed) {
+    if (ms::Loaded() && !burnout::menu_patch::FrontEndShown()) {  // read again if a page is opened from the pause menu
+      ms::Release();
+      s.ach_stickers.clear();
+      REXLOG_INFO("[pages] the menu art is freed for the race");
+    }
+    return;
+  }
 #if !REX_PLATFORM_SWITCH
   FeedTestPad(io);
 #endif
@@ -1993,6 +1979,19 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
   if (s.page == Page::kNotice) {
     // ---- MP-B 0.3.4: a message of the port's own with OK (ShowNotice): A or B closes it ----
     if (open && (Pressed(confirm, ImGuiKey_Enter, false) || Pressed(back, ImGuiKey_Escape, false))) s.phase = State::Phase::kClosing;
+#if !REX_PLATFORM_SWITCH
+    if (s.test_update && g_style) {
+      burnout::updater::PopupView popup;
+      popup.phase = burnout::updater::Phase(s.test_update - 1);
+      popup.info = {"0.1.1", "0.2.0", "v0.2.0"};
+      popup.progress = 0.62f;
+      popup.message = "The download was interrupted. Check the internet connection and try again.";
+      popup.row = 1;
+      burnout::updater::DrawPopupStyled(dl, W, H, popup);
+      ImGui::End();
+      return;
+    }
+#endif
     PluginView box;
     box.style = g_style ? BNX_PAGE_STYLE_NOTICE : BNX_PAGE_STYLE_MENU;
     if (g_style) box.subtitle = "[NOTICE]";
@@ -2973,13 +2972,19 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       p.Text(std::to_string(got_g) + "G EARNED", 1006, 402, 14, {.colour = kPaperDim, .align = ms::Align::kCentre, .outline = false});
       p.Fill(96, 470, 1080, 1.6f, IM_COL32(50, 42, 34, 89));
       const int visible = 6, first = StyledScroll(&scroll, row, rows, visible);
-      for (int i = first; i < std::min(rows, first + visible); ++i) {
+      static ms::Glide slide;  // the row slides, as the game's row of rank badges; another tab starts anew
+      static int slide_tab = -1;
+      if (slide_tab != tab || s.phase == State::Phase::kOpening) slide = {}, slide_tab = tab;
+      const float at = slide.Step(float(first), ImGui::GetTime());
+      dl->PushClipRect(ImVec2(p.ox + 88 * p.s, p.oy + 470 * p.s), ImVec2(p.ox + 1186 * p.s, p.oy + 620 * p.s), true);
+      for (int i = int(at); i < std::min(rows, int(std::ceil(at)) + visible); ++i) {
         const State::AchRow& r = list[size_t(i)];
-        const float x = 186 + float(i - first) * 181;
+        const float x = 186 + (float(i) - at) * 181;
         if (i == row) p.Brush(x, 594, 176, 30, IM_COL32(0xF2, 0xB4, 0x14, 255), 1);
         p.Sticker(sticker(r), x, 532, i == row ? 104.0f : 88.0f, r.unlocked ? kTilt[i % 6] : 0.0f, r.unlocked);
         p.Text(Upper(r.info.label), x, 588, 12.5f, {.colour = r.unlocked || i == row ? kPaperInk : kPaperDim, .align = ms::Align::kCentre, .max_w = 160, .outline = false});
       }
+      dl->PopClipRect();
       if (first > 0) p.Chevron(86, 532, 26, true);
       if (first + visible < rows) p.Chevron(1192, 532, 26, false);
       if (tab == burnout::achievements::kOnline)
@@ -3179,7 +3184,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       }
       const ms::Page p = BeginStyled(args, 0.45f, 645);
       const int visible = 9, first = StyledScroll(&s.cfg_scroll, s.row, rows, visible);
-      if (rows) SelectedAt(p, 370, 218 + float(s.row - first) * 44, 640, 50);
+      if (rows) p.Selected(370, 218 + float(s.row - first) * 44, 640, 50);
       else p.Text("THE SETTINGS ARE NOT AVAILABLE", 92, 209, 17, {.colour = ms::kGrey});
       for (int i = first; i < std::min(rows, first + visible); ++i) {
         const float y = 218 + float(i - first) * 44;
@@ -3451,7 +3456,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         ImGui::End();
         return;
       }
-      SelectedAt(p, 370, 262 + float(s.row - first) * 68, 640, 62);
+      p.Selected(370, 262 + float(s.row - first) * 68, 640, 62);
       int changes = 0;
       const rex::filesystem::ModInfo* changed = nullptr;
       for (int i = 0; i < rows; ++i) {

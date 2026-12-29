@@ -253,6 +253,7 @@ bool Load(rex::ui::ImmediateDrawer* drawer) {
   return g_ready;
 }
 
+bool Loaded() { return g_ready; }
 void Release() {
   for (Texture& t : g_art) t = {};
   for (Texture& t : g_font) t = {};
@@ -470,9 +471,23 @@ void Page::Backdrop(float dim) const {
   }
 }
 
-void Page::Title(const std::string& title, const std::string& subtitle, float in) const {
-  Page p = *this;
-  p.ox -= (1.0f - in) * 640.0f * s;  // the whole block comes in from the left edge
+void Page::Ticker(const std::string& text, float cx, float y, float cap, float w) const {
+  const float full = Width(text, cap);
+  if (full <= w) return void(Text(text, cx, y, cap, {.align = Align::kCentre}));
+  static std::string shown;  // one help line is on screen at a time
+  static double since = 0;
+  const double now = ImGui::GetTime();
+  if (shown != text) shown = text, since = now;
+  // Out at the left, then in again from the right edge.
+  const float run = full + w, moved = std::fmod(std::max(0.0f, float(now - since) - 1.0f) * 67.0f, run), x = cx - w / 2;
+  dl->PushClipRect(P(x, y - cap), P(x + w, y + cap * 2), true);
+  Text(text, x - moved, y, cap);
+  Text(text, x - moved + run, y, cap);
+  dl->PopClipRect();
+}
+
+void Page::Title(const std::string& title, const std::string& subtitle) const {
+  const Page& p = *this;
   p.Image(kHeadL, 0, 0, 512, 256);
   p.Image(kHeadR, 512, 0, 128, 256);
   for (int i = 0; i < 9; ++i)
@@ -638,6 +653,16 @@ void Page::Rank(const std::string& a, const std::string& b, const std::string& c
   Image(kRankBack, 768, 0, 512, 256);
   if (rank >= 0 && rank < 10)
     Image(kRankPlates, 972, 72, 90, 90, {.degrees = 45, .part = {float(rank % 5) * 101.6f + 2, float(rank / 5) * 101.4f + 2, 99, 99}});
+  if (rank >= 0 && rank < 10) {  // the top star glints as on the game's own badge: every 6.6 s, 0.9 s up and 1.2 s down
+    const float t = float(std::fmod(ImGui::GetTime(), 6.6)), k = t < 0.9f ? t / 0.9f : std::max(0.0f, 1 - (t - 0.9f) / 1.2f);
+    const ImVec2 c = P(1023, 81);
+    for (int i = 0; i < 8 && k > 0; ++i) {
+      const float a = float(i) * 0.7854f, len = (i % 2 ? 9.0f : 21.0f) * k * s, thick = 2.4f * k * s, x = std::cos(a), y2 = std::sin(a);
+      dl->AddTriangleFilled(ImVec2(c.x - y2 * thick, c.y + x * thick), ImVec2(c.x + x * len, c.y + y2 * len), ImVec2(c.x + y2 * thick, c.y - x * thick), Faded(IM_COL32(255, 252, 232, 200), alpha));
+    }
+    dl->AddCircleFilled(c, 7 * k * s, Faded(IM_COL32(255, 252, 232, 90), alpha));
+    dl->AddCircleFilled(c, 4.5f * k * s, Faded(kWhite, alpha));
+  }
   const auto line = [&](const std::string& t, float x, float y, float cap, ImU32 col) {
     Text(t, x, y, cap, {.colour = col, .align = Align::kRight, .slant = 0.2f, .degrees = -2.2f, .max_w = 260});
   };
@@ -670,6 +695,25 @@ void Page::Polaroid(ImTextureID cover, const std::string& caption, float x, floa
   const ImVec2 c = turn(128, 214);
   Text(caption, c.x, c.y, 15 * k, {.colour = kInk, .align = Align::kCentre, .degrees = degrees, .max_w = 206 * k, .outline = false});
   Image(kTape, x + w * 0.413f, y - w * 0.107f, w * 0.24f, w * 0.393f, {.tint = IM_COL32(255, 255, 255, 217), .degrees = 64, .part = {0, 0, 110, 250}});
+}
+ImVec2 Page::Tilted::At(float bx, float by) const {
+  const float r = degrees * 0.01745329f, cs = std::cos(r), sn = std::sin(r);
+  bx -= w / 2, by -= h / 2;
+  return ImVec2(x + w / 2 + bx * cs - by * sn, y + h / 2 + bx * sn + by * cs);
+}
+void Page::BoardText(const Tilted& b, const std::string& text, float bx, float by, float cap, TextStyle o) const {
+  float tw = Width(text, cap);
+  if (o.max_w > 0 && tw > o.max_w) by += cap * (1 - o.max_w / tw) / 2, cap *= o.max_w / tw, tw = o.max_w;
+  if (o.align == Align::kCentre) bx -= tw / 2;
+  if (o.align == Align::kRight) bx -= tw;
+  const ImVec2 at = b.At(bx, by + cap);
+  Text(text, at.x, at.y - cap, cap, {.colour = o.colour, .degrees = b.degrees});
+}
+void Page::BoardLine(const Tilted& b, float by, float w) const {
+  for (int i = 0; i < 2; ++i) {  // the two halves, as YellowLine's
+    const ImVec2 at = b.At(b.w / 2 + (i ? w : -w) / 4, by);
+    Image(kLine, at.x - w / 4, at.y - 7, w / 2, 14, {.degrees = b.degrees, .flip_x = i == 1, .part = {0, 18, 256, 19}});
+  }
 }
 void Page::Photo(Art photo, float x, float y, float w, float h) const {
   Fill(x - 2, y - 2, w + 4, h + 4, IM_COL32(0, 0, 0, 150));

@@ -177,7 +177,7 @@ public:
         RegisterShaderPrepScreen(drawer);
         // burnout-nx: the in-game updater. Its popup, then the check (a background thread: the start does not wait for
         // the network; nothing on screen unless a newer release with a checked NRO exists).
-        burnout::updater::RegisterDialog(drawer);
+        burnout::updater::RegisterDialog(drawer, [this] { return immediate_drawer(); });
         burnout::updater::StartAtBoot();
         // blur-nx (2026-11-18, the user's request): the game menu. Attached for good (its constructor adds it), it
         // asks for no ImGui frame while closed (WantsFrame), so the drawer builds none for it then.
