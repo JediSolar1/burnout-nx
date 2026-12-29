@@ -1336,6 +1336,41 @@ void DrawRouteStyled(const StyledArgs& a) {
   if (!v.panel_note.empty()) p.Text(v.panel_note, 640, y + 32, 13, {.colour = ms::kCream, .align = ms::Align::kCentre, .max_w = 1000});
 }
 
+// 09 CLIP SERVER: six of the game's crash photos, the servers at the left, the chosen one's details at the right.
+void DrawClipsStyled(const StyledArgs& a) {
+  const PluginView& v = *a.v;
+  const ms::Page p = BeginStyled(a, 0.45f, 652);
+  p.Strip(270, 132, 20, 1260);
+  for (int i = 0; i < 6; ++i) p.Photo(ms::Art(ms::kPhoto0 + i), 62 + float(i) * 196, 214, 184, 112);
+  const int rows = int(v.rows.size()), visible = std::min(rows, 6);
+  const float step = std::min(52.0f, 250.0f / float(std::max(1, visible)));
+  const int first = StyledScroll(a.scroll, a.row, rows, visible);
+  if (a.row >= first && a.row < first + visible) SelectedAt(p, 340, 384 + float(a.row - first) * step, 600, step - 2);
+  for (int i = first; i < first + visible; ++i) {
+    const PluginRow& r = v.rows[size_t(i)];
+    const float y = 384 + float(i - first) * step;
+    const bool chosen = i == a.row, dim = (r.flags & BNX_ROW_DIM) != 0;
+    const ImU32 ink = chosen ? ms::kWhite : dim ? ms::kGrey : ms::kOrange;
+    if (!chosen) p.Dark(340, y, (r.flags & BNX_ROW_CENTER) ? 360.0f : 560.0f, step - 8);
+    if (r.flags & BNX_ROW_CENTER) {
+      p.Text(r.text, 340, y - 9, 18, {.colour = ink, .align = ms::Align::kCentre, .max_w = 480});
+      continue;
+    }
+    ms::Art wheel;
+    if (WheelOf(r.flags, &wheel)) p.Wheel(wheel, 82, y - 17, 34);
+    const float w = p.Text(r.text, 130, y - (chosen ? 10.0f : 9.0f), chosen ? 21.0f : 18.0f, {.colour = ink, .slant = chosen ? 0.12f : 0.0f, .max_w = r.tag.empty() ? 300.0f : 220.0f});
+    if (!r.tag.empty()) p.Text(r.tag, 142 + w, y - 5, 12, {.colour = ms::kCream});
+    p.Text(r.value, 528, y - 8, 16, {.colour = StateColour(r.flags, ms::kCream), .align = ms::Align::kCentre, .max_w = 170});
+  }
+  ScrollBar(p, 648, 360, 250, first, visible, rows);
+  std::vector<DetailRow> now;
+  for (const std::string& line : v.panel_line)
+    if (!line.empty()) now.push_back(DetailOf(line));
+  ms::Art wheel;
+  if (!now.empty() && a.row < rows && WheelOf(v.rows[size_t(a.row)].flags, &wheel)) now[0].wheel = wheel;
+  Details(p, 934, 358, 606, v.panel_heading, v.help, now, {});
+}
+
 void DrawStyledPage(const StyledArgs& a) {
   if (g_style) {
     switch (a.v->style) {
@@ -1344,6 +1379,7 @@ void DrawStyledPage(const StyledArgs& a) {
       case BNX_PAGE_STYLE_TABLE: DrawTableStyled(a); break;
       case BNX_PAGE_STYLE_NOTICE: DrawNoticeStyled(a); break;
       case BNX_PAGE_STYLE_ROUTE: DrawRouteStyled(a); break;
+      case BNX_PAGE_STYLE_CLIPS: DrawClipsStyled(a); break;
       default: DrawOptionsStyled(a); break;
     }
     return;
@@ -1357,6 +1393,40 @@ void DrawStyledPage(const StyledArgs& a) {
 }
 
 // The cursor's next row in a styled page: headings and information lines are passed over.
+#if !REX_PLATFORM_SWITCH
+// The PC's test pictures (mod_pages_test_open=sample_menu / sample_games): the two pages that need a server, with
+// made-up rows, to look at their layout without one.
+PluginView SampleView(const std::string& test, int* row) {
+  PluginView v;
+  v.title = "ONLINE";
+  if (test == "sample_menu") {
+    v.style = BNX_PAGE_STYLE_MENU;
+    v.subtitle = "[MAIN MENU]";
+    v.help = "Browse open lobbies and games already underway.";
+    v.alt_button = "Y", v.alt_action = "SETTINGS";
+    for (const char* t : {"AVAILABLE GAMES", "QUICK MATCH", "CUSTOM MATCH", "CREATE MATCH", "SCOREBOARDS", "OPTIONS"}) v.rows.emplace_back().text = t;
+    *row = 0;
+    return v;
+  }
+  v.style = BNX_PAGE_STYLE_TABLE;
+  v.subtitle = "[AVAILABLE GAMES]";
+  v.help = "Select a session to join its lobby. A game in progress can be joined once its race ends.";
+  v.alt_button = "Y", v.alt_action = "REFRESH", v.row_action = "JOIN";
+  const auto add = [&](const char* text, const char* sub, const char* tag, const char* value, const char* extra, uint32_t flags) {
+    PluginRow& r = v.rows.emplace_back();
+    r.text = text, r.sub = sub, r.tag = tag, r.value = value, r.extra = extra, r.flags = flags;
+  };
+  add("SESSION / HOST", "", "PLAYERS", "PING", "STATUS", BNX_ROW_HEADING);
+  add("JEFF'S GAME", "HOST: JEFF#001", "2 / 6", "-", "IN LOBBY", BNX_ROW_GOOD);
+  add("SHIPA'S GAME", "HOST: SHIPA#118   PASSWORD", "4 / 6", "-", "IN LOBBY", BNX_ROW_GOOD);
+  add("THE LONGEST NAME A SESSION CAN HAVE HERE'S GAME", "HOST: TESTDRIVER#305", "6 / 6", "180 ms", "FULL", BNX_ROW_WARN);
+  add("ROADRAGE'S GAME", "HOST: ROADRAGE#777", "3 / 6", "-", "IN PROGRESS", BNX_ROW_BAD);
+  add("A FIFTH GAME", "HOST: FIVE#005", "1 / 6", "-", "IN LOBBY", BNX_ROW_GOOD);
+  *row = 1;
+  return v;
+}
+#endif
+
 int StyledStep(const PluginView& v, int row, int dir) {
   const int rows = int(v.rows.size());
   for (int n = 0; n < rows; ++n) {
@@ -1522,6 +1592,8 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     else if (test == "config") Open(Page::kConfig, From::kDriverDetails);
     else if (test == "controls") Open(Page::kControls, From::kDriverDetails);
     else if (test == "options") s.hub = s.hub_online = true, Open(Page::kOptions, From::kDriverDetails);
+    else if (test == "clips") burnout::mp::SetPageMode(1), OpenPlugin("multiplayer", "", From::kDriverDetails);
+    else if (test == "notice" || test.rfind("sample", 0) == 0) ShowNotice("ONLINE", "Multiplayer is not currently supported for this build.");
     else if (!test.empty()) OpenPlugin(test, test, From::kDriverDetails);
   }
   // MP-B 0.3.1 (emulator run emu_mpb031_b): IsOpen() is the request OR the open flag, and the request was taken
@@ -1825,6 +1897,9 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     PluginRow ok;
     ok.text = "OK";
     box.rows.push_back(ok);
+#if !REX_PLATFORM_SWITCH
+    if (const std::string test = REXCVAR_GET(mod_pages_test_open); test.rfind("sample", 0) == 0) box = SampleView(test, &s.row);
+#endif
     StyledArgs args{};
     args.dl = dl;
     args.font = font;
@@ -1833,7 +1908,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     args.H = H;
     args.u = u;
     args.v = &box;
-    args.row = 0;
+    args.row = box.rows.size() > 1 ? s.row : 0;
     args.scroll = &s.scroll;
     DrawStyledPage(args);
     ImGui::End();

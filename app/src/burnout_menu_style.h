@@ -20,7 +20,9 @@ enum Art {
   kEdge, kCorner, kSide,                                       // the dirty screen edge
   kHeadL, kHeadR, kTreadL, kTreadR, kTread0, kTread1, kTread2, kTread3, kTread4, kTread5,  // the title's block
   kSelL, kSelR, kDarkL, kDarkR, kStripL, kStripR, kBrushL, kBrushR, kLine, kChevron, kTorn,
-  kButtons, kWheelGold, kWheelSilver, kWheelBronze, kRankBack, kRankPlates, kArtCount
+  kButtons, kWheelGold, kWheelSilver, kWheelBronze, kRankBack, kRankPlates,
+  kFirstLate, kPhoto0 = kFirstLate, kPhoto1, kPhoto2, kPhoto3, kPhoto4, kPhoto5,  // read when a page first shows them
+  kArtCount
 };
 
 constexpr ImU32 kOrange = IM_COL32(0xF0, 0xA4, 0x28, 255), kWhite = IM_COL32_WHITE, kYellow = IM_COL32(0xF6, 0xC2, 0x1C, 255),
@@ -78,6 +80,7 @@ struct Page {
   void Segments(float x, float y, float w, int count, int on, float h = 20) const;
   void Progress(float x, float y, float w, float part, float h = 16) const;
   void Board(float x, float y, float w, float h, float degrees) const;  // the popups' torn black board
+  void Photo(Art photo, float x, float y, float w, float h) const;  // one of the game's crash photos in a white frame
   float Button(const char* xbox_name, float x, float y, float h) const;
 
  private:

@@ -227,8 +227,10 @@ enum { BNX_PAGE_STYLE_PLAIN = 0,
        /* 0.2.0. A host older than these draws them as OPTIONS. */
        BNX_PAGE_STYLE_NOTICE = 5,  /* a message on a torn board: help, a HEADING with INFO rows (text, value), and CENTER
                                       rows as the buttons under it */
-       BNX_PAGE_STYLE_ROUTE = 6    /* steps in a row, one wheel each (text, value, GOOD / WARN / BAD); the chosen step's
-                                      details below: panel.heading, help, panel.line, panel.note */ };
+       BNX_PAGE_STYLE_ROUTE = 6,   /* steps in a row, one wheel each (text, value, GOOD / WARN / BAD); the chosen step's
+                                      details below: panel.heading, help, panel.line, panel.note */
+       BNX_PAGE_STYLE_CLIPS = 7    /* the clip servers under a strip of photos: rows as in BROWSER, CENTER rows as buttons,
+                                      the panel at the right (heading, help, line "NAME: VALUE") */ };
 /* What a page may ask the host for (BnxPageView.action). The page closes first where the game takes over.
  *  GAME_MENU + n: item n of the game's own online main menu, as if the player had chosen it there (0 QUICK MATCH,
  *  1 CUSTOM MATCH, 2 CREATE MATCH, 3 SCOREBOARDS, 4 OPTIONS). Only while that menu is the game's screen.

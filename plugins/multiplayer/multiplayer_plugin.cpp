@@ -1270,6 +1270,9 @@ std::string ShownAddress(const std::string& host, uint16_t port) {
   return g.settings.show_ip ? host + ":" + std::to_string(port) : std::string("HIDDEN");
 }
 
+// The clip server page's rows: COMMUNITY, TALLY, then the player's own servers.
+int ClipsRow(uint32_t row) { return row == 0 ? -1 : row == 1 ? -2 : int(row) - 2; }
+
 const Probe* ProbeOf(int choice) {
   for (const Probe& p : g.probes)
     if (p.choice == choice) return &p;
@@ -1387,9 +1390,8 @@ void PageView(void*, BnxPageView* out) {
       out->style = BNX_PAGE_STYLE_TABLE;
       out->credits = 1;
       out->title = "ONLINE";
-      out->subtitle = "[MAIN MENU]";
-      out->heading_text = "AVAILABLE GAMES";
-      out->rows = uint32_t(std::max<size_t>(g.rooms.size(), 1)) + 3;
+      out->subtitle = "[AVAILABLE GAMES]";
+      out->rows = g.rooms.empty() ? 3 : uint32_t(g.rooms.size()) + 1;  // REFRESH only under an empty list: Y does it too
       out->row_action = "JOIN";
       out->alt_button = "Y";
       out->alt_action = "REFRESH";
@@ -1454,13 +1456,30 @@ void PageView(void*, BnxPageView* out) {
       break;
     }
     case Screen::kClips: {
-      out->style = BNX_PAGE_STYLE_OPTIONS;
+      const uint32_t n = 2 + uint32_t(g.settings.presets.size());
+      out->style = BNX_PAGE_STYLE_CLIPS;
       out->title = "BURNOUT CLIPS";
       out->subtitle = "[CLIP SERVER]";
-      out->rows = uint32_t(g.settings.presets.size()) + 5;
-      out->row_action = g.highlight == uint32_t(g.settings.presets.size()) + 3 ? "RECONNECT" : "USE THIS";
+      out->rows = n + 1;
+      out->row_action = g.highlight == n ? "RECONNECT" : "USE THIS";
+      out->alt_button = "Y";
+      out->alt_action = "REFRESH";
+      if (g.highlight < n) {
+        const int choice = ClipsRow(g.highlight);
+        const mp::Preset& server = ServerAt(choice);
+        const Probe* p = ProbeOf(choice);
+        g.s_heading = choice == -2 ? "TALLY (FEATURED)" : mp::UpperText(server.name);
+        g.s_line[0] = std::string("SERVER: ") + (server.host.empty() ? "NO ADDRESS" : !p || p->state == 0 ? "CHECKING" : p->state == 1 ? "ONLINE" : "NO ANSWER");
+        g.s_line[1] = "ADDRESS: " + ShownAddress(server.host, server.port);
+        g.s_line[2] = std::string("BURNOUT CLIPS: ") + (choice == ClipsChoice() ? "IN USE" : "NOT IN USE");
+        for (int k = 0; k < 3; ++k) out->panel.line[k] = g.s_line[k].c_str();
+      } else {
+        g.s_heading = "RECONNECT";
+      }
+      out->panel.heading = g.s_heading.c_str();
       if (g.s_help.empty())
-        g.s_help = "Friends, Recent Players and Top 20 clips come from this server. A new choice is used the next time you open BURNOUT CLIPS.";
+        g.s_help = g.highlight == n ? "Connects Burnout Clips again, for a server that dropped or did not answer."
+                                    : "A new choice is used the next time you open BURNOUT CLIPS.";
       break;
     }
     case Screen::kBrowser: {
@@ -1597,8 +1616,8 @@ void PageRow(void*, uint32_t index, BnxPageRow* out) {
           out->flags = RoomFlags(r);
         }
       } else {
-        g.s_text = index == body + 1 ? "REFRESH" : "BACK";
-        out->flags = BNX_ROW_CENTER | (index == body + 1 && g.rooms_busy ? BNX_ROW_DIM : 0);
+        g.s_text = "REFRESH";
+        out->flags = BNX_ROW_CENTER | (g.rooms_busy ? BNX_ROW_DIM : 0);
       }
       break;
     }
@@ -1642,27 +1661,20 @@ void PageRow(void*, uint32_t index, BnxPageRow* out) {
     }
     case Screen::kClips: {
       const uint32_t n = 2 + uint32_t(g.settings.presets.size());
-      if (index == 0) {
-        g.s_text = "CLIP SERVER";
-        out->flags = BNX_ROW_HEADING;
-      } else if (index <= n) {
-        const int choice = index == 1 ? -1 : index == 2 ? -2 : int(index) - 3;
+      if (index < n) {
+        const int choice = ClipsRow(index);
         const mp::Preset& server = ServerAt(choice);
+        const Probe* p = ProbeOf(choice);
         g.s_text = choice == -2 ? "TALLY (FEATURED)" : mp::UpperText(server.name);
-        if (choice == ClipsChoice()) {
-          g.s_value = "IN USE";
-          out->flags = BNX_ROW_GOOD;
-        } else if (server.host.empty()) {
-          g.s_value = "NO ADDRESS";
-        }
-        if (server.host.empty()) out->flags |= BNX_ROW_DIM;
-      } else if (index == n + 1) {
+        if (choice == ClipsChoice()) g.s_tag = "IN USE";
+        const bool pending = !server.host.empty() && (!p || p->state == 0);
+        const bool online = p && p->state == 1;
+        g.s_value = server.host.empty() ? "NO ADDRESS" : pending ? "CONNECTING" : online ? std::to_string(p->ping_ms) + " ms" : std::string("NO ANSWER");
+        out->flags = pending ? BNX_ROW_WARN : online ? BNX_ROW_GOOD : BNX_ROW_BAD;
+      } else {
         // MP-B 0.3.2 (owner): RECONNECT, for a clip server that dropped or failed.
         g.s_text = g.clips_busy ? "RECONNECTING... (B: CANCEL)" : "RECONNECT";
         out->flags = BNX_ROW_CENTER | BNX_ROW_BUTTON | (g.clips_busy ? BNX_ROW_DIM : 0);
-      } else {
-        g.s_text = "BACK";
-        out->flags = BNX_ROW_CENTER;
       }
       break;
     }
@@ -2102,7 +2114,8 @@ void PageEvent(void*, uint32_t event, uint32_t index) {
       g.screen = Screen::kClips;
       g.message.clear();
       const int c = ClipsChoice();
-      Select(c == -1 ? 1 : c == -2 ? 2 : uint32_t(c) + 3);
+      Select(c == -1 ? 0 : c == -2 ? 1 : uint32_t(c) + 2);
+      StartRefresh();  // asks the servers: the wheels show who answers
       return;
     }
     if (mode == 2) {  // the game's online main menu is up
@@ -2217,10 +2230,6 @@ void PageEvent(void*, uint32_t event, uint32_t index) {
       if (event == BNX_PAGE_ALT || (event == BNX_PAGE_ACTIVATE && index == body + 1)) {
         g.message.clear();
         StartRefresh();
-      } else if (event == BNX_PAGE_ACTIVATE && index == body + 2) {
-        g.screen = Screen::kOnlineMenu;
-        g.message.clear();
-        Select(0);
       } else if (event == BNX_PAGE_ACTIVATE && index >= 1 && index - 1 < g.rooms.size()) {
         PickRoom(g.rooms[index - 1]);
       }
@@ -2244,19 +2253,15 @@ void PageEvent(void*, uint32_t event, uint32_t index) {
       return;
     }
     case Screen::kClips: {
+      if (event == BNX_PAGE_ALT) StartRefresh();
       if (event != BNX_PAGE_ACTIVATE) return;
       const uint32_t n = 2 + uint32_t(g.settings.presets.size());
-      if (index == 0 || g.clips_busy) return;
-      if (index == n + 1) {
+      if (g.clips_busy) return;
+      if (index >= n) {
         StartClipsReconnect();
         return;
       }
-      if (index > n) {
-        g.screen = Screen::kBrowser;
-        if (BNX_HOST_HAS(H, page_close)) H->page_close(H);
-        return;
-      }
-      const int choice = index == 1 ? -1 : index == 2 ? -2 : int(index) - 3;
+      const int choice = ClipsRow(index);
       const mp::Preset& server = ServerAt(choice);
       if (server.host.empty()) {
         SetMessage(mp::UpperText(server.name) + " has no address: set it in " +

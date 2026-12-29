@@ -26,7 +26,9 @@ constexpr Source kSources[kArtCount] = {
     {0x797000, 64, 64},    {0x79c000, 64, 64},    {0x7a1000, 64, 64},   {0xb49000, 512, 128},  {0xb38000, 512, 128},
     {0xb27000, 512, 128},  {0xb16000, 512, 128},  {0x28e000, 512, 128}, {0x27d000, 512, 128},  {0x332000, 512, 64},
     {0x321000, 512, 64},   {0x507000, 256, 128},  {0xb5a000, 64, 64},   {0x513000, 128, 128},  {0x1b6c000, 128, 256},
-    {0x75a000, 0, 0},      {0x755000, 0, 0},      {0x769000, 0, 0},     {0xa71000, 512, 256},  {0xcf5000, 512, 256}};
+    {0x75a000, 0, 0},      {0x755000, 0, 0},      {0x769000, 0, 0},     {0xa71000, 512, 256},  {0xcf5000, 512, 256},
+    {0x1917000, 256, 256}, {0x18e4000, 256, 256}, {0x1a1b000, 256, 256}, {0x196c000, 256, 256}, {0x17e8000, 256, 256},
+    {0x1906000, 256, 256}};
 
 struct Texture {
   std::unique_ptr<rex::ui::ImmediateTexture> tex;
@@ -45,6 +47,8 @@ constexpr float kFontTexels = 512.0f, kCap = 0.0859f * 512.0f;
 Texture g_font[kSheets];
 std::array<Glyph, 256> g_glyphs;
 bool g_tried = false, g_ready = false;
+rex::ui::ImmediateDrawer* g_drawer = nullptr;
+bool g_late_tried[kArtCount] = {};
 
 uint32_t U32(const std::vector<uint8_t>& b, size_t o) {
   return uint32_t(b[o]) << 24 | uint32_t(b[o + 1]) << 16 | uint32_t(b[o + 2]) << 8 | b[o + 3];
@@ -212,7 +216,8 @@ bool Load(rex::ui::ImmediateDrawer* drawer) {
   if (g_tried || !drawer) return g_ready;
   g_tried = true;
   size_t bytes = 0;
-  for (int i = 0; i < kArtCount; ++i) {
+  g_drawer = drawer;
+  for (int i = 0; i < kFirstLate; ++i) {
     std::vector<uint8_t> rgba;
     uint32_t w = 0, h = 0;
     if (Decode("fe/FeMain.bin", kSources[i].at, kSources[i].w, kSources[i].h, &rgba, &w, &h)) g_art[i] = Upload(drawer, rgba, w, h);
@@ -223,7 +228,7 @@ bool Load(rex::ui::ImmediateDrawer* drawer) {
     bytes += rgba.size();
   }
   g_ready = LoadFont(drawer);
-  if (g_ready) REXLOG_INFO("[style] the game's menu art is loaded ({} pictures, {} KB, and its font)", int(kArtCount), bytes / 1024);
+  if (g_ready) REXLOG_INFO("[style] the game's menu art is loaded ({} pictures, {} KB, and its font)", int(kFirstLate), bytes / 1024);
   else REXLOG_WARN("[style] the game's font was not read: the plain pages stay");
   return g_ready;
 }
@@ -232,6 +237,7 @@ void Release() {
   for (Texture& t : g_art) t = {};
   for (Texture& t : g_font) t = {};
   g_glyphs.fill({});
+  for (bool& t : g_late_tried) t = false;
   g_tried = g_ready = false;
 }
 
@@ -241,7 +247,13 @@ Page::Page(ImDrawList* list, ImVec2 display) : dl(list) {
 }
 
 void Page::Image(Art art, float x, float y, float w, float h, const ImageStyle& o) const {
-  const Texture& t = g_art[art];
+  Texture& t = g_art[art];
+  if (!t.tex && art >= kFirstLate && !g_late_tried[art]) {
+    g_late_tried[art] = true;
+    std::vector<uint8_t> rgba;
+    uint32_t tw = 0, th = 0;
+    if (Decode("fe/FeMain.bin", kSources[art].at, kSources[art].w, kSources[art].h, &rgba, &tw, &th)) t = Upload(g_drawer, rgba, tw, th);
+  }
   if (!t.tex) return;
   ImVec4 q = o.part;
   if (q.z <= 0) q = ImVec4(0, 0, t.w, t.h);
@@ -440,6 +452,11 @@ void Page::Progress(float x, float y, float w, float part, float h) const {
   Fill(x + 2, y + 2, (w - 4) * std::clamp(part, 0.0f, 1.0f), h - 4, kOrange);
 }
 
+void Page::Photo(Art photo, float x, float y, float w, float h) const {
+  Fill(x - 2, y - 2, w + 4, h + 4, IM_COL32(0, 0, 0, 150));
+  Fill(x, y, w, h, IM_COL32(0xEF, 0xEC, 0xE4, 255));
+  Image(photo, x + 5, y + 5, w - 10, h - 10, {.part = {16, 40, 226, std::min(126.0f, 226 * (h - 10) / (w - 10))}});  // the picture inside the game's own frame
+}
 void Page::Board(float x, float y, float w, float h, float degrees) const {
   const float r = degrees * 0.01745329f, cs = std::cos(r), sn = std::sin(r), cx = x + w / 2, cy = y + h / 2;
   // A piece at (px, py) of the board, itself turned by `quarter` turns about its own middle.
