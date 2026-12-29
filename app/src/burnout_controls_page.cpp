@@ -29,6 +29,7 @@
 #include "burnout_menu_style.h"
 #include "controls_art.h"  // the atlas, embedded by CMake (app/CMakeLists.txt)
 #include "game_menu.h"
+#include "game_menu_rumble.h"
 
 REXCVAR_DEFINE_STRING(controls_test_capture, "", "Burnout/Mods",
                       "Test runs only: what is pressed while a capture of the CONTROLS page is open, one part for each "
@@ -92,10 +93,28 @@ const Action kActions[] = {
 };
 constexpr int kActionCount = int(std::size(kActions));
 
-enum SettingRow { kPlayer, kXbox, kSideways, kSidewaysStick, kThrottle, kHotkey, kReset, kSettingCount };
+enum SettingRow { kPlayer, kXbox, kSideways, kSidewaysStick, kThrottle, kHotkey, kRumble, kRumbleStrength, kReset, kSettingCount };
 const char* const kSettingNames[kSettingCount] = {"Player Select",        "Xbox button layout",  "Joy-Con sideways",
                                                   "Joy-Con sideways stick", "Right stick throttle", "Options menu hotkey",
-                                                  "Reset to defaults"};
+                                                  "Rumble",               "Rumble strength",      "Reset to defaults"};
+
+// Rumble (owner, 2026-12-29: here, not in CONFIGURATION): the six-button menu's own two rows, one value for every player.
+// That menu keeps, applies and writes them, and gives the short buzz.
+constexpr const char* kRumbleKeys[] = {"input_rumble", "input_rumble_intensity"};
+size_t RumbleAt(int row) {
+  auto* menu = blur::GameMenuDialog::Instance();
+  size_t i = 0;
+  if (menu)
+    while (const auto* r = menu->ConfigAt(i)) {
+      if (r->key == kRumbleKeys[row - kRumble]) return i;
+      ++i;
+    }
+  return size_t(-1);
+}
+bool RumbleOn() { return rex::cvar::GetFlagByName(kRumbleKeys[0]) == "true"; }
+std::string RumbleValue(int row) {
+  return row == kRumble ? RumbleOn() ? "ON" : "OFF" : rex::cvar::GetFlagByName(kRumbleKeys[1]) + " %";
+}
 
 // ---- The Race Overlay's callouts (the handoff's layout.json) ----
 struct Callout {
@@ -309,6 +328,7 @@ void Store(const std::string& key, const std::string& value) {
   s.unsaved.emplace_back(key, value);
 }
 void Save() {
+  if (auto* menu = blur::GameMenuDialog::Instance()) menu->ConfigEnd();  // rumble
   if (s.unsaved.empty()) return;
   std::vector<blur::ConfigKey> keys;
   for (const auto& [key, value] : s.unsaved) {
@@ -337,6 +357,11 @@ void ResetPlayer(int player) {
   for (const char* name : {"xbox_layout", "joycon_sideways", "joycon_sideways_stick", "right_stick_throttle"})
     SetSwitch(player, name, false);
   Store(Prefix(player) + "options_combo", "");
+  for (int row : {int(kRumble), int(kRumbleStrength)})
+    if (const size_t at = RumbleAt(row); at != size_t(-1)) {
+      auto* menu = blur::GameMenuDialog::Instance();
+      menu->ConfigSet(at, menu->ConfigAt(at)->default_choice);
+    }
   ctl::Rebuild();
   REXLOG_INFO("[controls] player {} reset to defaults", player + 1);
 }
@@ -403,6 +428,15 @@ void Activate() {
       break;
     case kThrottle: SetSwitch(s.player, "right_stick_throttle", !now.stick_throttle); break;
     case kHotkey: OpenCapture(Modal::kCaptureHotkey); break;
+    case kRumble:
+      if (const size_t at = RumbleAt(kRumble); at != size_t(-1)) blur::GameMenuDialog::Instance()->ConfigChange(at, 1);
+      break;
+    case kRumbleStrength:  // Left and Right move between the columns, so A steps: 20, 40 ... 100 %, then 0 %
+      if (const size_t at = RumbleAt(kRumbleStrength); at != size_t(-1)) {
+        const int now_at = std::atoi(rex::cvar::GetFlagByName(kRumbleKeys[1]).c_str());
+        blur::GameMenuDialog::Instance()->ConfigSet(at, now_at >= 100 ? 0 : (now_at / 20 + 1) * 20 / blur::kRumbleStep);
+      }
+      break;
     case kReset:
       ResetPlayer(s.player);
       s.notice = "Player " + std::to_string(s.player + 1) + "'s settings and bindings are the defaults again.";
@@ -486,7 +520,10 @@ std::vector<std::string> SettingText(int row) {
               "The right stick no longer moves the camera.", "ZR still accelerates fully."};
     case kHotkey:
       return {"Hold these buttons together in a race to", "open the Options page.", "Three buttons at least."};
-    default: return {"Resets this player's settings, bindings and", "hotkey. Other players keep theirs."};
+    case kRumble: return {"The controller shakes in crashes and takedowns.", "For every player."};
+    case kRumbleStrength:
+      return {"How strongly the controller shakes.", "It buzzes once when you change it.", "For every player. No effect while Rumble is off."};
+    default: return {"Resets this player's settings, bindings and", "hotkey, and the rumble settings.", "Other players keep theirs."};
   }
 }
 
@@ -635,40 +672,42 @@ void DrawOverlayStyled(const Canvas& c, const std::vector<Call>& left, const std
   p.Text("Full-size controller supported.", 1196, 560, 14, {.colour = ms::kCream, .align = ms::Align::kRight});
 }
 
-ImVec2 StyledSettingAt(int row) { return {row % 2 ? 650.0f : 66.0f, 216.0f + 28.0f * float(row / 2)}; }
+ImVec2 StyledSettingAt(int row) { return {row % 2 ? 650.0f : 66.0f, 214.0f + 23.0f * float(row / 2)}; }  // five rows in the board's height
 void SettingsStyled(const Canvas& c, const ms::Page& p, bool active) {
   const ctl::Settings now = ctl::GetSettings(s.player);
   p.Shade(22, 176, 1236, 144, 0.66f);
   p.YellowLine(640, 177, 1216);
   p.YellowLine(640, 319, 1216);
-  p.Text("PLAYER SETTINGS", 72, 184, 14, {.colour = ms::kYellow});
+  p.Text("PLAYER SETTINGS", 72, 182, 14, {.colour = ms::kYellow});
   const float w = 562;
   if (s.focus < kSettingCount) {
     const ImVec2 at = StyledSettingAt(s.focus);
-    p.Selected(at.x + w / 2, at.y, w + 24, 28);
+    p.Selected(at.x + w / 2, at.y, w + 24, 25);
   }
   for (int row = 0; row < kSettingCount; ++row) {
     const ImVec2 at = StyledSettingAt(row);
     const bool focus = s.focus == row;
-    if (!focus) p.Dark(at.x + w / 2, at.y, w, 25);
+    if (!focus) p.Dark(at.x + w / 2, at.y, w, 21);
     p.Text(Upper(kSettingNames[row]), at.x + 38, at.y - 8, 16, {.colour = focus ? ms::kWhite : ms::kOrange, .max_w = 300});
     const float right = at.x + w - 46;
-    if (active && row != kPlayer && Tapped(c, at.x, at.y - 14, w, 28)) Focus(row), Activate();
+    if (active && row != kPlayer && Tapped(c, at.x, at.y - 12, w, 24)) Focus(row), Activate();
     if (row == kPlayer) {
       for (int i = 0; i < ctl::kPlayers; ++i) {
         const float x = right - 98 + float(i) * 34;
         const bool on = i == s.player;
-        if (on) p.Brush(x, at.y, 34, 22, ms::kOrange, 1.0f);
+        if (on) p.Brush(x, at.y, 34, 20, ms::kOrange, 1.0f);
         p.Text("P" + std::to_string(i + 1), x, at.y - 7, 14, {.colour = on ? ms::kWhite : ms::kGrey, .align = ms::Align::kCentre});
-        if (active && Tapped(c, x - 17, at.y - 14, 34, 28)) Focus(kPlayer), s.player = i;
+        if (active && Tapped(c, x - 17, at.y - 12, 34, 24)) Focus(kPlayer), s.player = i;
       }
     } else if (row == kHotkey) {
-      Symbols(c, p, now.options_combo, right + 42, at.y, ctl::ButtonCount(now.options_combo) > 5 ? 17.0f : 24.0f, focus ? 0xF6C21C : 0xF3D9A6, "+");
+      Symbols(c, p, now.options_combo, right + 42, at.y, ctl::ButtonCount(now.options_combo) > 5 ? 17.0f : 22.0f, focus ? 0xF6C21C : 0xF3D9A6, "+");
+    } else if (row == kRumbleStrength) {
+      p.Text(RumbleValue(row), right, at.y - 8, 16, {.colour = focus ? ms::kWhite : RumbleOn() ? ms::kCream : ms::kGrey, .align = ms::Align::kCentre});
     } else if (row == kReset) {
       p.Text("RESET", right, at.y - 8, 16, {.colour = ms::kYellow, .align = ms::Align::kCentre});
     } else {
-      const bool on = row == kXbox ? now.xbox_layout : row == kSideways ? now.sideways : row == kSidewaysStick ? now.sideways_stick : now.stick_throttle;
-      p.Wheel(on ? ms::kWheelGold : ms::kWheelBronze, at.x + 8, at.y - 11, 22);
+      const bool on = row == kXbox ? now.xbox_layout : row == kSideways ? now.sideways : row == kSidewaysStick ? now.sideways_stick : row == kRumble ? RumbleOn() : now.stick_throttle;
+      p.Wheel(on ? ms::kWheelGold : ms::kWheelBronze, at.x + 8, at.y - 10, 20);
       p.Text(on ? "ON" : "OFF", right, at.y - 8, 16, {.colour = focus ? ms::kWhite : ms::kCream, .align = ms::Align::kCentre});
     }
   }
@@ -809,6 +848,7 @@ void DetailsStyled(const Canvas& c, const ms::Page& p) {
     Symbols(c, p, now.options_combo, 1011, y + 24, ctl::ButtonCount(now.options_combo) > 5 ? 34.0f : 48.0f, 0xF6C21C, "+", true);
     y += 66;
   } else {
+    if (s.focus == kRumble || s.focus == kRumbleStrength) p.Text(RumbleValue(s.focus), X, y - 6, 18, {.colour = ms::kOrange});
     if (s.focus == kPlayer) p.Text("PLAYER " + std::to_string(s.player + 1), X, y - 6, 18, {.colour = ms::kOrange});
     y += 26;
   }
@@ -820,7 +860,7 @@ void DetailsStyled(const Canvas& c, const ms::Page& p) {
 }
 
 void DrawBindingsStyled(const Canvas& c, bool active) {
-  const char* change = s.focus >= kSettingCount ? "Change Binding" : s.focus == kPlayer ? "Next Player" : s.focus == kHotkey ? "Change Hotkey" : s.focus == kReset ? "Reset" : "Toggle Setting";
+  const char* change = s.focus >= kSettingCount ? "Change Binding" : s.focus == kPlayer ? "Next Player" : s.focus == kHotkey ? "Change Hotkey" : s.focus == kReset ? "Reset" : s.focus == kRumbleStrength ? "Change Strength" : "Toggle Setting";
   const ms::Page p = BeginPage(c, "CONTROLLER BINDINGS", 0.5f, {{"Previous / Next", {"LB", "RB"}}, {"Back", {"B"}}, {change, {"A"}}});
   SettingsStyled(c, p, active);
   ListStyled(c, p, active);
@@ -984,8 +1024,8 @@ bool DrawOverlay(Canvas c, const ImGuiIO& io, const Keys& k, bool active) {
 }
 
 // ---- Controller Bindings ----
-// The settings: two columns of rows, 36 units apart.
-ImVec2 SettingAt(int row) { return {row % 2 ? 647.0f : 61.0f, 157.0f + 36.0f * float(row / 2)}; }
+// The settings: two columns of rows, 31 units apart.
+ImVec2 SettingAt(int row) { return {row % 2 ? 647.0f : 61.0f, 154.0f + 31.0f * float(row / 2)}; }
 
 void DrawSettings(const Canvas& c, bool active) {
   const ctl::Settings now = ctl::GetSettings(s.player);
@@ -994,9 +1034,9 @@ void DrawSettings(const Canvas& c, bool active) {
   for (int row = 0; row < kSettingCount; ++row) {
     const ImVec2 at = SettingAt(row);
     const bool focus = s.focus == row;
-    c.Box(at.x, at.y, 570, 31, Rgb(focus ? 0x43331E : 0x212124), Rgb(focus ? kAmber : 0x575047), 3.0f);
+    c.Box(at.x, at.y, 570, 29, Rgb(focus ? 0x43331E : 0x212124), Rgb(focus ? kAmber : 0x575047), 3.0f);
     c.Text(at.x + 14, at.y + 21, kSettingNames[row], 16, kCream, {1});
-    if (active && Tapped(c, at.x, at.y, 570, 31) && row != kPlayer) {
+    if (active && Tapped(c, at.x, at.y, 570, 30) && row != kPlayer) {
       Focus(row);
       Activate();
     }
@@ -1006,7 +1046,7 @@ void DrawSettings(const Canvas& c, bool active) {
         const bool on = p == s.player;
         c.Box(x, at.y + 4, 46, 23, Rgb(on ? kAmber : 0x2B2726), Rgb(on ? kAmber : 0x726855), 2.0f);
         c.Text(x + 23, at.y + 20, "P" + std::to_string(p + 1), 13, on ? kCharcoal : kCream, {1}, 0.5f);
-        if (active && Tapped(c, x, at.y, 52, 31)) {
+        if (active && Tapped(c, x, at.y, 52, 30)) {
           Focus(kPlayer);
           s.player = p;
         }
@@ -1019,10 +1059,10 @@ void DrawSettings(const Canvas& c, bool active) {
       continue;
     }
     const bool on = row == kXbox ? now.xbox_layout : row == kSideways ? now.sideways
-                    : row == kSidewaysStick ? now.sideways_stick : row == kThrottle ? now.stick_throttle : false;
+                    : row == kSidewaysStick ? now.sideways_stick : row == kThrottle ? now.stick_throttle : row == kRumble && RumbleOn();
     const bool reset = row == kReset;
     c.Box(at.x + 462, at.y + 4, 90, 23, Rgb(reset ? 0x332B24 : on ? kAmber : 0x181719), Rgb(on ? kAmber : 0x74634B), 2.0f);
-    c.Text(at.x + 507, at.y + 20, reset ? "RESET" : on ? "ON" : "OFF", 13, reset ? kAmber : on ? kCharcoal : kSand, {1}, 0.5f);
+    c.Text(at.x + 507, at.y + 20, reset ? "RESET" : row == kRumbleStrength ? RumbleValue(row) : on ? "ON" : "OFF", 13, reset ? kAmber : on ? kCharcoal : kSand, {1}, 0.5f);
   }
 }
 
@@ -1098,8 +1138,8 @@ void DrawDetails(const Canvas& c) {
       y = 440.0f;
     } else if (s.focus != kReset) {
       const bool on = s.focus == kXbox ? now.xbox_layout : s.focus == kSideways ? now.sideways
-                      : s.focus == kSidewaysStick ? now.sideways_stick : now.stick_throttle;
-      c.Text(806, y, s.focus == kPlayer ? "PLAYER " + std::to_string(s.player + 1) : on ? "ON" : "OFF", 16, kAmber, {1});
+                      : s.focus == kSidewaysStick ? now.sideways_stick : s.focus == kRumble ? RumbleOn() : now.stick_throttle;
+      c.Text(806, y, s.focus == kRumbleStrength ? RumbleValue(s.focus) : s.focus == kPlayer ? "PLAYER " + std::to_string(s.player + 1) : on ? "ON" : "OFF", 16, kAmber, {1});
     }
     y += 40.0f;
     for (const std::string& line : SettingText(s.focus)) {
@@ -1167,7 +1207,7 @@ bool DrawBindings(const Canvas& c, const ImGuiIO& io, const Keys& k, bool active
   c.Glyph(BackGlyph(), 55, 645, 0.66f, kCream);
   c.Text(105, 674, "Back", 16, kCream, {1});
   ActionButton(c, 648, s.focus >= kSettingCount ? "Change binding" : s.focus == kPlayer ? "Next player"
-                       : s.focus == kHotkey ? "Change hotkey" : s.focus == kReset ? "Reset" : "Toggle setting");
+                       : s.focus == kHotkey ? "Change hotkey" : s.focus == kReset ? "Reset" : s.focus == kRumbleStrength ? "Change strength" : "Toggle setting");
   return true;
 }
 
@@ -1341,6 +1381,7 @@ void DrawCapture(const Canvas& c, const ImGuiIO& io, bool active) {
 
 void Open() {
   ctl::Rebuild();  // (the PC has no controller driver that does it)
+  if (auto* menu = blur::GameMenuDialog::Instance()) menu->ConfigBegin();
   s.screen = Screen::kOverlay;
   s.modal = Modal::kNone;
   s.focus = kPlayer;

@@ -755,6 +755,10 @@ message(STATUS "burnout-nx: release version ${BURNOUT_NX_EFFECTIVE_RELEASE_VERSI
 set_property(SOURCE src/updater/updater.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              "BURNOUT_NX_RELEASE_VERSION=\"${BURNOUT_NX_EFFECTIVE_RELEASE_VERSION}\"")
 set_source_files_properties(src/build_stamp.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+# The test runs' own way to a page of the port (mod_pages_test_open and its keys). OFF for a build that players get.
+option(BURNOUT_TEST_PAGES "The mod_pages_test_* settings (test runs)" ON)
+set_source_files_properties(src/burnout_mod_pages.cpp PROPERTIES COMPILE_DEFINITIONS
+    "BURNOUT_TEST_PAGES=$<BOOL:${BURNOUT_TEST_PAGES}>")
 
 # GPU_PLUGINS stages the emulated-GPU backend (rexgpu-xenos.dll) next to the exe.
 # It is only used when the gpu_plugin cvar is "xenos"; empty means no GPU at all

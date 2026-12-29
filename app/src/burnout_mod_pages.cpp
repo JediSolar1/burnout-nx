@@ -52,6 +52,8 @@
 #include "mp/mp_online.h"
 #include <rex/kernel/xam/online_provider.h>
 
+// Not in a build for players (CMake: BURNOUT_TEST_PAGES=OFF).
+#if BURNOUT_TEST_PAGES
 REXCVAR_DEFINE_STRING(mod_pages_test_keys, "", "Burnout/Mods",
                       "Test runs only: keys pressed on an open JUKEBOX or MODS page, one every 0.8 s, from the page's "
                       "opening: U D L R A B, T for LT, Q and E for L and R (a scripted pad does not reach the pages). "
@@ -62,6 +64,13 @@ REXCVAR_DEFINE_STRING(mod_pages_test_open, "", "Burnout/Mods",
 REXCVAR_DEFINE_INT32(mod_pages_test_open_at, 20, "Burnout/Mods",
                      "Test runs only: the second mod_pages_test_open opens its page (20; later to have the front end "
                      "behind the page instead of the opening movies)");
+#define TEST_PAGE(name) REXCVAR_GET(mod_pages_test_##name)
+#else
+#define TEST_PAGE(name) Test_##name()
+static std::string Test_open() { return {}; }
+static std::string Test_keys() { return {}; }
+static int Test_open_at() { return 0; }
+#endif
 
 #if BANJO_RENUT_RENDERER
 namespace renut::gpu {
@@ -143,9 +152,17 @@ const char* const kConfigKeys[] = {"language", "frame_cap", "banjo_renut_render_
                                    // The base's port 1866: what adjusts TAA, one of the anti-aliasing choices.
                                    "renut_taa_frames", "renut_taa_motion", "renut_taa_ghost_removal",
                                    "renut_taa_flicker", "renut_taa_sharpness", "renut_taa_jitter", "renut_taa_objects",
-                                   "banjo_renut_upscale_filter",
-                                   "renut_lsfg_mode", "renut_lsfg_performance",
-                                   "msaa_level", "four_core_mode", "banjo_show_fps", "burnout_360_icons"};
+                                   "banjo_renut_upscale_filter", "renut_mako_sharpness",
+                                   "renut_lsfg_mode", "renut_lsfg_performance", "renut_lsfg_flow",
+                                   "renut_lsfg_height_handheld", "renut_lsfg_height_docked",
+                                   "msaa_level", "msaa_level_handheld", "msaa_level_docked", "four_core_mode",
+                                   "banjo_show_fps", "burnout_360_icons"};
+// The rows that are not here on purpose: CONTROLS has them, or they are about the six-button menu itself. Any other row
+// a later base brings is put at the end of the page by itself (owner, 2026-12-29: the page has the base's new settings).
+bool ConfigElsewhere(const std::string& key) {
+  return key == "input_xbox_layout" || key.starts_with("input_joycon_") || key == "input_right_stick_throttle" ||
+         key == "input_rumble" || key == "input_rumble_intensity" || key == "input_menu_combo" || key.starts_with("menu_");
+}
 // The concept's names for them (upper case, as the game's menus).
 const char* ConfigLabel(const std::string& key, const std::string& fallback) {
   static const std::pair<const char*, const char*> kNames[] = {
@@ -161,7 +178,11 @@ const char* ConfigLabel(const std::string& key, const std::string& fallback) {
       {"renut_taa_sharpness", "TAA SHARPNESS"}, {"renut_taa_jitter", "TAA PIXEL SHIFT"},
       {"renut_taa_objects", "TAA MOVING OBJECTS"},
       {"banjo_renut_upscale_filter", "UPSCALE FILTER"}, {"renut_lsfg_mode", "FRAME GENERATION (LSFG)"},
-      {"renut_lsfg_performance", "FRAME GENERATION MODEL"},
+      {"renut_lsfg_performance", "FRAME GENERATION MODEL"}, {"renut_lsfg_flow", "FRAME GENERATION DETAIL"},
+      {"renut_lsfg_height_handheld", "HANDHELD GENERATED FRAME SIZE"},
+      {"renut_lsfg_height_docked", "DOCKED GENERATED FRAME SIZE"}, {"renut_mako_sharpness", "MAKO SHARPNESS"},
+      {"msaa_level_handheld", "HANDHELD MSAA"}, {"msaa_level_docked", "DOCKED MSAA"},
+     
       {"banjo_show_fps", "FPS COUNTER"}, {"burnout_360_icons", "360 ICONS"}};
   for (const auto& [k, n] : kNames)
     if (key == k) return n;
@@ -183,7 +204,7 @@ const ConfigInfo* FindConfigInfo(const std::string& key) {
        "A cap does not make the game faster. A low cap can feel steadier.", "Off", "", "Off"},
       {"banjo_renut_render_height_handheld",
        "Size of the 3D picture in handheld mode. Used while handheld dynamic resolution is off.",
-       "Lower is faster but blurrier.", "540", "720", "720"},
+       "Lower is faster but blurrier. SSAA is drawn larger than the screen: sharpest, and slow.", "540", "1080", "720"},
       {"banjo_renut_dynamic_resolution_handheld",
        "Makes the 3D picture smaller for a moment when the game gets busy.",
        "On is steadier but can look blurrier.", "true", "false", "false"},
@@ -226,7 +247,17 @@ const ConfigInfo* FindConfigInfo(const std::string& key) {
        "Costs speed, and the controls react a little later.", "0", "1", "0"},
       {"renut_lsfg_performance", "How carefully the generated frames are made. Only used with frame generation.",
        "Quality costs more speed.", "true", "false", "true"},
-      {"msaa_level", "The game's own edge smoothing.", "Higher is smoother but slower.", "1", "4", "1"},
+      {"renut_lsfg_flow", "How finely frame generation follows movement. Full follows small, fast things best.",
+       "Full costs the most speed. Only used with frame generation.", "4", "1", "4"},
+      {"renut_lsfg_height_handheld", "Size of the generated frames in handheld mode. The real frames stay as they are.",
+       "Lower is faster but softer. Only used with frame generation.", "360", "720", "720"},
+      {"renut_lsfg_height_docked", "Size of the generated frames on the TV. The real frames stay as they are.",
+       "Lower is faster but softer. Only used with frame generation.", "360", "1080", "720"},
+      {"renut_mako_sharpness", "How much the MAKO upscale filter sharpens the picture.",
+       "No effect. Only used when UPSCALE FILTER is MAKO.", "", "", "0.8"},
+      {"msaa_level", "The game's own edge smoothing.", "Higher is smoother but slower.", "1", "8", "1"},
+      {"msaa_level_handheld", "The game's own edge smoothing in handheld mode.", "Higher is smoother but slower.", "1", "8", "1"},
+      {"msaa_level_docked", "The game's own edge smoothing on the TV.", "Higher is smoother but slower.", "1", "8", "1"},
       {"four_core_mode", "Lets the game use all four processor cores when started from its Home Menu icon.",
        "On is much faster. Leave it on.", "true", "", "true"},
       {"banjo_show_fps", "Shows the frames per second in the top left corner.", "Almost no effect.", "", "", "true"},
@@ -947,9 +978,9 @@ ms::Prompt PromptOf(const char* button, const std::string& action) {
   return {text, {button}};
 }
 
-// The rank of the player's World Tour, 0 (Harmless) to 9 (Dominator), or -1: the word the game's own GetRank reads
+// The rank of the player's World Tour, 0 (Harmless) to 9 (Dominator) and 10 (Elite), or -1: the word the game's own GetRank reads
 // (sub_820FBE68), counted from 1. Checked with two player files, see docs/burnout-notes.md.
-// shortcut: 11 (Elite) shows no badge, because which plate the game gives it has not been seen; look at such a file to add it.
+// Elite's plate: the owner's picture of the game's own CAR SELECT, 2026-12-29; the word was not read with such a file.
 bool g_player_known = false;  // the main menu has come up: before that the word is 1 for everyone
 int PlayerRank() {
   auto* memory = REX_KERNEL_MEMORY();
@@ -957,7 +988,7 @@ int PlayerRank() {
   uint32_t rank = 0;
   std::memcpy(&rank, memory->TranslateVirtual<uint8_t*>(0x8281FA7C), 4);
   rank = rex::byte_swap(rank);
-  return rank >= 1 && rank <= 10 ? int(rank) - 1 : -1;
+  return rank >= 1 && rank <= 11 ? int(rank) - 1 : -1;
 }
 
 // The page's frame: what is behind it darkened, the title, the prompts. Returns the page to draw on.
@@ -1660,16 +1691,16 @@ bool ModPagesDialog::WantsFrame() const {
     return true;
   if (ms::Loaded() && !burnout::menu_patch::FrontEndShown()) return true;  // (one frame: a race has no use for the menu art)
   if (burnout::menu_patch::CurrentScreen() != s_->last_screen) return true;  // (one frame: the screen's change is noted)
-  return !s_->test_opened && !REXCVAR_GET(mod_pages_test_open).empty();  // (test runs: until the page was opened)
+  return !s_->test_opened && !TEST_PAGE(open).empty();  // (test runs: until the page was opened)
 }
 
 void ModPagesDialog::OnDraw(ImGuiIO& io) {
   const SdkContextScope context;  // 2026-12-19: the PC build shows the pages too
   burnout::controls_page::LoadArt(immediate_drawer_ ? immediate_drawer_() : nullptr);
   State& s = *s_;
-  if (!s.test_opened && ImGui::GetTime() > double(REXCVAR_GET(mod_pages_test_open_at))) {  // mod_pages_test_open
+  if (!s.test_opened && ImGui::GetTime() > double(TEST_PAGE(open_at))) {  // mod_pages_test_open
     s.test_opened = true;
-    const std::string test = REXCVAR_GET(mod_pages_test_open);
+    const std::string test = TEST_PAGE(open);
     if (test == "mods") Open(Page::kMods, From::kDriverDetails);
     else if (test == "achievements" || test == "sample_achievements") OpenAchievements(From::kDriverDetails);
     else if (test == "config") Open(Page::kConfig, From::kDriverDetails);
@@ -1718,10 +1749,13 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       s.cfg_was_reset = false;
       s.cfg_scroll = 0;
       if (auto* menu = blur::GameMenuDialog::Instance())
-        if (auto* rows = menu->ConfigBegin())
+        if (menu->ConfigBegin()) {
           for (const char* key : kConfigKeys)
-            for (size_t i = 0; i < rows->size(); ++i)
-              if ((*rows)[i].key == key) s.cfg.push_back(i);
+            for (size_t i = 0; const auto* row = menu->ConfigAt(i); ++i)
+              if (row->key == key) s.cfg.push_back(i);
+          for (size_t i = 0; const auto* row = menu->ConfigAt(i); ++i)  // the sticks, and what a later base adds
+            if (!ConfigElsewhere(row->key) && std::find(s.cfg.begin(), s.cfg.end(), i) == s.cfg.end()) s.cfg.push_back(i);
+        }
     }
     s.from = From(g_request_from.load());
     if (s.page == Page::kControls) burnout::controls_page::Open();
@@ -1879,7 +1913,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
   g_test_key = 0;
   {
     // MP-B 0.3.1: "abc|def|..." gives each opening of a page its own keys (the last part for every later one).
-    std::string keys = REXCVAR_GET(mod_pages_test_keys);
+    std::string keys = TEST_PAGE(keys);
     for (int part = 1; part < s.openings; ++part) {
       const size_t bar = keys.find('|');
       if (bar == std::string::npos) break;
@@ -2007,7 +2041,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     ok.text = "OK";
     box.rows.push_back(ok);
 #if !REX_PLATFORM_SWITCH
-    if (const std::string test = REXCVAR_GET(mod_pages_test_open); test.rfind("sample", 0) == 0) box = SampleView(test, &s.row);
+    if (const std::string test = TEST_PAGE(open); test.rfind("sample", 0) == 0) box = SampleView(test, &s.row);
 #endif
     StyledArgs args{};
     args.dl = dl;
@@ -2873,7 +2907,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
           State::AchRow r;
           r.unlocked = manager->IsUnlocked(a.id);
 #if !REX_PLATFORM_SWITCH
-          if (REXCVAR_GET(mod_pages_test_open) == "sample_achievements") r.unlocked = a.id % 3 != 0;  // the look of both states
+          if (TEST_PAGE(open) == "sample_achievements") r.unlocked = a.id % 3 != 0;  // the look of both states
 #endif
           const int cat = burnout::achievements::CategoryOf(a.id);
           if (cat < 0) unknown += " " + std::to_string(a.id);
@@ -3126,12 +3160,14 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       } else if (Pressed(confirm, ImGuiKey_Enter, false)) {
         if (s.cfg_ask == 2) {
           int changed = 0;
-          for (const size_t at : s.cfg)
-            if (const ConfigInfo* info = FindConfigInfo((*all)[at].key))
-              if (const int def = ChoiceOf((*all)[at], info->def); def >= 0 && def != (*all)[at].value) {
-                menu->ConfigSet(at, def);
-                ++changed;
-              }
+          for (const size_t at : s.cfg) {
+            const auto& st = *menu->ConfigAt(at);
+            const ConfigInfo* info = FindConfigInfo(st.key);
+            if (const int def = info ? ChoiceOf(st, info->def) : st.default_choice; def >= 0 && def != st.value) {
+              menu->ConfigSet(at, def);
+              ++changed;
+            }
+          }
           s.cfg_was_reset = true;
           REXLOG_INFO("[pages] CONFIGURATION: all settings reset to default ({} changed)", changed);
         }
@@ -3160,7 +3196,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         } else if (step) {
           const size_t at = s.cfg[size_t(s.row)];
           menu->ConfigChange(at, step);
-          const auto& st = (*all)[at];
+          const auto& st = *menu->ConfigAt(at);
           REXLOG_INFO("[pages] CONFIGURATION: {} = {}", st.key,
                       st.value >= 0 ? st.choices[size_t(st.value)].raw : st.custom);
         }
@@ -3198,7 +3234,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
           p.Text("RESET ALL TO DEFAULT", 370, y - 9, 17, {.colour = ink, .align = ms::Align::kCentre});
           continue;
         }
-        const auto& st = (*all)[s.cfg[size_t(i)]];
+        const auto& st = *menu->ConfigAt(s.cfg[size_t(i)]);
         p.Text(ConfigLabel(st.key, Upper(st.label)), 92, y - 9, 17, {.colour = ink, .max_w = 365});
         const bool pending = st.restart && st.value != st.running;
         std::string value = st.value >= 0 && st.value < int(st.choices.size()) ? st.choices[size_t(st.value)].label : st.custom;
@@ -3216,7 +3252,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         Details(p, 950, 176, 592, "RESET ALL TO DEFAULT", "Puts every setting on this page back to its default. Your controls, saves and mods stay as they are.", {}, {},
                 s.cfg_was_reset ? "DONE: ALL SETTINGS ARE DEFAULT" : "");
       } else if (rows) {
-        const auto& st = (*all)[s.cfg[size_t(s.row)]];
+        const auto& st = *menu->ConfigAt(s.cfg[size_t(s.row)]);
         const ConfigInfo* info = FindConfigInfo(st.key);
         std::vector<DetailRow> best;
         const auto add = [&](const char* name, const char* raw, ms::Art wheel) {
@@ -3226,6 +3262,8 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
           add(st.key == "renut_lsfg_mode" ? "SMOOTHEST" : "BEST LOOKING", info->best, ms::kWheelGold);
           add("DEFAULT", info->def, ms::kWheelSilver);
           add("FASTEST", info->fastest, ms::kWheelBronze);
+        } else if (st.default_choice >= 0 && st.default_choice < int(st.choices.size())) {
+          best.push_back({"DEFAULT", shown(st.choices[size_t(st.default_choice)].label), ms::kWheelSilver});
         }
         std::string note = info ? info->speed : "";
         if (st.restart) note += std::string(note.empty() ? "" : " ") + (st.value != st.running ? "Changed: takes effect at the next start." : "Takes effect at the next start.");
@@ -3264,7 +3302,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         ItalicText(dl, font, mid, ImVec2(lx0 + 34 * u, ty), chosen ? kCardInk : kYellow, "RESET ALL TO DEFAULT");
         continue;
       }
-      const auto& st = (*all)[s.cfg[size_t(i)]];
+      const auto& st = *menu->ConfigAt(s.cfg[size_t(i)]);
       ItalicText(dl, font, mid, ImVec2(lx0 + 34 * u, ty), col, ConfigLabel(st.key, Upper(st.label)), val_c - lx0 - 160 * u);
       std::string value = st.value >= 0 && st.value < int(st.choices.size()) ? Upper(st.choices[size_t(st.value)].label)
                                                                            : Upper(st.custom);
@@ -3286,7 +3324,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     // that would be taller than the panel is made smaller, never drawn past it.
     if (rows) {
       const bool reset = s.row == settings;
-      const auto* st = reset ? nullptr : &(*all)[s.cfg[size_t(s.row)]];
+      const auto* st = reset ? nullptr : menu->ConfigAt(s.cfg[size_t(s.row)]);
       const ConfigInfo* info = st ? FindConfigInfo(st->key) : nullptr;
       const float hx = rx0 + 26 * u, room = rx1 - 22 * u - hx;
       auto label_of = [&](const char* raw) {

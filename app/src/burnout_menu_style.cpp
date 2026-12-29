@@ -653,6 +653,14 @@ void Page::Rank(const std::string& a, const std::string& b, const std::string& c
   Image(kRankBack, 768, 0, 512, 256);
   if (rank >= 0 && rank < 10)
     Image(kRankPlates, 972, 72, 90, 90, {.degrees = 45, .part = {float(rank % 5) * 101.6f + 2, float(rank / 5) * 101.4f + 2, 99, 99}});
+  if (rank == 10) {  // Elite: the sheet has its plate in two halves, side by side at the bottom
+    constexpr float k = 90.0f / 99, w = 93 * k, top = 48 * k, bottom = 46 * k;  // (the other plates' scale)
+    const auto half = [&](float px, float py, float rows, float h, float middle) {  // `middle`: along the turned plate
+      Image(kRankPlates, 1017 - middle * 0.70711f - w / 2, 117 + middle * 0.70711f - h / 2, w, h, {.degrees = 45, .part = {px, py, 93, rows}});
+    };
+    half(6, 204, 48, top, -bottom / 2);
+    half(107, 206, 46, bottom, top / 2);
+  }
   if (rank >= 0 && rank < 10) {  // the top star glints as on the game's own badge: every 6.6 s, 0.9 s up and 1.2 s down
     const float t = float(std::fmod(ImGui::GetTime(), 6.6)), k = t < 0.9f ? t / 0.9f : std::max(0.0f, 1 - (t - 0.9f) / 1.2f);
     const ImVec2 c = P(1023, 81);
@@ -666,8 +674,9 @@ void Page::Rank(const std::string& a, const std::string& b, const std::string& c
   const auto line = [&](const std::string& t, float x, float y, float cap, ImU32 col) {
     Text(t, x, y, cap, {.colour = col, .align = Align::kRight, .slant = 0.2f, .degrees = -2.2f, .max_w = 260});
   };
-  static constexpr uint32_t kOfRank[10] = {0xA9D2E6, 0x86BFE0, 0x86C9B4, 0xA3C48F, 0xC2B96E, 0xD3B65A, 0xE0B548, 0xE08C4A, 0xEE5A63, 0xE2464D};
-  const uint32_t of = rank >= 0 && rank < 10 ? kOfRank[rank] : 0xFFFFFF;
+  static constexpr uint32_t kOfRank[11] = {0xA9D2E6, 0x86BFE0, 0x86C9B4, 0xA3C48F, 0xC2B96E, 0xD3B65A, 0xE0B548, 0xE08C4A, 0xEE5A63, 0xE2464D,
+                                             0xE6C95C};  // (Elite: its star's gold; the game writes ELITE in near black)
+  const uint32_t of = rank >= 0 && rank <= 10 ? kOfRank[rank] : 0xFFFFFF;
   line(a, 970, 74, 24, IM_COL32(of >> 16, (of >> 8) & 255, of & 255, 255));
   line(b, 948, 113, 20, kOrange);
   line(c, 968, 148, 20, kOrange);

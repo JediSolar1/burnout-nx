@@ -92,6 +92,8 @@ class GameMenuDialog : public rex::ui::ImGuiDialog {
   struct Setting;
   std::vector<Setting>* ConfigBegin();
   std::vector<Setting>* ConfigRows();  // as they are (each frame)
+  // 2026-12-29: a row by its number, for the page: the Settings rows, then the Sticks tab's (its reset row aside). Null past the end.
+  Setting* ConfigAt(size_t row);
   void ConfigChange(size_t row, int step);
   void ConfigSet(size_t row, int choice);  // 2026-12-19: one choice by its number (the page's reset)
   void ConfigEnd();

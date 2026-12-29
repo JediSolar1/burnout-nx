@@ -692,7 +692,10 @@ the table of script functions the handler stands before its name, not after it. 
 Confirmed on the current revision in the PC build with two player files: one read 10 with 409 stars while the game
 showed DOMINATOR, the other 1 with 10 stars while it showed HARMLESS. Before a player file is loaded the word is 1, so the
 menus show no badge until the main menu has come up.
-Not seen: rank 11 (Elite). The menus show no badge for it.
+Rank 11 is Elite: with 11 written into the word in a running PC game the game's own menus show ELITE and its badge, the one
+in the owner's picture. No player file with that rank was read. The badge lies in the sheet at `fe/FeMain.bin` `0xCF5000`
+(512 x 256) in two halves turned by 45 degrees; `Page::Rank` puts them together. The game writes ELITE nearly black; the
+port's pages use the star's gold, which can be read on the dark band.
 
 ## How the game's own menus move (2026-12-29, measured)
 

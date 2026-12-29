@@ -56,6 +56,7 @@ bool FrontEndShown();
 // MP-B 0.3.0: the front end's current screen (the game's screen manager, +0xE0; 0 before the first menu choice).
 // PC run x16_diag: 4 the main menu, 0x19 BURNOUT CLIPS (also under its popups). Safe from any thread.
 constexpr uint32_t kScreenMainMenu = 0x04;
+constexpr uint32_t kScreenTourRank = 0x0A, kScreenTourEvent = 0x0C;  // World Tour: rank, location (0x0B), event
 constexpr uint32_t kScreenClips = 0x19;
 uint32_t CurrentScreen();
 // MP-B 0.3.1. The game's online main menu (QUICK MATCH ...), and the screens of the start flow (the start screen and

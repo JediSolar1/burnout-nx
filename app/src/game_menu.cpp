@@ -1390,13 +1390,18 @@ std::vector<GameMenuDialog::Setting>* GameMenuDialog::ConfigBegin() {
   LoadValues();
   return &settings_;
 }
+GameMenuDialog::Setting* GameMenuDialog::ConfigAt(size_t row) {
+  if (row < settings_.size()) return &settings_[row];
+  row -= settings_.size();
+  return row < sticks_.size() && sticks_[row].key != kResetKey ? &sticks_[row] : nullptr;
+}
 void GameMenuDialog::ConfigChange(size_t row, int step) {
-  if (row < settings_.size())
-    Change(settings_[row], step);
+  if (Setting* s = ConfigAt(row)) Change(*s, step);
 }
 void GameMenuDialog::ConfigSet(size_t row, int choice) {
-  if (row >= settings_.size() || choice < 0 || choice >= int(settings_[row].choices.size())) return;
-  Setting& s = settings_[row];
+  Setting* const at = ConfigAt(row);
+  if (!at || choice < 0 || choice >= int(at->choices.size())) return;
+  Setting& s = *at;
   if (s.value == choice) return;
   s.value = choice;
   s.dirty = true;

@@ -107,7 +107,7 @@ struct Page {
   void Folder(float x, float y, float w, float h, const std::vector<std::string>& tabs, int on) const;
   void Sticker(rex::ui::ImmediateTexture* tex, float cx, float cy, float w, float degrees, bool on) const;
   void Stamp(const std::string& text, float cx, float cy, float cap, float degrees, ImU32 colour) const;
-  // Top right: three lines of text, and the badge of the player's rank (0 to 9; -1: not known, no badge).
+  // Top right: three lines of text, and the badge of the player's rank (0 to 9, 10: Elite; -1: not known, no badge).
   void Rank(const std::string& a, const std::string& b, const std::string& c, int rank) const;
 
  private:
