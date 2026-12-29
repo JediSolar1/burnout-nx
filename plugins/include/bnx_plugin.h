@@ -218,6 +218,8 @@ typedef struct BnxPageView {
   uint32_t action_serial;  /* when it changes, the host does `action` once (a plugin asks the game for something) */
   uint32_t action;         /* BNX_ACTION_* */
   const char* panel_extra[2]; /* BROWSER: two more lines of the panel under line[2], or NULL */
+  /* -- 0.2.0 of the Switch port (host_min = 0.5.12 for a plugin that writes these) -- */
+  const char* badge[3];       /* styled pages: three short lines at the top right, beside the badge of the player's rank; NULL: none */
 } BnxPageView;
 enum { BNX_PAGE_STYLE_PLAIN = 0,
        BNX_PAGE_STYLE_BROWSER = 1, /* sections of rows (text, tag, value) on the left, the panel as DETAILS on the right */

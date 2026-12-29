@@ -115,6 +115,7 @@ struct PluginView {
   bool credits = false;
   uint32_t action_serial = 0;
   std::vector<std::pair<std::string, std::string>> details;  // 0.2.0: OPTIONS: what is inside the chosen menu
+  std::string badge[3];        // 0.2.0: the lines beside the rank badge
   bool action_primed = false;  // the serial of this opening's first reading is taken without acting on it
 };
 
@@ -948,6 +949,18 @@ ms::Prompt PromptOf(const char* button, const std::string& action) {
   return {text, {button}};
 }
 
+// The rank of the player's World Tour, 0 (Harmless) to 9 (Dominator), or -1: the word the game's own GetRank reads
+// (sub_820FBE68), counted from 1. Checked with two player files, see docs/burnout-notes.md.
+// shortcut: 11 (Elite) shows no badge, because which plate the game gives it has not been seen; look at such a file to add it.
+int PlayerRank() {
+  auto* memory = REX_KERNEL_MEMORY();
+  if (!memory) return -1;
+  uint32_t rank = 0;
+  std::memcpy(&rank, memory->TranslateVirtual<uint8_t*>(0x8281FA7C), 4);
+  rank = rex::byte_swap(rank);
+  return rank >= 1 && rank <= 10 ? int(rank) - 1 : -1;
+}
+
 // The page's frame: what is behind it darkened, the title, the prompts. Returns the page to draw on.
 ms::Page BeginStyled(const StyledArgs& a, float dim, float prompt_y) {
   const PluginView& v = *a.v;
@@ -964,6 +977,7 @@ ms::Page BeginStyled(const StyledArgs& a, float dim, float prompt_y) {
   p.Backdrop(dim);
   const float t = float(std::clamp((now - g_motion.start) / 0.25, 0.0, 1.0));
   p.Title(title, sub, 1.0f - (1.0f - t) * (1.0f - t));
+  if (!v.badge[0].empty()) p.Rank(v.badge[0], v.badge[1], v.badge[2], PlayerRank());
   std::vector<ms::Prompt> prompts;
   if (a.prompts) {
     p.Prompts(*a.prompts, prompt_y, 1110);
@@ -1414,6 +1428,7 @@ PluginView SampleView(const std::string& test, int* row) {
     v.subtitle = "[MAIN MENU]";
     v.help = "Browse open lobbies and games already underway.";
     v.alt_button = "Y", v.alt_action = "SETTINGS";
+    v.badge[0] = "TALLY", v.badge[1] = "burn567#042", v.badge[2] = "CONNECTED";
     for (const char* t : {"AVAILABLE GAMES", "QUICK MATCH", "CUSTOM MATCH", "CREATE MATCH", "SCOREBOARDS", "OPTIONS"}) v.rows.emplace_back().text = t;
     *row = 0;
     return v;
@@ -1422,6 +1437,7 @@ PluginView SampleView(const std::string& test, int* row) {
   v.subtitle = "[AVAILABLE GAMES]";
   v.help = "Select a session to join its lobby. A game in progress can be joined once its race ends.";
   v.alt_button = "Y", v.alt_action = "REFRESH", v.row_action = "JOIN";
+  v.badge[0] = "TALLY", v.badge[1] = "4 GAMES", v.badge[2] = "ONLINE";
   const auto add = [&](const char* text, const char* sub, const char* tag, const char* value, const char* extra, uint32_t flags) {
     PluginRow& r = v.rows.emplace_back();
     r.text = text, r.sub = sub, r.tag = tag, r.value = value, r.extra = extra, r.flags = flags;
@@ -1563,6 +1579,7 @@ struct ModPagesDialog::State {
   std::vector<std::pair<std::string, std::string>> hub_details[5];  // by Item::kind: what is inside, read once an opening
   int hub_read = -1;                                               // the opening they were read in
   bool hub = false, hub_online = false, hub_return = false;
+  std::string hub_badge[3];
   int hub_row = 0;
   uint32_t hub_mode = 3;  // the multiplayer page to come back to: 2 the online main menu, 3 the online settings
   int openings = 0;  // pages opened so far (mod_pages_test_keys' parts)  // ... when, and the player's last press since (steady clock)
@@ -2025,6 +2042,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     hub.title = "OPTIONS";
     hub.subtitle = s.hub_online ? "[ONLINE]" : "[ONLINE SETTINGS]";
     hub.help = items[size_t(s.row)].help;
+    for (int k = 0; k < 3; ++k) hub.badge[k] = s.hub_badge[k];
     for (const Item& it : items) {
       PluginRow r;
       r.text = it.text;
@@ -2078,6 +2096,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         PluginView& v = s.view;
         const auto text = [](const char* t) { return t ? std::string(t, strnlen(t, 400)) : std::string(); };
         v.heading_text = text(view.heading_text);
+        for (int k = 0; k < 3; ++k) v.badge[k] = text(view.badge[k]);
         v.heading_tag = text(view.heading_tag);
         v.heading_value = text(view.heading_value);
         v.empty_text = text(view.empty_text);
@@ -2178,6 +2197,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
             // MP-B 0.3.2: the OPTIONS menu; B there comes back to the page that asked (hub_mode).
             s.hub = true;
             s.hub_online = (action & 1u) != 0;
+            for (int k = 0; k < 3; ++k) s.hub_badge[k] = s.hub_online ? s.view.badge[k] : std::string();
             s.hub_mode = s.hub_online ? 2u : 3u;
             s.hub_row = 0;
             s.hub_return = false;
@@ -2829,7 +2849,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       args.W = W, args.H = H, args.dl = dl, args.v = &v, args.prompts = &prompts;
       const ms::Page p = BeginStyled(args, 0.35f, 652);
       p.Folder(64, 216, 1150, 412, {std::begin(kAchTabNames), std::end(kAchTabNames)}, tab);
-      p.Rank(std::to_string(s.ach_unlocked) + " / " + std::to_string(s.ach_count), std::to_string(s.ach_g_earned) + "G", "OF " + std::to_string(s.ach_g) + "G", -1);
+      p.Rank(std::to_string(s.ach_unlocked) + " / " + std::to_string(s.ach_count), std::to_string(s.ach_g_earned) + "G", "OF " + std::to_string(s.ach_g) + "G", PlayerRank());
       bool made = false;  // one a frame: cutting a picture out takes some milliseconds
       const auto sticker = [&](const State::AchRow& r) -> rex::ui::ImmediateTexture* {
         const uint32_t key = r.info.id * 2 + (r.unlocked ? 1 : 0);

@@ -681,3 +681,14 @@ are painted in our copies of its bundles (`PaintButtons`, package `b4buttontextu
 `burnout_menu_patch.cpp` compares the bytes with the player's own sheet and paints only on an exact match, so no other texture can be
 hit. A change paints the known sheets again if they still hold what was painted last, and `NoteTextureWritten` makes the renderer
 look at the whole texture. The files made at start hold the game's icons (`kPatchVersion` 11).
+
+## The player's World Tour rank (2026-12-29)
+
+The word at `0x8281FA7C` is the rank, counted from 1 (Harmless) to 10 (Dominator); the word before it is the number of
+stars. The game's own menu script reads it: `GetRank` is `sub_821AF680`, which returns `sub_820FBE68(0x8281FA78)`. In
+the table of script functions the handler stands before its name, not after it. The stars missing to the next rank are
+`sub_820FBE70` on the same struct, and the colours the game gives a rank are at `0x825F628C`, three bytes each.
+
+Confirmed on the current revision in the PC build with two player files: one read 10 with 409 stars while the game
+showed DOMINATOR, the other 1 with 10 stars while it showed HARMLESS. Before a player file is loaded the word is 1.
+Not seen: rank 11 (Elite). The menus show no badge for it.

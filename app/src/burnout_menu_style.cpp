@@ -617,7 +617,9 @@ void Page::Rank(const std::string& a, const std::string& b, const std::string& c
   const auto line = [&](const std::string& t, float x, float y, float cap, ImU32 col) {
     Text(t, x, y, cap, {.colour = col, .align = Align::kRight, .slant = 0.2f, .degrees = -2.2f, .max_w = 260});
   };
-  line(a, 970, 74, 24, kWhite);
+  static constexpr uint32_t kOfRank[10] = {0xA9D2E6, 0x86BFE0, 0x86C9B4, 0xA3C48F, 0xC2B96E, 0xD3B65A, 0xE0B548, 0xE08C4A, 0xEE5A63, 0xE2464D};
+  const uint32_t of = rank >= 0 && rank < 10 ? kOfRank[rank] : 0xFFFFFF;
+  line(a, 970, 74, 24, IM_COL32(of >> 16, (of >> 8) & 255, of & 255, 255));
   line(b, 948, 113, 20, kOrange);
   line(c, 968, 148, 20, kOrange);
 }

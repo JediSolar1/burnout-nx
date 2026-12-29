@@ -129,6 +129,7 @@ struct State {
   std::string last_connect = "NOT TRIED", last_discovery = "NOT TRIED", last_join = "NOT TRIED";
   // Strings handed to the host (valid until the next callback).
   std::string s_text, s_tag, s_value, s_note, s_line[3], s_heading, s_source, s_panel_note, s_empty, s_alt;
+  std::string s_badge[3];
 };
 State g;
 
@@ -1341,6 +1342,13 @@ const char kExampleAddress[] = "203.0.113.42 (AN EXAMPLE)";  // never a real add
 
 void PageView(void*, BnxPageView* out) {
   bnx::Lock lock(g_mutex);
+  if (g.screen == Screen::kBrowser || g.screen == Screen::kOnlineMenu || g.screen == Screen::kRooms) {
+    g.s_badge[0] = g.screen != Screen::kBrowser ? (g.phase == Phase::kHosting ? "THIS CONSOLE" : SelectedName())
+                   : g.phase == Phase::kOnline ? "ONLINE" : g.phase == Phase::kHosting ? "HOSTING" : g.phase == Phase::kBusy ? "CONNECTING" : "OFFLINE";
+    g.s_badge[1] = g.screen == Screen::kRooms ? std::to_string(g.rooms.size()) + (g.rooms.size() == 1 ? " GAME" : " GAMES") : WireName();
+    g.s_badge[2] = g.screen == Screen::kBrowser ? "YOUR NAME" : g.screen == Screen::kRooms ? "ONLINE" : "CONNECTED";
+    for (int k = 0; k < 3; ++k) out->badge[k] = g.s_badge[k].c_str();
+  }
   out->layout = BNX_PAGE_LAYOUT_PANEL;
   out->back_event = 1;
   out->select_serial = g.select_serial;
