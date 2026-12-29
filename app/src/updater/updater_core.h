@@ -32,12 +32,13 @@ inline constexpr uint64_t kMaxAssetBytes = 512ull << 20;
 struct Version {
   uint32_t major = 0, minor = 0, patch = 0;
   bool valid = false;
+  bool test = false;  // "PR-0.2.0": the owner's test version, older than 0.2.0 itself
 };
 // The first "X.Y.Z" (or "X.Y") in `text`, after an optional prefix: "0.5.11", "v0.5.11", "beta-0.5.12",
 // "release-candidate-0.6.0". A part over 99999 or no digits at all: invalid.
 Version ParseVersion(std::string_view text);
 int Compare(const Version& a, const Version& b);  // <0, 0, >0
-std::string ToString(const Version& v);            // "0.5.11"; "?" when invalid
+std::string ToString(const Version& v);            // "0.5.11", "PR-0.2.0"; "?" when invalid
 
 // ---- A minimal JSON reader (GitHub's release answer) -----------------------------------------------------------------
 struct Json {

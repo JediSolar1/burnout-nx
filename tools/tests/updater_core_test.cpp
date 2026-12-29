@@ -97,6 +97,10 @@ int main() {
   Check(Compare(V(0, 5, 11), V(0, 5, 11)) == 0, "equal");
   Check(ToString(V(0, 5, 11)) == "0.5.11", "ToString");
   Check(ToString(Version{}) == "?", "ToString invalid");
+  const Version pr = ParseVersion("PR-0.2.0");
+  Check(pr.valid && ToString(pr) == "PR-0.2.0", "test version");
+  Check(Compare(V(0, 1, 1), pr) < 0, "a test version is not offered the last release");
+  Check(Compare(V(0, 2, 0), pr) > 0, "a test version is offered its own release");
 
   // ---- JSON ----
   {
