@@ -231,7 +231,7 @@ std::chrono::steady_clock::time_point g_last_call;
 // MP-B 0.3.0: which main-menu row started the login. XBOX LIVE (option 2) and BURNOUT CLIPS (option 4) both run this
 // same login (PC run x6_opts, 2026-12-09: "[menu] option 4 chosen", then the ONLINE page over Burnout Clips). The
 // option is reported by the menu patch just before the game acts on it, on the game's thread.
-constexpr uint32_t kOptionXboxLive = 2, kOptionClips = 4, kOptionX = uint32_t(-4);
+constexpr uint32_t kOptionXboxLive = 2, kOptionClips = 4, kOptionX = uint32_t(-4), kOptionExitViewer = 19;
 uint32_t g_menu_choice = 0;
 std::chrono::steady_clock::time_point g_menu_choice_at;
 bool g_clips_run = false;  // this login was started by BURNOUT CLIPS: no ONLINE page
@@ -256,6 +256,15 @@ bool OnMenuOption(uint32_t option) {
   // option 2, PC run x16_diag). The screen manager names the screen the choice was made on.
   // World Tour's X is Burnout Clips too (0.2.0: it opened the ONLINE page first, PC run clip1).
   const uint32_t screen = burnout::menu_patch::CurrentScreen();
+  // The clip viewer's exit logs in again on its way back to Burnout Clips: the connection stays, with no ONLINE page
+  // (0.2.0, PC run clip10: it was taken for leaving, and Online Play opened).
+  if (screen == burnout::menu_patch::kScreenClipViewer && option == kOptionExitViewer) {
+    g_menu_choice = kOptionClips;
+    g_menu_choice_at = std::chrono::steady_clock::now();
+    g_clips_session = true;
+    g_skip_leave_notice = true;
+    return false;
+  }
   if (screen >= burnout::menu_patch::kScreenTourRank && screen <= burnout::menu_patch::kScreenTourEvent && option == kOptionX)
     option = kOptionClips;
   else if (screen != burnout::menu_patch::kScreenMainMenu)

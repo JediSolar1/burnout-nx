@@ -57,7 +57,7 @@ bool FrontEndShown();
 // PC run x16_diag: 4 the main menu, 0x19 BURNOUT CLIPS (also under its popups). Safe from any thread.
 constexpr uint32_t kScreenMainMenu = 0x04;
 constexpr uint32_t kScreenTourRank = 0x0A, kScreenTourEvent = 0x0C;  // World Tour: rank, location (0x0B), event
-constexpr uint32_t kScreenClips = 0x19;
+constexpr uint32_t kScreenClips = 0x19, kScreenClipViewer = 0x1B;
 uint32_t CurrentScreen();
 // MP-B 0.3.1. The game's online main menu (QUICK MATCH ...), and the screens of the start flow (the start screen and
 // the loading of the player file), where the port's credits line is shown. The ids were read from the game's own

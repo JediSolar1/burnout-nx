@@ -1697,7 +1697,7 @@ void PageView(void*, BnxPageView* out) {
       out->panel.source = g.s_source.c_str();
       for (int k = 0; k < 3; ++k) out->panel.line[k] = g.s_line[k].c_str();
       for (int k = 0; k < 2; ++k) out->panel_extra[k] = g.s_px[k].empty() ? nullptr : g.s_px[k].c_str();
-      g.s_panel_note = g.message;
+      g.s_panel_note = g.message == g.s_help ? "" : g.message;  // once is enough
       if (g.s_panel_note.empty() && !g.net.link) g.s_panel_note = std::string("NO NETWORK: ") + g.net.error;
       out->panel.note = g.s_panel_note.empty() ? nullptr : g.s_panel_note.c_str();
       break;
