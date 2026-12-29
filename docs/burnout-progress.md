@@ -1073,3 +1073,17 @@ player's files while the game runs. How the game's menus move, and where the ran
 - Switch guard build of `20f87149` in the emulator: Online Play and the mod notice are drawn right, no badge before a player file is
   loaded. A run of 430 s to a Traffic Attack (no crash in it; the car stood still for most of the event): 2,035,772 calls compared,
   0 differences, 10 differed once and not when repeated; 13,130,548 stack forwards checked, 0 differences; the pictures are right.
+
+## 2026-12-29, afternoon: clips, LOCALHOST and the last menu points (PC build, reproduced on this tree)
+
+- SAVE CLIP crashed the game. Fixed by naming setjmp and longjmp to the generator (`docs/burnout-notes.md`); the code was generated anew
+  with the whole `post_codegen.py`. A clip is saved ("Clip Saved"). Releases built before this have the same setting missing; not tried there.
+- LOCALHOST: a clip saved from a replay, shared (181,374 and 12,544 bytes), listed under My Shared Clips, downloaded and played to its end,
+  and still there after a restart. A room hosted while LOCALHOST runs uses the same server; closing the room leaves LOCALHOST on (its three
+  ports stay open); Stop Server closes them. `room_test`: all checks passed, with 64 clips stored. Not tried: Stop Server while a room is
+  hosted, starting LOCALHOST while an ordinary room is hosted, two consoles.
+- World Tour's X opens Burnout Clips. Rumble is a setting of Controls. The Elite badge follows the owner's picture; its word was seen only
+  by writing rank 11 into a running game.
+- `BURNOUT_TEST_PAGES` (on by default) builds the settings that open a page by themselves for tests. A player build is configured with
+  `-DBURNOUT_TEST_PAGES=OFF`; `tools/make_release.ps1` refuses a `playable` package without it.
+- Known: a clip's small picture is black. `f3_resolve_lock_readback = true` (PC run clip12) does not change it.

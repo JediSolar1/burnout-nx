@@ -725,3 +725,19 @@ game they were written for.
 In the crash event's profile (console, 2026-12-29) only 13 of the found functions appear, 3.0 % of the samples together. The four counted
 of the five largest need 83 to 87 %: `82567FC8` 74 to 64 cycles, `8259ECC0` (tan) 187 to 155, `8256FA20` 39 to 34, `8259C1F8` (atan2)
 135 to 118. None went in. The mixer's `sub_8256D640`, 53 % of the audio thread in split screen, has no counterpart among them.
+
+## Burnout Clips: what the port has to do for it (2026-12-29)
+
+- **setjmp and longjmp.** The game's picture code (JPEG and PNG) leaves an error with longjmp. `app/renut_config.toml` names both
+  (`setjmp_address`, `longjmp_address`); without them the error path returns into itself and calls a null pointer. Saving a clip takes that
+  path every time, because its PNG picture is tried as a JPEG first.
+- **Files.** A shared clip is two files, `b4replaybody` and `b4replayhead2`, together about 190 KB for six seconds. A limit on clips counts
+  pairs, not files.
+- **Screens.** 0x19 is Burnout Clips, 0x1A a list, 0x1B the viewer. The viewer's exit is option 19, and the game logs in again after it:
+  `burnout_online.cpp` takes it as Burnout Clips, not as leaving.
+- **LOCALHOST** is this machine's own address, so the clip server's address may equal the console's.
+- **World Tour's X** is option 0xFFFFFFFC.
+- **The small picture** is a 144x192 texture that the game renders and then reads with the CPU. The CPU finds zeros there, so the PNG is
+  black (350 bytes). Probably the resolve is not written back to the game's memory; not proven.
+- **Names.** `sub_82090850` writes a character of 0x100 and above as `\x` and four digits, into a buffer sized for one byte each. A clip name
+  with many such characters can overflow it. This is the game's own code, seen with a byte-swapped test name; not changed.
