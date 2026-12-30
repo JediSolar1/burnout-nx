@@ -1174,4 +1174,9 @@ Reproduced with the optimised NRO `FB40F98F...` of `8594fea3` (V1, docked, three
 - Errors: only the line for the empty shader package that lies there on purpose.
 - Mods, Configuration, Achievements and Controls from Driver Details are drawn right, and Back returns to the right row.
 - The shader cache: `docs/shader-variant-predictor-burnout.md`, "The 0.2.0 cache".
-- Not run: a guard build with the reflections and the popup fix; a race with 0.1.1's cache.
+- **Guard build of the final source `8594fea3`** (reflections at 2 of 6 sides) in the emulator, 480 s: start, menus, a Traffic Attack with crashes.
+  1,674,806 calls compared, 0 differences (3 differed once and not when repeated), 1,732,395 not comparable; 177 of 242 copies reached;
+  8,669,512 stack forwards checked, 0 differences; no error; the pictures are right. Split screen is not on that route.
+- The 275 counted natives stay out of 0.2.0: the gain is too small (the coordinator's call, on the counts in `burnout-notes.md`). They can be
+  taken up again if a console profile shows one of them with real time.
+- Not run: a race with 0.1.1's cache.
