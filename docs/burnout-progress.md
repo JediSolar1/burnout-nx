@@ -1134,3 +1134,31 @@ player's files while the game runs. How the game's menus move, and where the ran
   Available games and the two notices.
 - Known limit, older than the menus: X CHANGE CLIP SERVER counts controller 1's presses only (`FirstControllerXPresses`), so it does nothing for
   a player who started the game with controller 2.
+
+## 2026-12-29, evening: the reflections on the console, the last menus, and the training for 0.2.0
+
+- **Reflections drawn in turns** (`burnout_reflection_faces`, 2 of the 6 sides a frame), on the console with an everyday build of the same change
+  (V1, docked, three cores, 720 lines), 2 sides against 6 in the same run (`banjo_renut_ab_target = 100001`):
+
+  | Where | Frame rate, 2 / 6 sides | Game thread | Render thread |
+  | --- | --- | --- | --- |
+  | Split-screen Road Rage, AI driving, 6 windows | 26.8 / 25.5 | -5.0 % (+-3.1) | 18.7 / 20.8 ms |
+  | A race with its pause menu, single player, 4 windows | 60 / 60 | -6 to -11 % | -17 to -18 % |
+  | A crash event, single player, 6 windows | 58 to 60 / 58 to 60 | -3 to -19 % | -7 to -30 % |
+
+  The garage, the race, the crash, its replay view and both split-screen halves look right. A split-screen race was not compared.
+- **A saved clip with the reflections** (PC build of `8594fea3`, code generated anew, "17169 unread and left out"): it plays to its end, right.
+- **The menus not seen on the console before** (`46f9e921`): the online main menu, Available games (no game listed), Options (online), the mod
+  notice, both Controls pages, and Mods, Configuration, Achievements and Controls opened from a race's pause menu, with Back returning to
+  the right row. All drawn right. Still not seen there: the notice page ("XBOX LIVE", the reset question).
+- Going online logs two `Unimplemented XLIVEBASE message 00050079` lines. Not examined.
+- **Training** with the recording build of `8594fea3` (three cores, no A/B): split-screen Road Rage, single-player Road Rage, a full race with
+  its replay, a crash event, the menus; a second recording of a split-screen race. The game's clock against real time in split screen:
+  0.997 (277 s) and 0.999 (209 s).
+- **Generated code differs between two PCs** for the same commit: 43 of 699 files (stamps, `banjo_hot_cold.h`, 10 bulk files, 17 copies).
+  `banjo_hot_cold.h` comes from the local `pgo-inplace` profile; whether the others do too is not proven. Recording and use builds must come from
+  one tree.
+- **0.1.1's shader cache in this version** (counted from the files, not started on a console that way): the tag `uam110-sw8-bnx7` and the pipeline
+  list's version 9 are unchanged, so it is read. Its list needs 623 variants, of which 582 are found (0.1.1 itself showed 34 as missing that
+  were there, with vertex layout constants). Of those 582 only 118 have the machine code this version's uam makes: the rest is
+  the older, longer code, which stays in use because the tag did not change. No game shader uses dFdy (uam patch 17).
