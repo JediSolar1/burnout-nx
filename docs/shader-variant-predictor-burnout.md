@@ -231,6 +231,20 @@ Two traps met on the way:
 - `deko3d_variant_cache.py` leaves out the vertex layout constants (1430 and up) that the program adds, so 34 variants
   looked missing that were there. `make_shader_cache.py --log` finds them through the console's `deko3d.log`.
 
+## The 0.2.0 cache (2026-12-29)
+
+Made the same way with release 0.2.0's own NRO (`FB40F98F...`); `shader-cache.zip`, 611,313 bytes. Not published.
+
+| Thing | Value |
+| --- | --- |
+| Pipeline list | 3,860 records: 0.1.1's, the console's own, two PC recordings, and what the runs added. |
+| Stage variants the list needs | 631, all in the cache (597 as predicted, the rest with their vertex layout). The cache has 828 records (2,769,640 bytes). |
+| Fresh starts, only these files | Four: two races; split-screen Road Rage; a split-screen race; the menus and a crash event. 0 compiles in each, the cache file unchanged after the first three. |
+| 0.1.1's cache with this NRO | One start: read (1,032 records), 10 compiled up to car select, pictures right. No race was driven with it. |
+
+Trap: background compiles use at most 10 % of a core (`banjo_deko3d_background_compile_share`). After three sessions 67 variants were still
+waiting, drawn with the generic shaders meanwhile. A start with the share at 100 and 150 s in the menus finished them (67 compiles).
+
 ## For the web installer, later
 
 The base's installer compiles the variants in the page (uam in WebAssembly) from the player's own game, with

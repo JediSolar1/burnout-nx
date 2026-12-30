@@ -1162,3 +1162,16 @@ player's files while the game runs. How the game's menus move, and where the ran
   list's version 9 are unchanged, so it is read. Its list needs 623 variants, of which 582 are found (0.1.1 itself showed 34 as missing that
   were there, with vertex layout constants). Of those 582 only 118 have the machine code this version's uam makes: the rest is
   the older, longer code, which stays in use because the tag did not change. No game shader uses dFdy (uam patch 17).
+
+## 2026-12-29, night: the final 0.2.0 on the console
+
+Reproduced with the optimised NRO `FB40F98F...` of `8594fea3` (V1, docked, three cores, 720 lines). No source change after the training.
+
+- **Speed, new shader cache, 0 compiles** (10 s windows while driving): a single-player race 60 fps; a crash event 59 to 60; split-screen Road Rage 31 to
+  47; a split-screen race 39 to 60. The game's clock against real time in split screen: 0.999 and 0.999. While the cache was being made: 0.999 and 1.000.
+- One split-screen race before that gave 0.980, with two readings of 0.76 and 0.67 about 3 s apart. The cause was not found; four later
+  split-screen runs did not show it.
+- Errors: only the line for the empty shader package that lies there on purpose.
+- Mods, Configuration, Achievements and Controls from Driver Details are drawn right, and Back returns to the right row.
+- The shader cache: `docs/shader-variant-predictor-burnout.md`, "The 0.2.0 cache".
+- Not run: a guard build with the reflections and the popup fix; a race with 0.1.1's cache.
