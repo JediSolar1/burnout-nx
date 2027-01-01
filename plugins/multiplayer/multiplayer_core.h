@@ -349,6 +349,8 @@ constexpr char kCommunityName[] = "COMMUNITY";
 // MP-B 0.3.0: the Tally server (the owner's own lobby, in Docker), a built-in choice like COMMUNITY. Its address is
 // never built in: servers.ini names it (see BuiltinServers).
 constexpr char kTallyName[] = "TALLY";
+// 2026-12-29: the lobby and clip server inside the game itself (Burnout Clips' server only).
+constexpr char kLocalName[] = "LOCALHOST";
 constexpr uint16_t kTallyPort = 32860;
 
 inline std::string UpperText(std::string s) {
@@ -370,7 +372,7 @@ inline PresetProblem CheckPresetName(const std::string& name, const std::vector<
     all_spaces = all_spaces && c == ' ';
   }
   if (all_spaces || name.front() == ' ' || name.back() == ' ') return PresetProblem::kEmpty;
-  if (UpperText(name) == kCommunityName || UpperText(name) == kTallyName) return PresetProblem::kReserved;
+  if (UpperText(name) == kCommunityName || UpperText(name) == kTallyName || UpperText(name) == kLocalName) return PresetProblem::kReserved;
   for (size_t i = 0; i < all.size(); ++i)
     if (int(i) != except && UpperText(all[i].name) == UpperText(name)) return PresetProblem::kDuplicate;
   return PresetProblem::kNone;
@@ -382,7 +384,7 @@ inline const char* PresetProblemText(PresetProblem p) {
     case PresetProblem::kEmpty: return "A preset needs a name (no space at either end).";
     case PresetProblem::kTooLong: return "A preset's name has 16 characters at most.";
     case PresetProblem::kCharacters: return "Use letters, digits, spaces and - _ . only.";
-    case PresetProblem::kReserved: return "COMMUNITY and TALLY are built in: choose another name.";
+    case PresetProblem::kReserved: return "COMMUNITY, TALLY and LOCALHOST are built in: choose another name.";
     case PresetProblem::kDuplicate: return "Another preset already has that name.";
   }
   return "";

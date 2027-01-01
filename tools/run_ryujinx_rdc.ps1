@@ -9,8 +9,10 @@ param([int]$Seconds = 420, [string]$Name = "rdc", [string]$Toml = "", [string]$T
 $root = Split-Path -Parent $PSScriptRoot
 # renut-ultimate (2026-11-13): the RenderDoc folder from RENDERDOC_DIR, else banjo-nx's copy.
 $rdcDir = if ($env:RENDERDOC_DIR) { $env:RENDERDOC_DIR } else { "<RENDERDOC_DIR>" }
-$ryu = "<RYUJINX_BUILD_DIR>\Ryujinx.exe"
-$data = "<RYU_DATA>\katamari"
+# Port 1158 (Street12-NX, 2026-12-26): another PC's emulator, data folder and .NET from RENUT_RYU_EXE, RENUT_RYU_DATA and
+# RENUT_DOTNET_ROOT.
+$ryu = if ($env:RENUT_RYU_EXE) { $env:RENUT_RYU_EXE } else { "<RYUJINX_BUILD_DIR>\Ryujinx.exe" }
+$data = if ($env:RENUT_RYU_DATA) { $env:RENUT_RYU_DATA } else { "<RYU_DATA>\katamari" }
 $sd = Join-Path $data "sdcard\switch\katamari-nx"
 $nro = Join-Path $sd "katamari-nx.nro"
 $out = Join-Path $root "out\emu_runs\$Name"
@@ -25,7 +27,7 @@ if ($Toml) { if (Test-Path $sdToml) { Copy-Item $sdToml $savedToml -Force }; Cop
 New-Item -ItemType Directory -Force $out | Out-Null
 $logs = Join-Path $sd "logs"
 if (Test-Path $logs) { Remove-Item -Recurse -Force $logs }
-$env:DOTNET_ROOT = "<DOTNET_ROOT>"
+$env:DOTNET_ROOT = if ($env:RENUT_DOTNET_ROOT) { $env:RENUT_DOTNET_ROOT } else { "<DOTNET_ROOT>" }
 # An explicit layer through VK_LAYER_PATH: it is enabled by VK_INSTANCE_LAYERS (ENABLE_VULKAN_RENDERDOC_CAPTURE alone only
 # acts on an implicit, registered layer: the first run's trigger found no target).
 $env:VK_LAYER_PATH = $rdcDir

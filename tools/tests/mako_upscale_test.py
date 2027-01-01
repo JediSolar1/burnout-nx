@@ -331,7 +331,7 @@ class TestWiring(unittest.TestCase):
     def test_keys(self):
         s = read('app', 'src', 'renut_engine', 'gpu', 'banjo_renut_tuning.cpp')
         i = s.index('REXCVAR_DEFINE_INT32(banjo_renut_upscale_filter, 0,')  # off by default: bilinear
-        self.assertIn('.range(0, 6);', s[i:i + 1500])
+        self.assertIn('.range(0, 7);', s[i:i + 2600])  # (7: port 1341, FSR 3.1)
         self.assertIn('REXCVAR_DEFINE_DOUBLE(renut_mako_sharpness, 0.8,', s)
         self.assertIn('case 6: return "MAKO";', s)
         self.assertIn('return v >= 0.0 && v <= 1.0 ? float(v) : 0.8f;', s)
@@ -340,8 +340,8 @@ class TestWiring(unittest.TestCase):
         self.assertIn('return b >= 0 ? b == 3 : REXCVAR_GET(renut_mako_fp16);', s)
         self.assertIn('REXCVAR_DEFINE_DOUBLE(renut_mako_flat, 1.0 / 32.0,', s)
         self.assertIn('return v >= 0.0 && v <= 0.25 ? float(v) : 0.0f;', s)
-        self.assertIn('g_bench_mako.store(p.kind == 7 ? p.value : -1', s)
-        self.assertIn('else if (key == "mf")', s)
+        self.assertIn('&g_bench_fxaa_copy, &g_bench_fsr_masked, &g_bench_mako};', s)  # (kind 7: the eighth of kBenchKeys and of slots)
+        self.assertIn('kBenchKeys[8] = {"aa", "up", "msaa", "fu", "su", "fc", "fm", "mf"};', s)
 
     def test_menu_in_every_language(self):
         self.assertIn('C("MAKO", "6", "6")', read('app', 'src', 'game_menu.cpp'))

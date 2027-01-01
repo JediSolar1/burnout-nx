@@ -36,7 +36,7 @@
 #include <rex/filesystem/devices/host_path_device.h>
 #include <rex/filesystem/entry.h>
 #include <rex/filesystem/file.h>
-#include <rex/filesystem/mods.h>
+#include <rex/filesystem/burnout_mods.h>
 #include <rex/graphics/pipeline/texture/util.h>
 #include <rex/hook.h>
 #include <rex/input/player_controls.h>  // 2026-12-19: the Options menu hotkey
@@ -45,14 +45,19 @@
 #include <rex/ppc/func.h>
 
 #include "burnout_controls_page.h"  // GlyphCoverage
+#include "renut_engine/gpu/guest/guest_memory.h"
+#include "renut_engine/gpu/render/texture_notes.h"
+#include <rex/system/xmemory.h>  // MarkExportWritePhysical
+#include <mutex>
 #include "burnout_mod_pages.h"
 #include <rex/kernel/xam/online_provider.h>  // MP-B 0.3.2 (the test script's B)
 #include "mp/mp_online.h"  // MP-B 0.3.2: OnlineMenuReady (the online main menu movie is not drawn)
 #include "game_menu.h"
+#include "updater/updater.h"  // Covering
 
 REXCVAR_DEFINE_BOOL(burnout_360_icons, true, "Burnout/Menus",
-                    "The menus' prompts show the Xbox 360's buttons. false: the Switch button that presses each one now. The "
-                    "port's pages change at once, the game's own menus at the next start");
+                    "The menus' prompts show the Xbox 360's buttons. false: the Switch button that presses each one now. "
+                    "Changes at once");
 
 namespace burnout::menu_patch {
 
@@ -708,7 +713,7 @@ std::unique_ptr<ButtonAtlas> ReadButtons(const std::vector<uint8_t>& head) {
   auto atlas = std::make_unique<ButtonAtlas>();
   atlas->width = w;
   atlas->height = h;
-  atlas->texels = pkg + texels;
+  atlas->tiled.assign(b.begin() + texels, b.begin() + texels + size_t(pitch) * rows * 4);
   atlas->pitch = pitch;
   atlas->rgba.resize(size_t(w) * h * 4);
   for (uint32_t y = 0; y < h; ++y)
@@ -779,10 +784,9 @@ std::vector<std::pair<std::string, std::string>> SwitchIcons() {
 }
 
 // 2026-12-19 (the owner: the prompts of all the menus show the Switch's buttons and follow the bindings): the game's own
-// icons in our copy of a bundle painted over with the port's symbols (white on dark, app/ui/controls). Only the texels
-// inside each icon's own rectangle change. Returns how many were painted.
-int PaintButtons(std::vector<uint8_t>& bundle) {
-  const std::unique_ptr<ButtonAtlas> atlas = ReadButtons(bundle);
+// icons painted over with the port's symbols (white on dark, app/ui/controls). Only the texels inside each icon's own
+// rectangle change. `sheet` is a copy of atlas->tiled. Returns how many were painted.
+int PaintButtons(const ButtonAtlas* atlas, std::vector<uint8_t>& sheet) {
   int painted = 0;
   for (const auto& [icon, button] : SwitchIcons()) {
     const auto it = atlas->icons.find(icon);
@@ -822,14 +826,78 @@ int PaintButtons(std::vector<uint8_t>& bundle) {
         const float sx = 32.0f + (float(x) - cx) * step, sy = 32.0f + (float(y) - cy) * step;
         const float white = sample(shape, sx, sy, step), alpha = std::max(white, sample(inside, sx, sy, step));
         const uint8_t level = alpha > 0.0f ? uint8_t(24.0f + 231.0f * std::min(1.0f, white / alpha)) : 0;
-        const size_t o = atlas->texels + size_t(rex::graphics::texture_util::GetTiledOffset2D(x, y, atlas->pitch, 2));
-        if (o + 4 > bundle.size()) throw Fail{"the icons' texels run past the bundle"};
-        bundle[o] = uint8_t(alpha * 255.0f + 0.5f);  // A R G B
-        bundle[o + 1] = bundle[o + 2] = bundle[o + 3] = level;
+        const size_t o = size_t(rex::graphics::texture_util::GetTiledOffset2D(x, y, atlas->pitch, 2));
+        if (o + 4 > sheet.size()) continue;
+        sheet[o] = uint8_t(alpha * 255.0f + 0.5f);  // A R G B
+        sheet[o + 1] = sheet[o + 2] = sheet[o + 3] = level;
       }
     ++painted;
   }
   return painted;
+}
+
+// 2026-12-29 (the owner: 360 ICONS and another binding show at once). Every menu bundle has the same button sheet. When
+// the renderer is about to upload a texture whose bytes are exactly that sheet, it is painted in the game's memory first
+// and its place is kept; when the setting or player 1's buttons change, the sheets that still hold what was painted last
+// are painted again and the renderer is told. Any other bytes are left alone.
+struct LiveSheets {
+  std::mutex mutex;
+  std::vector<uint8_t> shown;  // the sheet as it should be now
+  std::map<uint32_t, uint32_t> places;  // physical address: the texture
+};
+LiveSheets g_live;
+
+uint8_t* PhysicalHost(uint32_t physical) { return renut::gpu::GuestPhysicalPtr<uint8_t>(physical); }
+
+void WriteSheet(uint32_t physical, const std::vector<uint8_t>& sheet) {
+  std::memcpy(PhysicalHost(physical), sheet.data(), sheet.size());
+  rex::memory::MarkExportWritePhysical(physical, sheet.size());
+}
+
+void OnBeforeUpload(uint32_t resource, uint32_t physical, uint32_t format, bool tiled, uint32_t width, uint32_t height) {
+  const ButtonAtlas* atlas = g_buttons.load();
+  if (!atlas || width != atlas->width || height != atlas->height || format != 6 || !tiled) return;
+  std::lock_guard<std::mutex> lock(g_live.mutex);
+  if (g_live.shown.empty()) return;
+  const uint8_t* now = PhysicalHost(physical);
+  if (!std::memcmp(now, g_live.shown.data(), g_live.shown.size())) {
+    g_live.places[physical] = resource;
+  } else if (!std::memcmp(now, atlas->tiled.data(), atlas->tiled.size())) {
+    WriteSheet(physical, g_live.shown);
+    g_live.places[physical] = resource;
+    REXLOG_INFO("[menu] the button sheet at {:#x} shows the {}", physical, Icons360() ? "Xbox 360's buttons" : "Switch's buttons");
+  }
+}
+
+// Every frame the menus are drawn (the game's drawing thread): nothing but a compare while nothing changed.
+void UpdateSheets() {
+  const ButtonAtlas* atlas = g_buttons.load(std::memory_order_acquire);
+  if (!atlas) return;
+  static rex::input::controls::ButtonMap map{};
+  static int icons360 = -1;
+  const auto map_now = rex::input::controls::MenuMap(0);
+  const int icons_now = Icons360();
+  if (icons_now == icons360 && map_now == map) return;
+  icons360 = icons_now;
+  map = map_now;
+  std::vector<uint8_t> next = atlas->tiled;
+  if (!icons_now) PaintButtons(atlas, next);
+  std::lock_guard<std::mutex> lock(g_live.mutex);
+  if (next == g_live.shown) return;
+  int painted = 0;
+  for (auto it = g_live.places.begin(); it != g_live.places.end();) {
+    const auto [physical, resource] = *it;
+    if (std::memcmp(PhysicalHost(physical), g_live.shown.data(), g_live.shown.size())) {
+      it = g_live.places.erase(it);  // the game has put something else there
+      continue;
+    }
+    WriteSheet(physical, next);
+    renut::gpu::NoteTextureWritten(resource, physical, uint32_t(next.size()));
+    ++it;
+    ++painted;
+  }
+  g_live.shown = std::move(next);
+  REXLOG_INFO("[menu] the menus' buttons are the {} now ({} sheet(s) painted again)", icons_now ? "Xbox 360's" : "Switch's", painted);
 }
 
 // ---- The game's EA TRAX plate (0.5.1): data\Global.txd, texture "EATrax", 256 x 128 DXT3, tiled ----
@@ -903,7 +971,7 @@ std::unique_ptr<PlateArt> ReadPlate(rex::filesystem::HostPathDevice* device, con
   throw Fail{"no EATrax texture"};
 }
 
-constexpr int kPatchVersion = 10;  // 10: burnout_360_icons. 9: the Switch's buttons on the prompts. 0.4.1: constants in walk order; four rows; Driver Details > Settings.
+constexpr int kPatchVersion = 11;  // 11: the icons are painted in memory, not in the files. 10: burnout_360_icons. 9: the Switch's buttons on the prompts. 0.4.1: constants in walk order; four rows; Driver Details > Settings.
                                   // 8 (0.5.2): MODS, CONFIGURATION, ACHIEVEMENTS, CONTROLS; no plugin rows
                                   // 0.5.1 (7): Driver Details > Settings has JUKEBOX and MODS too (its package moves).
                                   // 6 (0.5.1): Driver Details > Settings has the plugins' rows and MODS
@@ -963,7 +1031,10 @@ const std::vector<std::pair<std::string, std::string>>& OnlineSwaps() {
   return swaps;
 }
 
+rex::filesystem::HostPathDevice* g_device = nullptr;  // the game folder's, set once at the start; it lives as long as the game
+
 std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
+  g_device = device;
   const auto exe = rex::filesystem::GetExecutableFolder();
   if (exe.empty() || !device) return {};
   // The game's own button icons for the Jukebox page (read whatever the stamp says: a few hundred KB).
@@ -1044,11 +1115,6 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
   for (const Row& r : front_rows) stamp += " " + r.name + "=" + r.label;
   stamp += "\n";
   for (const Job& j : jobs) stamp += std::string(j.bundle) + " " + Identity(device, std::string("fe\\") + j.bundle) + "\n";
-  stamp += "buttons";  // another binding or layout of player 1: the prompts are painted again at the next start
-  if (Icons360()) stamp += " 360";
-  else
-    for (const auto& [icon, button] : SwitchIcons()) stamp += " " + icon + "=" + button;
-  stamp += "\n";
   // MP-B 0.3.0: the text table's swaps, with the multiplayer mod only.
   bool online_mod = false;
   for (const rex::filesystem::ModInfo& mod : rex::filesystem::ListMods())
@@ -1129,11 +1195,6 @@ std::filesystem::path MakeFiles(rex::filesystem::HostPathDevice* device) {
     }
     try {
       PatchMenu(data, *j.spec, *j.rows);
-      try {
-        if (!Icons360()) REXLOG_INFO("[menu] fe/{}: {} prompt icon(s) are the Switch's buttons", j.bundle, PaintButtons(data));
-      } catch (const Fail& f) {
-        REXLOG_WARN("[menu] fe/{}: its prompt icons stay the game's ({})", j.bundle, f.why);
-      }
     } catch (const Fail& f) {
       REXLOG_WARN("[menu] fe/{}: {}; its {} menu stays the game's", j.bundle, f.why, j.spec->package);
       if (std::filesystem::exists(root / "fe" / j.bundle, ec)) {
@@ -1195,10 +1256,18 @@ void OnOptionsHotkey(int player);  // below
 void Install() {
   rex::filesystem::SetGeneratedFiles(&MakeFiles);
   rex::input::controls::SetOptionsHotkeyHook(&OnOptionsHotkey);
+  renut::gpu::g_before_upload.store(&OnBeforeUpload, std::memory_order_release);
 }
 
 const ButtonAtlas* Buttons() { return g_buttons.load(); }
 const PlateArt* TraxPlate() { return g_plate.load(); }
+bool ReadGameFile(const std::string& path, std::vector<uint8_t>* out, size_t offset, size_t size) {
+  std::string other = path;
+  std::replace(other.begin(), other.end(), '/', '\\');
+  for (const std::string& p : {other, path})
+    if (g_device && ReadDeviceFile(g_device, p, out, offset, size) && out->size() == size) return true;
+  return false;
+}
 OptionListenerFn& OptionListener() {
   static OptionListenerFn listener = nullptr;
   return listener;
@@ -1231,6 +1300,20 @@ bool OpenPluginRow(uint32_t option) {
   burnout::mod_pages::OpenPlugin(row.id, row.label,
                                  front ? burnout::mod_pages::From::kDriverDetails : burnout::mod_pages::From::kPause);
   return true;
+}
+
+// 2026-12-29 (owner: split screen feels like twice the speed). The Xbox 360 game holds split screen at 30 frames a
+// second and moves it two 60ths of a second or more a frame. Nothing holds it here, so its clock ran at frames / 30
+// (PC: 2.00 at 60 fps, 1.00 at 24). Split screen is kept on the single player's timing instead: as many 60ths as real
+// time asks for. The game asks for two steps again after each of its steps; the request is taken back here, once a
+// frame, before the next frame reads it (sub_821152D0). A single player's crash asks for the same and is left alone.
+void SplitScreenRealTime(uint8_t* base) {
+  constexpr uint32_t kLocalPlayers = 0x82CE000C;    // the ones on this console only (online rivals are counted apart)
+  constexpr uint32_t kTwoStepsWanted = 0x828BA557;  // byte
+  constexpr uint32_t kStepMode = 0x828BA55C;        // word: 0 a fixed count a frame, 1 real time
+  if (GuestWord(base, kLocalPlayers) < 2 || !*GuestHost(base, kTwoStepsWanted)) return;
+  *GuestHost(base, kTwoStepsWanted) = 0;
+  if (!GuestWord(base, kStepMode)) *GuestHost(base, kStepMode + 3) = 1;
 }
 
 }  // namespace burnout::menu_patch
@@ -1482,6 +1565,8 @@ void OnOptionsHotkey(int player) {
 REX_HOOK_RAW(sub_82426FC0) {
   namespace mp = burnout::menu_patch;
   mp::g_guest_base.store(base, std::memory_order_relaxed);  // MP-B 0.3.1 (CurrentScreen before any option)
+  mp::SplitScreenRealTime(base);
+  mp::UpdateSheets();
   {
     // burnout_test_screen_script (test runs only): the next step's option once its screen has stood for 2.5 s.
     static const std::string script = REXCVAR_GET(burnout_test_screen_script);
@@ -1563,7 +1648,7 @@ REX_HOOK_RAW(sub_82426FC0) {
   // main menu stands for the game's (the login done, the game's online main menu its screen), the game's own menu
   // movie for that screen is not drawn, whether the port's page is up or one of the game's message boxes is (QUICK
   // MATCH's questions): the first menu over the background movie is the screen's own; the boxes are later ones.
-  const bool page_covers = burnout::mod_pages::Covering() || blur::GameMenuCoveringGame();
+  const bool page_covers = burnout::mod_pages::Covering() || blur::GameMenuCoveringGame() || burnout::updater::Covering();
   const bool hide_main = !page_covers && burnout::mp::OnlineMenuReady() && mp::CurrentScreen() == mp::kScreenOnlineMain;
   if (!page_covers && !hide_main) {
     was_covering = false;

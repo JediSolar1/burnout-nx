@@ -218,12 +218,21 @@ typedef struct BnxPageView {
   uint32_t action_serial;  /* when it changes, the host does `action` once (a plugin asks the game for something) */
   uint32_t action;         /* BNX_ACTION_* */
   const char* panel_extra[2]; /* BROWSER: two more lines of the panel under line[2], or NULL */
+  /* -- 0.2.0 of the Switch port (host_min = 0.5.12 for a plugin that writes these) -- */
+  const char* badge[3];       /* styled pages: three short lines at the top right, beside the badge of the player's rank; NULL: none */
 } BnxPageView;
 enum { BNX_PAGE_STYLE_PLAIN = 0,
        BNX_PAGE_STYLE_BROWSER = 1, /* sections of rows (text, tag, value) on the left, the panel as DETAILS on the right */
        BNX_PAGE_STYLE_MENU = 2,    /* the game's own centred menu: one row a line, the chosen one large */
        BNX_PAGE_STYLE_TABLE = 3,   /* a table: text + sub, tag, value, extra (a status badge) */
-       BNX_PAGE_STYLE_OPTIONS = 4  /* the game's options screens: sections, rows with < value >, centred rows */ };
+       BNX_PAGE_STYLE_OPTIONS = 4, /* the game's options screens: sections, rows with < value >, centred rows */
+       /* 0.2.0. A host older than these draws them as OPTIONS. */
+       BNX_PAGE_STYLE_NOTICE = 5,  /* a message on a torn board: help, a HEADING with INFO rows (text, value), and CENTER
+                                      rows as the buttons under it */
+       BNX_PAGE_STYLE_ROUTE = 6,   /* steps in a row, one wheel each (text, value, GOOD / WARN / BAD); the chosen step's
+                                      details below: panel.heading, help, panel.line, panel.note */
+       BNX_PAGE_STYLE_CLIPS = 7    /* the clip servers under a strip of photos: rows as in BROWSER, CENTER rows as buttons,
+                                      the panel at the right (heading, help, line "NAME: VALUE") */ };
 /* What a page may ask the host for (BnxPageView.action). The page closes first where the game takes over.
  *  GAME_MENU + n: item n of the game's own online main menu, as if the player had chosen it there (0 QUICK MATCH,
  *  1 CUSTOM MATCH, 2 CREATE MATCH, 3 SCOREBOARDS, 4 OPTIONS). Only while that menu is the game's screen.
@@ -328,6 +337,21 @@ typedef struct BnxModInfo {
 typedef void (*BnxModFn)(void* user, const BnxModInfo* mod);
 
 /* ---- The host ---------------------------------------------------------------------------------------------------- */
+
+/* 2026-12-29: a controller a plugin drives (pad_connect, pad_set). buttons are XInput's bits. */
+typedef struct BnxPad {
+  uint16_t buttons;
+  uint8_t left_trigger, right_trigger;
+  int16_t lx, ly, rx, ry;
+} BnxPad;
+/* 2026-12-29: what the game shows (game_state). */
+typedef struct BnxGameState {
+  uint32_t size;          /* sizeof(BnxGameState), set by the caller */
+  uint32_t screen;        /* the game's own screen id (4: the main menu) */
+  uint32_t popup;         /* one of the game's message boxes is up */
+  uint32_t input_blocked; /* a menu of the port has the controllers: pad_set does not reach the game */
+  uint32_t pads;          /* bits 0-3: driven controllers that are on; bits 4-7: their input is still held */
+} BnxGameState;
 
 typedef void (*BnxTaskFn)(void* user);
 typedef void (*BnxDirFn)(void* user, const char* relative_path, uint64_t size, uint32_t is_dir);
@@ -448,6 +472,25 @@ typedef struct BnxHost {
   void (*page_close)(const struct BnxHost* host);
   /* 1 once the game is closing: a task that loops (a server) returns soon after. */
   uint32_t (*stopping)(const struct BnxHost* host);
+
+  /* -- 2026-12-29: driven controllers, for tests (mods/agent). Check each with BNX_HOST_HAS. Any thread. -- */
+  /* Plugs controller `user` (0 to 3) in or out. A real one of that player goes on working beside it. */
+  uint32_t (*pad_connect)(const struct BnxHost* host, uint32_t user, uint32_t on);
+  /* Holds this state for hold_ms (60000 at most), then lets go; a new state replaces it. 0: the pad is not on. */
+  uint32_t (*pad_set)(const struct BnxHost* host, uint32_t user, const BnxPad* pad, uint32_t hold_ms);
+  /* Fills *out (out->size set by the caller). 0: not known. */
+  uint32_t (*game_state)(const struct BnxHost* host, BnxGameState* out);
+
+  /* -- 2026-12-29: a server inside a plugin (Burnout Clips on this console). Check each with BNX_HOST_HAS. Any thread. -- */
+  /* Deletes one file of the plugin's folder. 1 when it is gone (also when it was not there). */
+  uint32_t (*file_remove)(const struct BnxHost* host, const char* relative_path);
+  /* What is free where the plugin's folder is, in bytes. 0 when it is not known. */
+  uint64_t (*disk_free)(const struct BnxHost* host);
+  /* The time of day: seconds since 1970, UTC. */
+  uint64_t (*unix_time)(const struct BnxHost* host);
+  /* Runs fn(user) on a thread of its own, beside the tasks: one at a time in a plugin. fn returns once stopping() says 1.
+   * 0: one runs already, or no thread. */
+  uint32_t (*service_run)(const struct BnxHost* host, BnxTaskFn fn, void* user);
 } BnxHost;
 
 #define BNX_HOST_HAS(host, member) \

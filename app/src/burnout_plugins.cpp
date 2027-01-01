@@ -18,7 +18,8 @@
 
 #include <rex/audio/custom_music.h>
 #include <rex/filesystem.h>
-#include <rex/filesystem/mods.h>
+#include <rex/filesystem/burnout_mods.h>
+#include <rex/input/agent_pads.h>
 #include <rex/kernel/xam/apps/xmp_chooser.h>
 #include <rex/logging.h>
 #include <rex/memory.h>
@@ -27,6 +28,7 @@
 
 #include <bnx_plugin_host.h>
 
+#include "burnout_menu_patch.h"
 #include "burnout_mod_pages.h"
 #include "burnout_trax.h"
 #include "mp/mp_online.h"
@@ -36,6 +38,10 @@
 #include <string>
 
 #include <rex/string/utf8.h>
+
+namespace rex::ui {
+bool GameInputBlocked();
+}
 
 #if defined(__SWITCH__)
 namespace rex::kernel::xam {
@@ -309,6 +315,17 @@ bnx::GameServices Services() {
     return true;
   };
   s.page_close = [](const std::string& id) { burnout::mod_pages::ClosePlugin(id); };
+  s.pad_connect = [](uint32_t user, bool on) { return rex::input::ConnectAgentPad(user, on); };
+  s.pad_set = [](uint32_t user, const BnxPad& p, uint32_t hold_ms) {
+    return rex::input::SetAgentPad(user, {p.buttons, p.left_trigger, p.right_trigger, p.lx, p.ly, p.rx, p.ry}, hold_ms);
+  };
+  s.game_state = [](BnxGameState* out) {
+    out->screen = burnout::menu_patch::CurrentScreen();
+    out->popup = burnout::menu_patch::PopupUp() ? 1 : 0;
+    out->input_blocked = rex::ui::GameInputBlocked() ? 1 : 0;
+    out->pads = rex::input::AgentPadStatus();
+    return true;
+  };
   return s;
 }
 

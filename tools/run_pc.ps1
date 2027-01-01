@@ -6,6 +6,7 @@
 # swapchain, which a minimised window does not get.
 # -Game (blur-nx, 2026-11-18): another game folder (a web installer's game_root, with its .lz4b files, for example) in
 # place of Katamari's (passing --game_data_root in -Extra too would give the key twice).
+# Not given: RENUT_GAME_ROOT from the environment, else Katamari's (port 1158).
 # ilomilo-nx (2026-11-25; renut-ultimate port 291): -UserData, another profile/save folder in place of out/pc_user
 # (a fresh profile: an empty folder); -License N passes --license_mask=N (an XBLA game: 1 the full game, 0 the
 # trial; the SDK's default is 0). Not given: not passed.
@@ -24,7 +25,9 @@ $args = @("--log_file=$log", "--audio_mute=true", "--window_start_minimized=$min
           "--game_data_root=$Game", "--user_data_root=$(if ($UserData) { $UserData } else { "$root/out/pc_user" })",
           "--nfsmw_captura_cada_s=$Every", "--nfsmw_captura_max=$MaxCaptures", "--log_file_writer=false") +
         @(if ($License -ge 0) { "--license_mask=$License" }) +
-        @($Extra -split ' ' | Where-Object { $_ })
+        # Port 1158 (kanelynch-nx and spongebob-nx, 2026-12-26): split at spaces outside double quotes, the quotes then dropped,
+        # so that a key can name a path with a space (the line below quotes it again for Start-Process).
+        @([regex]::Matches($Extra, '(?:[^\s"]+|"[^"]*")+') | ForEach-Object { $_.Value -replace '"', '' })
 # banjo-nx (2026-11-19): Start-Process joins -ArgumentList's elements with spaces and quotes none of them, so a path
 # with a space ("<WORK_DIR>\...") split into two arguments and the run wrote no log.
 $args = @($args | ForEach-Object { if ($_ -match ' ' -and $_ -notmatch '^".*"$') { '"' + $_ + '"' } else { $_ } })

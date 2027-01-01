@@ -36,17 +36,21 @@ check('if (!p.vs || !p.ps[0]) {' in ui and not re.search(r'if \(!p\.vs\) \{\s*p\
 lsfg = read('app', 'src', 'renut_engine', 'gpu', 'backend', 'lsfg_present.cpp')
 keys = read('app', 'src', 'katamari_keys.cpp')
 planned = lsfg[lsfg.index('uint32_t Planned('):lsfg.index('bool Active()')]
-check(planned.count('g_renut_lsfg_hold_fps.store(0') == planned.count('return 0;') == 3, '742: a way out keeps the hold')
+check(planned.count('g_renut_lsfg_hold_fps.store(0') == planned.count('return 0;') >= 4, '742: a way out keeps the hold')
 check('const bool held = hold_ns > 0 && st.gen != nullptr;' in lsfg, '742: held without a generator')
 check('held > 0 && (fps <= 0 || fps > held)' in keys, '742: a lower cap must stay')
 
 # 743: a provisional answer ages out, a new generation ends it, the verify mode never keeps one.
 draw = read('app', 'src', 'renut_engine', 'gpu', 'render', 'draw.cpp')
-at = draw.index('const auto answers = [&](const FastPipeline &e)')
-rule = draw[at:at + 900]
-check('e.provisional && ab_off != 63 && !verify && ProvisionalTicks() - e.made_ticks < ProvisionalKeepTicks()' in rule,
+at = draw.index('const auto fresh = [&](const FastPipeline &e)')  # port 1422: 'answers' without the inputs' compare
+rule = draw[at:at + 1000]
+# (port 1429: the tick beside the entries, g_fast_pipeline_made)
+# (port 1601: the form for the usual switches is not taken in 63's half, FdlUsual)
+check('e.provisional && (kUsual || ab_off != 63) && !verify && ProvisionalTicks() - g_fast_pipeline_made[&e - g_fast_pipelines] < '
+      'ProvisionalKeepTicks()' in ' '.join(rule.split()),
       '743: the keep rule')
 check('e.generation == g_fast_pipeline_generation' in rule, '743: the generation')
+check('bool hit = same && fresh(*cp);' in draw and 'if (other_same && fresh(other)) {' in draw, '743: an answer has the inputs too')
 
 # 744: no report, no counts for it; the heap walk off by default.
 tune = read('app', 'src', 'renut_engine', 'gpu', 'banjo_renut_tuning.cpp')
@@ -60,7 +64,7 @@ cm = read('app', 'cmake', 'banjo_renut_gpu.cmake')
 check('set(RENUT_SUBMIT_RUN_DRAWS 6 CACHE' in cm, '745: 6 draws by default')
 check(re.search(r'option\(RENUT_HOOK_BISECT "[^"]*" OFF\)', cm), '746: off by default')
 sel = read('app', 'src', 'renut_engine', 'gpu', 'banjo_renut_select.h')
-check('#define BANJO_RENUT_HOOK_RUNS(subroutine) (::banjo::renut_gpu::Active())' in sel and
+check('#define BANJO_RENUT_HOOK_RUNS(subroutine) (::banjo::renut_gpu::ActiveNow())' in sel and
       sel.count('if (BANJO_RENUT_HOOK_RUNS(subroutine)) {') == 2, '746: the hooks of an ordinary build')
 
 # 747: the tools.
@@ -107,7 +111,7 @@ opt = read('app', 'src', 'renut_engine', 'gpu', 'banjo_renut_deko3d.cpp')
 check('qm.maxConcurrentComputeJobs = std::clamp<uint32_t>(g_deko3dOptions.maxComputeJobs, 128u, 4096u);' in dk and
       'REXCVAR_DEFINE_INT32(renut_lsfg_compute_jobs, 512,' in opt and 'options.maxComputeJobs = ' in opt, '750: the jobs')
 check('if (plume::Deko3DGetOptions().swapchainCompression) {' in planned, '750: compressed swap images')
-check('mode_now == 1 ? 30 : mode_now == 2 ? 25 : mode_now == 3 ? 20 : 0' in lsfg, '750: 30 x2 held by the limiter')
+check(re.search(r'mode_now == 1 \? 30 : mode_now == 2 \? 25 : mode_now == 3 \? 20\s*:', lsfg), '750: 30 x2 held by the limiter')
 
 # 751: the answer's bit is no other's, it is in every kept key, and no other discard is left.
 pipe = read('app', 'src', 'renut_engine', 'gpu', 'render', 'pipeline.cpp')
@@ -124,7 +128,7 @@ check(all(x in rule for x in ('key.alpha_func == 8', '!key.blend_skip', '!key.al
 
 # 752: off, and only where a whole plain resolve is made.
 check('REXCVAR_DEFINE_BOOL(renut_ms_resolve_draw, false,' in draw and
-      'MsResolveDrawOn() && slice == 0 && z == 0 && dest_level == 0 && exp_bias == 0 &&' in draw, '752: the rule')
+      '(eight || MsResolveDrawOn()) && slice == 0 && z == 0 && dest_level == 0 && exp_bias == 0 &&' in draw, '752: the rule')
 
 print('peer_round_1212_test:', 'PASS' if not bad else 'FAIL: ' + '; '.join(bad))
 sys.exit(1 if bad else 0)

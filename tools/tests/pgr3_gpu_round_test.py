@@ -89,7 +89,7 @@ inline const std::vector<uint32_t> *Deko3DShaderRawInputs(const void *) { return
 }
 struct PipelineKey { uint32_t sasrt_words[36] = {}; };
 struct PipelineInputs { const void *vertex_shader = nullptr; };
-struct Stream { uint32_t host_stride = 0; };
+struct Stream { uint32_t host_stride = 0; bool used = true; };  // used: port 899's check (banjo-nx's sync: it was missing)
 struct HostVertexLayout { std::vector<plume::RenderInputElement> input_elements; Stream streams[kMaxVertexStreams]; };
 %s
 %s

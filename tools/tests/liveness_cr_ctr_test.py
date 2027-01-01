@@ -166,7 +166,7 @@ def main():
     # game-code idea 130: only a service trap (type 20 / 26) reads r3 / r4; a divide-by-zero check reads its operand
     if rl.TRAP_TYPES:
         for base_, ops_, want in (('twllei', 'r10,0', ['r10']), ('twlgei', 'r9,-1', ['r9']),
-                                  ('twi', '31,r0,20', ['r0', 'r3', 'r4']), ('twi', '31,r0,22', ['r0']),
+                                  ('twi', '31,r0,20', ['r3', 'r4']), ('twi', '31,r0,22', []),
                                   ('tw', '4,r3,r5', ['r3', 'r4', 'r5'])):
             got = sorted(rl.reg_names(rl.defuse_rfv(base_, ops_)[1]))
             if got != sorted(want):

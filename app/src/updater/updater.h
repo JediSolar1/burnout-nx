@@ -7,10 +7,12 @@
 // is one log line and nothing on screen. Nothing is downloaded or written until the player presses A or Y.
 #pragma once
 
+#include <functional>
 #include <string>
 
 namespace rex::ui {
 class ImGuiDrawer;
+class ImmediateDrawer;
 }
 
 namespace burnout::updater {
@@ -35,6 +37,7 @@ struct OfferInfo {
 Phase CurrentPhase();
 bool GetOffer(OfferInfo* out);
 float Progress();         // 0..1 while downloading
+bool Covering();          // the popup is up: the game's menus under it are not drawn (burnout_menu_patch.cpp)
 std::string Message();    // the failure's reason, or the preview's note
 // The player's choices (UI thread).
 void Install(bool keep_backup);  // A (false), Y (true)
@@ -46,6 +49,6 @@ void Dismiss();                  // B on the failure or the preview's note
 void RestartNow();
 
 // From RenutApp::OnCreateDialogs.
-void RegisterDialog(rex::ui::ImGuiDrawer* drawer);
+void RegisterDialog(rex::ui::ImGuiDrawer* drawer, std::function<rex::ui::ImmediateDrawer*()> immediate_drawer);
 
 }  // namespace burnout::updater

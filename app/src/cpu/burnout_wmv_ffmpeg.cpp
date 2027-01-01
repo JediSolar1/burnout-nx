@@ -34,6 +34,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "movie_black_rule.h"  // port 1032
+
 #if RENUT_NXVIDEO
 #include <switch.h>  // svcGetThreadPriority / svcSetThreadPriority (burnout_movie_decode_priority)
 
@@ -83,6 +85,11 @@ REXCVAR_DEFINE_BOOL(burnout_movie_verify, false, "Burnout/Media",
 REXCVAR_DEFINE_STRING(burnout_movie_verify_dump, "", "Burnout/Media",
                       "With burnout_movie_verify: a folder the first compared pair of pictures is written to "
                       "(I420), e.g. sdmc:/switch/renut-nx/logs");
+
+// Port 1032 (burnout-nx): movie_black_rule.h.
+REXCVAR_DEFINE_BOOL(burnout_movie_black_no_decoder, true, "Burnout/Media",
+                    "An H.265 movie no decoder gives a picture of (the PC build has none) is shown black, with its sound, and "
+                    "ends on time. false: the game waits for its first picture for good, as before");
 
 REX_EXTERN(__imp__sub_824C02F8);  // decode (C, u32* pcb)
 REX_EXTERN(__imp__sub_824C0358);  // get output (C, buf, size, u32* pcb, u32*, u64* pts, u32* flag)
@@ -162,6 +169,8 @@ struct Movie {
   bool checked = false;  // the first frame looked at
   bool hevc = false;     // the movie's video is H.265
   bool nxv_used = false;
+  bool pictured = false;           // port 1032: a picture of this movie came out
+  uint32_t without_picture = 0;    // port 1032: frames in a row that gave none
 #if RENUT_NXVIDEO
   NxvDecoder *nxv = nullptr;
   NxvPicture pic{};
@@ -200,6 +209,8 @@ void CloseDecoder(Movie &m) {
   m.nxv = nullptr;
 #endif
   m.checked = m.hevc = m.nxv_used = false;
+  m.pictured = false;  // port 1032
+  m.without_picture = 0;
   if (m.frame)
     av_frame_free(&m.frame);
   if (m.packet)
@@ -241,6 +252,10 @@ bool OpenDecoder(Movie &m, const uint8_t *base, uint32_t v) {
     avcodec_free_context(&m.avctx);
     return false;
   }
+  // Port 1242 (nfsmw-nx, StevensND): vc1dec works low_delay out again at the first frame, from has_b_frames (1 when the sequence
+  // allows B pictures), which undoes the flag above: the first I picture gave EAGAIN and nothing showed until the next one,
+  // seconds later. 0 here: one picture out for each packet in. A sequence without B pictures has it 0 already.
+  m.avctx->has_b_frames = 0;
   m.packet = av_packet_alloc();
   m.frame = av_frame_alloc();
   std::string hex;
@@ -296,6 +311,8 @@ bool NxvDecode(Movie &m, const uint8_t *base, uint32_t v, const std::vector<uint
 #else
   m.have = false;
 #endif
+  m.pictured |= m.have;  // port 1032
+  m.without_picture = m.have ? 0 : m.without_picture + 1;
   if (m.have)
     ++m.decoded;
   else if (++m.failed <= 8)
@@ -328,6 +345,11 @@ void Decode(Movie &m, const uint8_t *base, uint32_t v, const std::vector<uint8_t
     ++m.damaged;
 }
 
+// Port 1477: a chunk behind the ones held.
+[[gnu::noinline]] void Append(std::vector<uint8_t> &bytes, const uint8_t *chunk, uint32_t size) {
+  bytes.insert(bytes.end(), chunk, chunk + size);
+}
+
 // The frame's chunks through the guest's GetData (C, 0, &p, 4, &n, &not_end) until its last, as the guest's decoder
 // takes them: the pts (V+72) and the payload's release stay the guest's. Out-arguments in a scratch area below the stack.
 void TakeFrame(PPCContext &ctx, uint8_t *base, uint32_t c, std::vector<uint8_t> &bytes) {
@@ -347,11 +369,22 @@ void TakeFrame(PPCContext &ctx, uint8_t *base, uint32_t c, std::vector<uint8_t> 
     const uint32_t status = ctx.r3.u32;
     const uint32_t p = Ld32(base, p_out), n = Ld32(base, n_out), not_end = Ld32(base, end_out);
     if (p && n)
-      bytes.insert(bytes.end(), Host(base, p), Host(base, p) + n);
+      Append(bytes, Host(base, p), n);
     if ((status != 0 && status != 10) || !n || !not_end)
       break;
   }
   ctx.r1.u64 = r1;
+}
+
+// Port 1477 (host code round, 2026-12-27): one plane's rows into the player's buffer, in one piece where they lie without gaps (five
+// places had the loop).
+[[gnu::noinline]] void CopyPlane(uint8_t *to, uint32_t pitch, const uint8_t *from, size_t stride, uint32_t w, uint32_t h) {
+  if (pitch == w && stride == w) {
+    std::memcpy(to, from, size_t(w) * h);
+    return;
+  }
+  for (uint32_t y = 0; y < h; ++y)
+    std::memcpy(to + size_t(y) * pitch, from + size_t(y) * stride, w);
 }
 
 // FFmpeg's picture (YUV420P) into the player's I420 buffer: Y pitch W, then U and V pitch W / 2.
@@ -361,8 +394,7 @@ void WriteI420(Movie &m, uint8_t *base, uint32_t buf, uint32_t w, uint32_t h) {
   const uint32_t planes[3] = {buf, buf + w * h, buf + w * h + (w / 2) * (h / 2)};
   for (int k = 0; k < 3; ++k) {
     const uint32_t pw = k ? fw / 2 : fw, ph = k ? fh / 2 : fh, pitch = k ? w / 2 : w;
-    for (uint32_t y = 0; y < ph; ++y)
-      std::memcpy(Host(base, planes[k]) + y * pitch, f->data[k] + size_t(y) * size_t(f->linesize[k]), pw);
+    CopyPlane(Host(base, planes[k]), pitch, f->data[k], size_t(f->linesize[k]), pw, ph);
   }
   rex::memory::MarkStoreCardsAt(base, buf, w * h * 3 / 2);
 }
@@ -372,8 +404,7 @@ void WriteI420(Movie &m, uint8_t *base, uint32_t buf, uint32_t w, uint32_t h) {
 void WriteI420Nxv(const NxvPicture &p, uint8_t *base, uint32_t buf, uint32_t w, uint32_t h) {
   const uint32_t fw = std::min<uint32_t>(w, uint32_t(p.width)), fh = std::min<uint32_t>(h, uint32_t(p.height));
   const uint32_t y_plane = buf, u_plane = buf + w * h, v_plane = buf + w * h + (w / 2) * (h / 2);
-  for (uint32_t y = 0; y < fh; ++y)
-    std::memcpy(Host(base, y_plane) + y * w, p.data[0] + size_t(y) * size_t(p.linesize[0]), fw);
+  CopyPlane(Host(base, y_plane), w, p.data[0], size_t(p.linesize[0]), fw, fh);
   if (p.nv12) {
     for (uint32_t y = 0; y < fh / 2; ++y) {
       const uint8_t *uv = p.data[1] + size_t(y) * size_t(p.linesize[1]);
@@ -384,10 +415,8 @@ void WriteI420Nxv(const NxvPicture &p, uint8_t *base, uint32_t buf, uint32_t w, 
       }
     }
   } else {
-    for (uint32_t y = 0; y < fh / 2; ++y) {
-      std::memcpy(Host(base, u_plane) + y * (w / 2), p.data[1] + size_t(y) * size_t(p.linesize[1]), fw / 2);
-      std::memcpy(Host(base, v_plane) + y * (w / 2), p.data[2] + size_t(y) * size_t(p.linesize[2]), fw / 2);
-    }
+    CopyPlane(Host(base, u_plane), w / 2, p.data[1], size_t(p.linesize[1]), fw / 2, fh / 2);
+    CopyPlane(Host(base, v_plane), w / 2, p.data[2], size_t(p.linesize[2]), fw / 2, fh / 2);
   }
   rex::memory::MarkStoreCardsAt(base, buf, w * h * 3 / 2);
 }
@@ -433,6 +462,55 @@ void TimeLine(Movie &m, uint32_t c, double decode_ms, double copy_ms) {
     m.timed = 0;
     m.since = now;
   }
+}
+
+// Port 1477: what the get output hook does for a developer or without a decoder, apart from a picture's way out.
+// Mode 2: the game's picture against FFmpeg's.
+[[gnu::cold, gnu::noinline]] void ComparePicture(Movie &m, const uint8_t *base, uint32_t c, uint32_t buf, uint32_t w, uint32_t h) {
+  ++m.compared;
+  const AVFrame *f = m.frame;
+  const uint32_t planes[3] = {buf, buf + w * h, buf + w * h + (w / 2) * (h / 2)};
+  std::string line;
+  uint64_t differing = 0;
+  for (int k = 0; k < 3; ++k) {
+    const uint32_t pw = k ? w / 2 : w, ph = k ? h / 2 : h, pitch = pw;
+    uint64_t sum = 0, n = 0;
+    uint32_t worst = 0;
+    for (uint32_t y = 0; y < ph && y < uint32_t(k ? f->height / 2 : f->height); ++y)
+      for (uint32_t x = 0; x < pw && x < uint32_t(k ? f->width / 2 : f->width); ++x) {
+        const uint8_t a = Host(base, planes[k])[y * pitch + x], b = f->data[k][size_t(y) * size_t(f->linesize[k]) + x];
+        const uint32_t d = a > b ? a - b : b - a;
+        sum += d;
+        differing += d != 0;
+        worst = std::max(worst, d);
+        ++n;
+      }
+    line += fmt::format(" {} mean {:.3f} worst {}", "YUV"[k], n ? double(sum) / double(n) : 0.0, worst);
+  }
+  REXLOG_INFO("[wmv] {:08X} frame {} (type {}) {}x{}: game vs FFmpeg:{}; {} samples differ", c, m.frames,
+              av_get_picture_type_char(f->pict_type), w, h, line, differing);
+}
+
+// nxvideo gave no picture: port 1032 (burnout-nx), black, or none.
+[[gnu::cold, gnu::noinline]] uint32_t WithoutPicture(Movie &m, uint8_t *base, uint32_t buf, uint32_t w, uint32_t h, uint32_t frame_size,
+                                                     uint32_t pcb) {
+#if RENUT_NXVIDEO
+  const bool decoder = m.nxv != nullptr;
+#else
+  const bool decoder = false;
+#endif
+  if (buf && renut::ShowMovieBlack(REXCVAR_GET(burnout_movie_black_no_decoder), m.hevc, decoder, m.pictured,
+                                   m.without_picture) &&
+      renut::FillBlackI420(Host(base, buf), w, h, frame_size)) {
+    rex::memory::MarkStoreCardsAt(base, buf, frame_size);
+    St32(base, pcb, frame_size);
+    static std::atomic<bool> said{false};
+    if (!said.exchange(true))
+      REXLOG_WARN("[wmv] an H.265 movie without a decoder is shown black (burnout_movie_black_no_decoder)");
+    return kStatusOk;
+  }
+  St32(base, pcb, 0);
+  return kStatusNoMoreOutput;
 }
 
 thread_local Movie *t_capture = nullptr;  // mode 2: the movie whose decode call is running on this thread
@@ -498,30 +576,8 @@ REX_HOOK_RAW(sub_824C0358) {
   if (mode == 2) {
     __imp__sub_824C0358(ctx, base);  // the game's picture into buf
     const uint32_t result = ctx.r3.u32;
-    if (m.have && m.compared < 40 && Ld32(base, pcb) != 0) {
-      ++m.compared;
-      const AVFrame *f = m.frame;
-      const uint32_t planes[3] = {buf, buf + w * h, buf + w * h + (w / 2) * (h / 2)};
-      std::string line;
-      uint64_t differing = 0;
-      for (int k = 0; k < 3; ++k) {
-        const uint32_t pw = k ? w / 2 : w, ph = k ? h / 2 : h, pitch = pw;
-        uint64_t sum = 0, n = 0;
-        uint32_t worst = 0;
-        for (uint32_t y = 0; y < ph && y < uint32_t(k ? f->height / 2 : f->height); ++y)
-          for (uint32_t x = 0; x < pw && x < uint32_t(k ? f->width / 2 : f->width); ++x) {
-            const uint8_t a = Host(base, planes[k])[y * pitch + x], b = f->data[k][size_t(y) * size_t(f->linesize[k]) + x];
-            const uint32_t d = a > b ? a - b : b - a;
-            sum += d;
-            differing += d != 0;
-            worst = std::max(worst, d);
-            ++n;
-          }
-        line += fmt::format(" {} mean {:.3f} worst {}", "YUV"[k], n ? double(sum) / double(n) : 0.0, worst);
-      }
-      REXLOG_INFO("[wmv] {:08X} frame {} (type {}) {}x{}: game vs FFmpeg:{}; {} samples differ", c, m.frames,
-                  av_get_picture_type_char(f->pict_type), w, h, line, differing);
-    }
+    if (m.have && m.compared < 40 && Ld32(base, pcb) != 0) [[unlikely]]
+      ComparePicture(m, base, c, buf, w, h);
     m.have = false;
     ctx.r3.u64 = result;
     return;
@@ -542,23 +598,7 @@ REX_HOOK_RAW(sub_824C0358) {
       status = kStatusOk;
     } else
 #endif
-    if (m.hevc && frame_size) {
-      // burnout-nx media compression (2026-11-28): an H.265 frame no decoder gave a picture for (the PC build, which
-      // has no H.265 decoder, or nxvideo refusing a frame) is answered with a black picture, so the player keeps its
-      // clock and the movie ends on time with its sound. Answering "no more output" left the intro movie waiting for
-      // ever on the PC (run media_pc1: the game loop at 2,500 fps on the first movie, never reaching the menus).
-      uint8_t *p = Host(base, buf);
-      std::memset(p, 16, size_t(w) * h);
-      std::memset(p + size_t(w) * h, 128, size_t(frame_size) - size_t(w) * h);
-      rex::memory::MarkStoreCardsAt(base, buf, frame_size);
-      St32(base, pcb, frame_size);
-      status = kStatusOk;
-      static std::atomic<bool> said{false};
-      if (!said.exchange(true))
-        REXLOG_WARN("[wmv] H.265 frames without a picture are shown black (no H.265 decoder for them)");
-    } else {
-      St32(base, pcb, 0);
-    }
+      status = WithoutPicture(m, base, buf, w, h, frame_size, pcb);
     St32(base, p7, 0);
   } else if (m.have && m.frame->format == AV_PIX_FMT_YUV420P) {
     const auto t0 = std::chrono::steady_clock::now();
@@ -638,6 +678,6 @@ REX_HOOK_RAW(sub_824BFF30) {
   if (m && (ctx.r3.u32 == 0 || ctx.r3.u32 == 10) && pp && pn) {
     const uint32_t p = Ld32(base, pp), n = Ld32(base, pn);
     if (p && n > offset && n < (16u << 20))
-      m->captured.insert(m->captured.end(), Host(base, p) + offset, Host(base, p) + n);
+      Append(m->captured, Host(base, p) + offset, n - offset);
   }
 }

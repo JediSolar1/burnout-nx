@@ -17,6 +17,7 @@
 #include "updater_popup.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -27,15 +28,20 @@
 #include <rex/ui/imgui_dialog.h>
 #include <rex/ui/imgui_drawer.h>
 
+#include "burnout_controls_page.h"
 #include "burnout_menu_patch.h"
+#include "burnout_menu_style.h"
 #include "burnout_mod_pages.h"
 #include "game_menu.h"
+#include "renut_engine/gpu/overlay/sdk_context_scope.h"
 #if defined(__SWITCH__) && BANJO_RENUT_RENDERER
 #include "renut_engine/gpu/banjo_renut_deko3d.h"
 #endif
 
 namespace burnout::updater {
 namespace {
+
+std::atomic<bool> g_covering{false};
 
 enum class Key { kA, kB, kX, kY };
 ImGuiKey KeyFor(Key k) {
@@ -80,7 +86,8 @@ bool QuietMainMenu() {
 
 class UpdaterDialog final : public rex::ui::ImGuiDialog {
  public:
-  explicit UpdaterDialog(rex::ui::ImGuiDrawer* drawer) : ImGuiDialog(drawer) {}
+  UpdaterDialog(rex::ui::ImGuiDrawer* drawer, std::function<rex::ui::ImmediateDrawer*()> immediate_drawer)
+      : ImGuiDialog(drawer), immediate_drawer_(std::move(immediate_drawer)) {}
 
   bool WantsFrame() const override {
     if (ui_ != Ui::kHidden) return true;
@@ -89,6 +96,7 @@ class UpdaterDialog final : public rex::ui::ImGuiDialog {
 
  protected:
   void OnDraw(ImGuiIO& io) override {
+    const SdkContextScope context;  // the PC build shows the popup too
     const Phase phase = CurrentPhase();
     if (ui_ == Ui::kHidden) {
       if (phase != Phase::kOffer || !QuietMainMenu()) {
@@ -100,7 +108,11 @@ class UpdaterDialog final : public rex::ui::ImGuiDialog {
       if (now - quiet_since_ < 1.0) return;  // the main menu settled for a second
       if (!GetOffer(&info_)) return;
       ui_ = Ui::kArming;
+      g_covering = true;
       shown_at_ = now;
+      row_ = 0;
+      burnout::controls_page::LoadArt(immediate_drawer_ ? immediate_drawer_() : nullptr);  // the prompts' symbols
+      styled_ = burnout::menu_style::Load(immediate_drawer_ ? immediate_drawer_() : nullptr);
       REXLOG_INFO("[updater] popup shown: {} -> {}{}", info_.current, info_.available, info_.preview ? " (preview)" : "");
     }
     if (ui_ == Ui::kClosing) {
@@ -116,7 +128,12 @@ class UpdaterDialog final : public rex::ui::ImGuiDialog {
     if (ui_ == Ui::kArming && !AnyDown()) ui_ = Ui::kOpen;  // every button released since the popup came up
     if (ui_ == Ui::kOpen) {
       if (phase == Phase::kOffer) {
-        if (Pressed(Key::kA)) Install(false);
+        if (styled_) {  // the choices are lines: A takes the chosen one, B is NOT NOW
+          if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp) || ImGui::IsKeyPressed(ImGuiKey_UpArrow)) row_ = (row_ + 3) % 4;
+          if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickDown) || ImGui::IsKeyPressed(ImGuiKey_DownArrow)) row_ = (row_ + 1) % 4;
+          if (Pressed(Key::kB)) NotNow();
+          else if (Pressed(Key::kA)) row_ == 0 ? Install(false) : row_ == 1 ? Install(true) : row_ == 2 ? NotNow() : SkipThisVersion();
+        } else if (Pressed(Key::kA)) Install(false);
         else if (Pressed(Key::kY)) Install(true);
         else if (Pressed(Key::kB)) NotNow();
         else if (Pressed(Key::kX)) SkipThisVersion();
@@ -127,6 +144,7 @@ class UpdaterDialog final : public rex::ui::ImGuiDialog {
     const Phase now_phase = CurrentPhase();
     if (now_phase == Phase::kClosed) {
       ui_ = Ui::kClosing;
+      g_covering = false;
       return;
     }
     float menu_size = 0.0f;
@@ -143,7 +161,9 @@ class UpdaterDialog final : public rex::ui::ImGuiDialog {
     view.progress = Progress();
     if (now_phase == Phase::kFailed || now_phase == Phase::kPreviewDone) view.message = Message();
     view.seconds_shown = float(ImGui::GetTime() - shown_at_);
-    DrawPopup(ImGui::GetWindowDrawList(), font, io.DisplaySize.x, io.DisplaySize.y, view);
+    view.row = row_;
+    if (styled_) DrawPopupStyled(ImGui::GetWindowDrawList(), io.DisplaySize.x, io.DisplaySize.y, view);
+    else DrawPopup(ImGui::GetWindowDrawList(), font, io.DisplaySize.x, io.DisplaySize.y, view);
     ImGui::End();
     if (now_phase == Phase::kRestart) {
       if (restart_frames_++ >= 2) RestartNow();  // "RESTARTING" seen for a frame or two; on the UI thread
@@ -156,11 +176,74 @@ class UpdaterDialog final : public rex::ui::ImGuiDialog {
   Ui ui_ = Ui::kHidden;
   OfferInfo info_;
   double quiet_since_ = -1.0, shown_at_ = 0.0;
-  int restart_frames_ = 0;
+  int restart_frames_ = 0, row_ = 0;
+  bool styled_ = false;
+  std::function<rex::ui::ImmediateDrawer*()> immediate_drawer_;
 };
 
 }  // namespace
 
-void RegisterDialog(rex::ui::ImGuiDrawer* drawer) { drawer->AddDialog(new UpdaterDialog(drawer)); }
+bool Covering() { return g_covering.load(std::memory_order_relaxed); }
+
+void RegisterDialog(rex::ui::ImGuiDrawer* drawer, std::function<rex::ui::ImmediateDrawer*()> immediate_drawer) {
+  drawer->AddDialog(new UpdaterDialog(drawer, std::move(immediate_drawer)));
+}
+
+void DrawPopupStyled(ImDrawList* dl, float W, float H, const PopupView& v) {
+  namespace ms = burnout::menu_style;
+  const Phase phase = v.phase;
+  const bool offer = phase == Phase::kOffer, busy = phase == Phase::kDownloading || phase == Phase::kRestart, failed = phase == Phase::kFailed;
+  ms::Page p(dl, ImVec2(W, H));
+  p.Backdrop(0.38f);
+  p.Title("BURNOUT REVENGE", failed ? "UPDATE FAILED" : phase == Phase::kDownloading ? "UPDATING" : phase == Phase::kRestart ? "RESTARTING" : "UPDATE AVAILABLE");
+  const ms::Page::Tilted board{270, 186, 740, offer ? 218.0f : 288.0f, -1.6f};
+  p.Board(board.x, board.y, board.w, board.h, board.degrees);
+  const ms::TextStyle centred{.align = ms::Align::kCentre, .max_w = 660};
+  const auto coloured = [&](ImU32 c) { ms::TextStyle o = centred; o.colour = c; return o; };
+  p.BoardText(board, offer ? "A newer build of the port is ready to install." : phase == Phase::kDownloading ? "Downloading and checking the update..."
+                     : phase == Phase::kRestart ? "Installed. Starting the new version..." : failed ? "The update was not installed." : "This was only a preview.", 370, 28, 19, centred);
+  p.BoardLine(board, 66, 640);
+  const auto version = [&](ms::Art wheel, const char* name, const std::string& number, float x, ImU32 ink) {
+    const ImVec2 at = board.At(x + 36, 124);
+    p.Wheel(wheel, at.x - 36, at.y - 36, 72);
+    p.BoardText(board, name, x + 88, 92, 16, {.colour = ms::kOrange});
+    p.BoardText(board, number, x + 88, 118, 32, {.colour = ink, .max_w = 190});
+  };
+  version(ms::kWheelSilver, "CURRENT", v.info.current, 96, ms::kWhite);
+  version(failed ? ms::kWheelBronze : ms::kWheelGold, "AVAILABLE", v.info.available, 424, ms::kYellow);
+  const ImVec2 arrow = board.At(376, 124);
+  p.Chevron(arrow.x, arrow.y, 40, false);
+  p.BoardLine(board, 178, 640);
+  if (offer) {
+    p.BoardText(board, v.info.preview ? "Preview only: nothing will be downloaded or changed." : "Download begins only after you choose an install option.", 370, 190, 13.5f, coloured(ms::kCream));
+    float y = 454;
+    const char* const choices[] = {"INSTALL & RESTART", "INSTALL + KEEP BACKUP", "NOT NOW", "SKIP THIS VERSION"};
+    for (int i = 0; i < 4; ++i) {
+      const bool on = i == v.row;
+      if (i && (on || i - 1 == v.row)) y += 4;  // the chosen line is the taller one
+      if (on) p.Selected(640, y, 560, 54), p.Text(choices[i], 640, y - 13, 26, {.align = ms::Align::kCentre, .slant = 0.12f});
+      else p.Dark(640, y, 420, 38, 0.85f), p.Text(choices[i], 640, y - 9, 18, {.colour = ms::kOrange, .align = ms::Align::kCentre});
+      y += 44;
+    }
+    p.Prompts({{"Not Now", {"B"}}, {"Select", {"A"}}}, 650, 1100);
+    return;
+  }
+  if (busy) {
+    const float part = phase == Phase::kRestart ? 1.0f : std::clamp(v.progress, 0.0f, 1.0f);
+    for (int i = 0; i < 24; ++i) {  // the segments, one by one along the board
+      const ImVec2 at = board.At(60 + float(i) * 22.67f, 200);
+      p.Segments(at.x, at.y, 18.7f, 1, float(i) < part * 24 - 0.01f ? 1 : 0, 24);
+    }
+    p.BoardText(board, std::to_string(int(part * 100.0f + 0.5f)) + "%", 676, 202, 22, {.align = ms::Align::kRight});
+    p.BoardText(board, "Do not turn off the console or remove the SD card.", 370, 246, 15, coloured(ms::kYellow));
+    return;
+  }
+  const std::vector<std::string> why = p.Wrap(v.message, 16, 660);
+  for (size_t i = 0; i < why.size() && i < 2; ++i) p.BoardText(board, i == 1 && why.size() > 2 ? why[i] + "..." : why[i], 370, (why.size() > 1 ? 192.0f : 202.0f) + float(i) * 24, 16, centred);
+  if (failed) p.BoardText(board, "Nothing was changed.", 370, 246, 18, coloured(ms::kYellow));
+  p.Brush(640, 540, 420, 50, IM_COL32(0xB8, 0x92, 0x1A, 255), 0.95f);
+  p.Text("CLOSE", 640, 527, 27, {.align = ms::Align::kCentre, .slant = 0.2f});
+  p.Prompts({{"Close", {"B"}}}, 645, 1100);
+}
 
 }  // namespace burnout::updater

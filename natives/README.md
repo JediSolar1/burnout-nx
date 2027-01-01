@@ -1,8 +1,8 @@
 # Hand-written natives
 
 Every hand-written native of the ports made from this base and of the ports around it: guest functions of an Xbox 360
-game replaced by C++ written for the Switch's CPU. 1613 natives from 29 games, 1417 of them of XDK library code (the C
-runtime, Direct3D, XAudio2) that every game links, 196 of the games' own code.
+game replaced by C++ written for the Switch's CPU. 1941 natives from 43 games, 1651 of them of XDK library code (the C
+runtime, Direct3D, XAudio2) that every game links, 290 of the games' own code.
 
 **This is a reference library. Nothing in this folder is built.** The natives in use are in the port's own
 `app/src/cpu/hot`; the base's are Katamari's, with the natives its shared header already carries.
@@ -31,8 +31,9 @@ the PopCap ports, F3NX, nier-nx and blacklight_reswitch have no signature (no im
    `banjo_hand_natives.h`. A native of another tree's form (a file with its own `Native(ctx, base)` and `Writes`) gets the base's
    form: `template <class S> ... bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s)`, false to decline. Constants and
    table addresses inside a native are its own game's: change each to yours.
-4. Give it a key in `app/src/cpu/banjo_hot_guest.cpp`, then run `tools/localize_native.py`.
-5. Check it: `tools/run_pc_verify.ps1` with 0 differences and counts that show it ran, then the guard build on the console.
+4. Give it a key in `app/src/cpu/banjo_hot_guest.cpp`, then run `tools/post_codegen.py`
+   over a fresh tree (`tools/localize_native.py` alone on a finished one leaves copies out).
+5. Check it: `tools/run_pc_verify.ps1` with 0 differences and counts that show it ran, then the guard build in the emulator.
    Then run the game without the guard too (`banjo_hot_guard_calls = 0`, the Switch's default) and play for a few minutes: a
    native that calls guest code declines under the guard, so the guard never checks it. One of Blur's passed every guarded
    run and stopped the music on the Switch; it is not in this library. docs/optimising-functions.md has the whole method. One that a console A/B shows to be slower comes out again.
@@ -40,15 +41,39 @@ the PopCap ports, F3NX, nier-nx and blacklight_reswitch have no signature (no im
 A native declines what it does not cover exactly, and the machine copy runs. Step 5 is what shows that it is right: no native
 is on without it.
 
+Three things a match does not show (banjo-nx's port of 92 natives to Nuts & Bolts, 2026-12-19; 34 of the 111 matches it was
+given were right there):
+
+- **The callees.** A match compares the function only. A native that does its callees' work itself (PGR3's `sprintf_s`, the
+  formatter; PGR4's `getbits`, the refill) is wrong where your game's callees differ: check them too (port 907's call-closure
+  rule), and let the guard compare it before it stays on.
+- **The frame.** Some calling natives write only the back chain (`G*_ENTER`) where their function also saves LR and r30 / r31
+  below r1 (PGR3's scalar deleting destructors, `FlushPackets`, `ProcessEffects`, the unwind funclets; PGR4's
+  `GetMasteringVoice`). The guard cannot compare those (they stop at their calls), so port 907's frame-words rule is the only
+  check: such a native writes the saves too, or is refused where the function makes them.
+- **Dead results.** The headers set results with `REX_DEAD_DEF` where their own game's caller never read them. A build that
+  leaves dead definitions out (renut_pch.h's default) then hands garbage to a game whose caller does read them (N&B's
+  `GetMasteringVoice`: r3, a fatal call at the device release). Put the ported natives inside a wrapper that turns
+  `REX_DEAD_DEF` on, as Beautiful Katamari's `katamari_sdk_natives.h` does.
+
 ## What is here
 
 - `natives.csv`: one row a native: game, port, XDK, address, id, kind, function, exact registers, what it is with its evidence,
   and where its code is.
 - `<game>/`: that port's native headers, only what they hold beyond the base's header and the folders before them.
+- **Count before you keep** (2026-12-29): small natives cost more than today's machine copies. `natives.csv` has the counts of Table Tennis' 56 and
+  Katamari's 129; [the guide, 3.1](../docs/hand-and-machine-optimising-guide.md#31-which-function-and-what-to-expect) says which kinds win.
+- `tabletennis/fast/`: Table Tennis's 42 natives (40 of 2026-12-27, XAudio's two 16-bit sound sources of 2026-12-29), written from what each
+  function computes (`n_<address>.h`, over `tt_native_prelude.h`; `tabletennis_natives.cpp` is the unit that compiles them). Counted over whole recorded
+  calls inside the finished program (`tools/native_bench/cycles.py`) 40 of them take 3 to 75 % of their machine copy's cycles, most less than half; two
+  of 50 to 80 cycles take 86 and 96 %, and gain on the console. Timed call by call on the Switch in a
+  match, all of them together take 45 % of a core where the copies take 90 %. Each row of `natives.csv` has what its own function showed, and
+  [the guide](../docs/hand-and-machine-optimising-guide.md#3-hand-natives) why some gained little. The physics, animation and Flash
+  player code is Rockstar's RAGE engine of 2006, so other early RAGE games may have the same functions.
 - `signatures.json`: for `tools/natives_find.py`. Hashes of the original functions with their addresses masked out; no game
   code (the form of `tools/crt_signatures.py`).
 
-**39 of the 1613 have a row and no code.** Their code is the game's own, recompiled, with a few lines changed, and this
+**39 of the 1941 have a row and no code.** Their code is the game's own, recompiled, with a few lines changed, and this
 repository holds no code generated from a game. Their rows say what was slow and what the change was. They are made from your
 own copy with the port's tools, or written anew.
 
@@ -61,6 +86,16 @@ GPL-3.0, as the ports they come from. By ChanseyIsTheBest's ports, and:
 - [F3NX](https://github.com/YottaImoto/F3NX) by YottaImoto: Fallout 3's rows (its code is the base's own natives).
 - [nier-nx](https://github.com/LoLrD/nier-nx) by LoLrD: NieR's rows (the same).
 - [blacklight_reswitch](https://github.com/lemasterxar5/blacklight_reswitch) by lemasterxar5: `blacklight/`.
+- fh1-nx by KazekiKitten: `forza-horizon/`.
+- mf2_nx by recomp-nx: `mafia-2/`.
+- torchlight-nx by Liartes: `torchlight/`.
+- nfsmw-nx by StevensND: `nfs-most-wanted/`.
+- Street12-NX by JohnJames29: `fifa-street/`.
+- Enslaved-NX by BlackDes1: `enslaved/`.
+- spacemarine-nx by BanhMi93P: `space-marine/`.
+- smwos-nx by Zumoly: `web-of-shadows/` (written anew from what it does).
+- Transformers3DOTM-NX by mzy1996: `transformers-dotm/` (the finding; the code is the base's own).
+- BAO-NX by FurryLilManChild, spongebob-nx and kanelynch-nx by iqbalriz, clos2-nx by jetstrike94: their games' rows (the code is the base's own natives).
 
 ## By game
 
@@ -69,19 +104,27 @@ GPL-3.0, as the ports they come from. By ChanseyIsTheBest's ports, and:
 | A Kingdom for Keflings | 2.0.7645 | 16 | 16 | 4 | `natives/keflings/` |
 | Bangai-O HD: Missile Fury | 2.0.20209 | 5 | 5 | 5 | `natives/bangai-o/` |
 | Banjo-Kazooie: Nuts & Bolts | 2.0.7645 | 8 | 8 | 8 | `app/src/cpu/hot/`, `natives/banjo/` |
+| Batman: Arkham Origins | 2.0.21250 | 4 | 4 | 4 | `app/src/cpu/hot/` |
 | Beautiful Katamari | 2.0.5632 | 129 | 129 | 111 | `app/src/cpu/hot/` |
 | Bejeweled 3 | 2.0.20764 | 6 | 5 | 2 | `natives/bejeweled-3/` |
 | Bejeweled Blitz LIVE | 2.0.20209 | 12 | 7 | 4 | `natives/bejeweled-blitz/` |
 | Blacklight: Tango Down | not read | 1 | 1 | 0 | `natives/blacklight/` |
 | Blur | 2.0.11164 | 38 | 37 | 3 | `natives/blur/` |
+| Castlevania: Lords of Shadow 2 | 2.0.21256 | 27 | 27 | 25 | `app/src/cpu/hot/`, `natives/blur/`, `natives/pgr3/sdk/`, `natives/pgr4/sdk/` |
 | Culdcept Saga | 2.0.3424 | 2 | 2 | 0 | `natives/culdcept/` |
+| Enslaved: Odyssey to the West | 2.0.9328 | 14 | 14 | 11 | `app/src/cpu/hot/`, `natives/enslaved/` |
 | Fallout 3 | not read | 4 | 4 | 4 | `app/src/cpu/hot/` |
 | Feeding Frenzy | 2.0.2571 | 6 | 6 | 5 | `natives/feeding-frenzy/` |
 | Feeding Frenzy 2: Shipwreck Showdown | 2.0.6534 | 7 | 7 | 4 | `natives/feeding-frenzy-2/` |
+| FIFA Street | 2.0.20764 | 11 | 11 | 4 | `app/src/cpu/hot/`, `natives/bangai-o/`, `natives/blur/`, `natives/fifa-street/` |
+| Forza Horizon | not read | 21 | 21 | 10 | `natives/forza-horizon/` |
 | Hexic 2 | 2.0.5426 | 5 | 5 | 0 | `natives/hexic-2/` |
 | Hexic HD | 2.0.1884 | 5 | 5 | 2 | `natives/hexic-hd/` |
 | Kameo: Elements of Power | 2.0.2099 | 6 | 6 | 4 | `natives/kameo/` |
+| Kane & Lynch: Dead Men | 2.0.6132 | 3 | 3 | 3 | `app/src/cpu/hot/`, `natives/bangai-o/` |
 | Ketsui: Kizuna Jigoku Tachi | 2.0.9328 | 16 | 0 | 0 | - |
+| Mafia II | 2.0.9328 | 13 | 13 | 0 | `natives/mafia-2/` |
+| Need for Speed: Most Wanted | 2.0.2135 | 6 | 6 | 1 | `natives/nfs-most-wanted/` |
 | NieR | 2.0.9328 | 2 | 2 | 2 | `app/src/cpu/hot/` |
 | NiGHTS into Dreams... | 2.0.21173 | 5 | 5 | 2 | `natives/nights/` |
 | Peggle | 2.0.7776 | 2 | 2 | 2 | `natives/peggle/` |
@@ -90,9 +133,15 @@ GPL-3.0, as the ports they come from. By ChanseyIsTheBest's ports, and:
 | Project Gotham Racing 3 | 2.0.2099 | 623 | 621 | 609 | `app/src/cpu/hot/`, `natives/pgr3/`, `natives/pgr3/sdk/`, `natives/pgr3/v2/` |
 | Project Gotham Racing 4 | 2.0.6132 | 660 | 655 | 629 | `natives/pgr4/`, `natives/pgr4/fast/`, `natives/pgr4/sdk/` |
 | Ridge Racer 6 | 2.0.2135 | 4 | 4 | 1 | `natives/ridge-racer-6/` |
+| Rockstar Games Presents Table Tennis | 2.0.2417 | 146 | 146 | 143 | `natives/tabletennis/`, `natives/tabletennis/sdk/` |
 | Sonic & All-Stars Racing Transformed | 2.0.21119 | 5 | 2 | 0 | `natives/sasrt/` |
 | Sonic & SEGA All-Stars Racing | 2.0.9328 | 13 | 7 | 1 | `natives/ssasr/` |
 | Sonic Adventure 2 | 2.0.21076 | 5 | 5 | 5 | `natives/sonic-adventure-2/` |
+| Spider-Man: Web of Shadows | 2.0.6995 | 3 | 3 | 3 | `natives/web-of-shadows/` |
+| SpongeBob SquarePants: Plankton's Robotic Revenge | 2.0.21250 | 3 | 3 | 3 | `app/src/cpu/hot/`, `natives/bangai-o/` |
+| Torchlight | not read | 15 | 15 | 8 | `natives/torchlight/` |
+| Transformers: Dark of the Moon | not read | 1 | 1 | 0 | `natives/transformers-dotm/` |
+| Warhammer 40,000: Space Marine | 2.0.20500 | 21 | 21 | 17 | `app/src/cpu/hot/`, `natives/space-marine/` |
 | Zuma | 2.0.2135 | 6 | 6 | 4 | `natives/zuma/` |
 | Zuma's Revenge! | 2.0.20871 | 6 | 6 | 4 | `natives/zumas-revenge/` |
 
@@ -104,13 +153,13 @@ The first ones to look for in a new game: every game links this code from its XD
 |---|---|---|
 | "C" locale name check | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime __ld12tod | C runtime | 2099 (Project Gotham Racing 3) |
-| C runtime __mtold12 | C runtime | 2099 (Project Gotham Racing 3) |
+| C runtime __mtold12 | C runtime | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | C runtime __strgtold12 | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime _chvalidator | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime _copysign | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime _finite | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime _fltin2 | C runtime | 2099 (Project Gotham Racing 3) |
-| C runtime _fpclass | C runtime | 2099 (Project Gotham Racing 3) |
+| C runtime _fpclass | C runtime | 2099 (Project Gotham Racing 3), 21256 (Castlevania: Lords of Shadow 2) |
 | C runtime _itoa/_ultoa core | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime _output | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime _output_s | C runtime | 2099 (Project Gotham Racing 3) |
@@ -132,7 +181,9 @@ The first ones to look for in a new game: every game links this code from its XD
 | C runtime asin | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime atan | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime atan2 | C runtime | 2099 (Project Gotham Racing 3) |
+| C runtime atan2(f1, f2) | C runtime | 2417 (Rockstar Games Presents Table Tennis) |
 | C runtime atof core | C runtime | 2099 (Project Gotham Racing 3) |
+| C runtime control word translation | C runtime | 9328 (Enslaved: Odyssey to the West) |
 | C runtime cos | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime div | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime exception-flag word to status code | C runtime | 2099 (Project Gotham Racing 3) |
@@ -143,31 +194,32 @@ The first ones to look for in a new game: every game links this code from its XD
 | C runtime fmod | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime frexp | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime frexp exponent | C runtime | 2099 (Project Gotham Racing 3) |
-| C runtime integer classifier for pow | C runtime | 2099 (Project Gotham Racing 3) |
+| C runtime integer classifier for pow | C runtime | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis), 21256 (Castlevania: Lords of Shadow 2) |
 | C runtime isdigit | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime isspace | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime isxdigit | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime lead-byte test | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime log / log10 wrapper | C runtime | 2099 (Project Gotham Racing 3) |
-| C runtime mbtowc of the C locale | C runtime | 2099 (Project Gotham Racing 3) |
-| C runtime memchr | C runtime | 2099 (Project Gotham Racing 3) |
+| C runtime mbtowc of the C locale | C runtime | 2099 (Project Gotham Racing 3), 9328 (Enslaved: Odyssey to the West) |
+| C runtime memchr | C runtime | 2099 (Project Gotham Racing 3), 21256 (Castlevania: Lords of Shadow 2) |
 | C runtime modf | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime operating-system error to errno map | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime pow | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime pow's infinity-case helper | C runtime | 2099 (Project Gotham Racing 3) |
-| C runtime round to nearest even by the 2^52 trick | C runtime | 2099 (Project Gotham Racing 3) |
+| C runtime round to nearest even by the 2^52 trick | C runtime | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis), 21256 (Castlevania: Lords of Shadow 2) |
 | C runtime sin | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime sprintf | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime sprintf_s | C runtime | 2099 (Project Gotham Racing 3) |
+| C runtime status word to code | C runtime | 9328 (Enslaved: Odyssey to the West) |
 | C runtime strcat_s | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime strchr | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime strcspn | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime strlen | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime strncat | C runtime | 2099 (Project Gotham Racing 3) |
-| C runtime strncmp | C runtime | 2099 (Project Gotham Racing 3) |
+| C runtime strncmp | C runtime | 2099 (Project Gotham Racing 3), 9328 (Enslaved: Odyssey to the West) |
 | C runtime strncpy | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime strncpy_s | C runtime | 2099 (Project Gotham Racing 3) |
-| C runtime strrchr | C runtime | 2099 (Project Gotham Racing 3) |
+| C runtime strrchr | C runtime | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | C runtime strspn | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime strtod | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime swprintf_s | C runtime | 2099 (Project Gotham Racing 3) |
@@ -183,11 +235,13 @@ The first ones to look for in a new game: every game links this code from its XD
 | C runtime wcslen | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime wcsncat | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime wcsncat_s | C runtime | 2099 (Project Gotham Racing 3) |
-| C runtime wcsncmp | C runtime | 2099 (Project Gotham Racing 3) |
+| C runtime wcsncmp | C runtime | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | C runtime wcsncpy | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime wcsncpy_s | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime wcsstr | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime wide-character lower-case map | C runtime | 2099 (Project Gotham Racing 3) |
+| XMemCpy | C runtime | 2417 (Rockstar Games Presents Table Tennis) |
+| XMemSet vector fill | C runtime | 2417 (Rockstar Games Presents Table Tennis) |
 | [sdk 0 C runtime] "C" locale name check: r3 = the address... | C runtime | 6132 (Project Gotham Racing 4) |
 | [sdk 0 C runtime] C runtime _chvalidator (locale ctype ta... | C runtime | 6132 (Project Gotham Racing 4) |
 | [sdk 0 C runtime] C runtime _copysign (three stack stores) | C runtime | 6132 (Project Gotham Racing 4) |
@@ -289,22 +343,44 @@ The first ones to look for in a new game: every game links this code from its XD
 | [sdk 2 printf and parsing] C runtime strtod (no-errno res... | C runtime | 6132 (Project Gotham Racing 4) |
 | [sdk 2 printf and parsing] [faster native of 2026-12-16]... | C runtime | 6132 (Project Gotham Racing 4) |
 | _finite | C runtime | 6132 (Project Gotham Racing 4) |
-| _stricmp | C runtime | 2135 (Zuma), 2571 (Feeding Frenzy), 5632 (Beautiful Katamari), 6132 (Project Gotham Racing 4), 6534 (Feeding Frenzy 2: Shipwreck Showdown), 20209 (Bejeweled Blitz LIVE), 20871 (Zuma's Revenge!) |
+| _stricmp | C runtime | 2135 (Zuma), 2417 (Rockstar Games Presents Table Tennis), 2571 (Feeding Frenzy), 5632 (Beautiful Katamari), 6132 (Project Gotham Racing 4), 6534 (Feeding Frenzy 2: Shipwreck Showdown), 9328 (Enslaved: Odyssey to the West), 20209 (Bejeweled Blitz LIVE), 20500 (Warhammer 40,000: Space Marine), 20871 (Zuma's Revenge!), 21256 (Castlevania: Lords of Shadow 2) |
+| atan2 | C runtime | ? (Forza Horizon) |
+| control word translation | C runtime | 21256 (Castlevania: Lords of Shadow 2) |
+| frexp exponent | C runtime | 21256 (Castlevania: Lords of Shadow 2) |
 | masked exchange of the word at 0x825429F4 | C runtime | 2099 (Project Gotham Racing 3) |
-| memcmp | C runtime | 6132 (Project Gotham Racing 4) |
-| memcpy | C runtime | ? (Fallout 3), 1884 (Hexic HD), 2099 (Kameo: Elements of Power), 2099 (Project Gotham Racing 3), 2135 (Ridge Racer 6), 2135 (Zuma), 2571 (Feeding Frenzy), 5632 (Beautiful Katamari), 6132 (Project Gotham Racing 4), 6534 (Feeding Frenzy 2: Shipwreck Showdown), 7645 (A Kingdom for Keflings), 7645 (Banjo-Kazooie: Nuts & Bolts), 7776 (Peggle), 9328 (NieR), 9328 (Sonic & SEGA All-Stars Racing), 11164 (Blur), 20209 (Bangai-O HD: Missile Fury), 20209 (Bejeweled Blitz LIVE), 20764 (Bejeweled 3), 20871 (Zuma's Revenge!), 21076 (Sonic Adventure 2), 21173 (NiGHTS into Dreams...), 21256 (Peggle 2) |
-| memmove | C runtime | 2099 (Project Gotham Racing 3), 2135 (Zuma), 2571 (Feeding Frenzy), 6132 (Project Gotham Racing 4), 6534 (Feeding Frenzy 2: Shipwreck Showdown), 20209 (Bangai-O HD: Missile Fury), 20209 (Bejeweled Blitz LIVE), 20871 (Zuma's Revenge!), 21076 (Sonic Adventure 2) |
-| memset | C runtime | ? (Fallout 3), 1884 (Hexic HD), 2099 (Kameo: Elements of Power), 2099 (Project Gotham Racing 3), 2135 (Zuma), 2571 (Feeding Frenzy), 5632 (Beautiful Katamari), 6534 (Feeding Frenzy 2: Shipwreck Showdown), 7645 (A Kingdom for Keflings), 7645 (Banjo-Kazooie: Nuts & Bolts), 7776 (Peggle), 9328 (NieR), 11164 (Blur), 20209 (Bangai-O HD: Missile Fury), 20209 (Bejeweled Blitz LIVE), 20764 (Bejeweled 3), 20871 (Zuma's Revenge!), 21076 (Sonic Adventure 2), 21173 (NiGHTS into Dreams...), 21256 (Peggle 2) |
-| r3 = | C runtime | 2099 (Project Gotham Racing 3) |
+| mbtowc of the C locale | C runtime | 21256 (Castlevania: Lords of Shadow 2) |
+| memchr | C runtime | 20500 (Warhammer 40,000: Space Marine) |
+| memcmp | C runtime | 6132 (Project Gotham Racing 4), 20500 (Warhammer 40,000: Space Marine), 21256 (Castlevania: Lords of Shadow 2) |
+| memcpy | C runtime | ? (Fallout 3), 1884 (Hexic HD), 2099 (Kameo: Elements of Power), 2099 (Project Gotham Racing 3), 2135 (Ridge Racer 6), 2135 (Zuma), 2417 (Rockstar Games Presents Table Tennis), 2571 (Feeding Frenzy), 5632 (Beautiful Katamari), 6132 (Kane & Lynch: Dead Men), 6132 (Project Gotham Racing 4), 6534 (Feeding Frenzy 2: Shipwreck Showdown), 7645 (A Kingdom for Keflings), 7645 (Banjo-Kazooie: Nuts & Bolts), 7776 (Peggle), 9328 (Enslaved: Odyssey to the West), 9328 (NieR), 9328 (Sonic & SEGA All-Stars Racing), 11164 (Blur), 20209 (Bangai-O HD: Missile Fury), 20209 (Bejeweled Blitz LIVE), 20500 (Warhammer 40,000: Space Marine), 20764 (Bejeweled 3), 20764 (FIFA Street), 20871 (Zuma's Revenge!), 21076 (Sonic Adventure 2), 21173 (NiGHTS into Dreams...), 21250 (Batman: Arkham Origins), 21250 (SpongeBob SquarePants: Plankton's Robotic Revenge), 21256 (Castlevania: Lords of Shadow 2), 21256 (Peggle 2) |
+| memcpy (words, forward) | C runtime | 20500 (Warhammer 40,000: Space Marine) |
+| memcpy's bulk copy, unaligned source, 128-byte blocks | C runtime | ? (Forza Horizon) |
+| memmove | C runtime | 2099 (Project Gotham Racing 3), 2135 (Zuma), 2417 (Rockstar Games Presents Table Tennis), 2571 (Feeding Frenzy), 6132 (Kane & Lynch: Dead Men), 6132 (Project Gotham Racing 4), 6534 (Feeding Frenzy 2: Shipwreck Showdown), 20209 (Bangai-O HD: Missile Fury), 20209 (Bejeweled Blitz LIVE), 20500 (Warhammer 40,000: Space Marine), 20764 (FIFA Street), 20871 (Zuma's Revenge!), 21076 (Sonic Adventure 2), 21250 (SpongeBob SquarePants: Plankton's Robotic Revenge) |
+| memset | C runtime | ? (Fallout 3), 1884 (Hexic HD), 2099 (Kameo: Elements of Power), 2099 (Project Gotham Racing 3), 2135 (Zuma), 2417 (Rockstar Games Presents Table Tennis), 2571 (Feeding Frenzy), 5632 (Beautiful Katamari), 6132 (Kane & Lynch: Dead Men), 6534 (Feeding Frenzy 2: Shipwreck Showdown), 7645 (A Kingdom for Keflings), 7645 (Banjo-Kazooie: Nuts & Bolts), 7776 (Peggle), 9328 (Enslaved: Odyssey to the West), 9328 (NieR), 11164 (Blur), 20209 (Bangai-O HD: Missile Fury), 20209 (Bejeweled Blitz LIVE), 20500 (Warhammer 40,000: Space Marine), 20764 (Bejeweled 3), 20764 (FIFA Street), 20871 (Zuma's Revenge!), 21076 (Sonic Adventure 2), 21173 (NiGHTS into Dreams...), 21250 (Batman: Arkham Origins), 21250 (SpongeBob SquarePants: Plankton's Robotic Revenge), 21256 (Castlevania: Lords of Shadow 2), 21256 (Peggle 2) |
+| pow | C runtime | ? (Forza Horizon) |
+| r3 = | C runtime | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | rint with floating-point mode save/restore | C runtime | 2099 (Project Gotham Racing 3) |
 | rint with floating-point mode save/restore, +0 for a rounded zero | C runtime | 2099 (Project Gotham Racing 3) |
+| sin | C runtime | 2417 (Rockstar Games Presents Table Tennis) |
+| sincosf | C runtime | ? (Forza Horizon) |
+| small copy | C runtime | 2417 (Rockstar Games Presents Table Tennis) |
 | small memcpy | C runtime | 2099 (Project Gotham Racing 3), 6132 (Project Gotham Racing 4) |
-| strcmp | C runtime | 6132 (Project Gotham Racing 4) |
+| status word to code | C runtime | 21256 (Castlevania: Lords of Shadow 2) |
+| std::wstring constructor from a string | C runtime | ? (Torchlight) |
+| std::wstring destructor | C runtime | ? (Torchlight) |
+| std::wstring::_Copy | C runtime | ? (Torchlight) |
+| std::wstring::_Grow | C runtime | ? (Torchlight) |
+| std::wstring::assign | C runtime | ? (Torchlight) |
+| std::wstring::compare | C runtime | ? (Torchlight) |
+| strchr | C runtime | 20500 (Warhammer 40,000: Space Marine), 21256 (Castlevania: Lords of Shadow 2) |
+| strcmp | C runtime | 6132 (Project Gotham Racing 4), 20500 (Warhammer 40,000: Space Marine) |
 | strcpy | C runtime | 6132 (Project Gotham Racing 4) |
-| strlen | C runtime | 6132 (Project Gotham Racing 4) |
-| strstr | C runtime | 2571 (Feeding Frenzy), 5632 (Beautiful Katamari), 6132 (Project Gotham Racing 4) |
+| strlen | C runtime | 6132 (Project Gotham Racing 4), 20500 (Warhammer 40,000: Space Marine) |
+| strncmp | C runtime | 20500 (Warhammer 40,000: Space Marine), 21256 (Castlevania: Lords of Shadow 2) |
+| strrchr | C runtime | 20500 (Warhammer 40,000: Space Marine), 21256 (Castlevania: Lords of Shadow 2) |
+| strstr | C runtime | 2417 (Rockstar Games Presents Table Tennis), 2571 (Feeding Frenzy), 5632 (Beautiful Katamari), 6132 (Project Gotham Racing 4) |
 | wcscmp | C runtime | 6132 (Project Gotham Racing 4), 7645 (A Kingdom for Keflings) |
-| wcslen | C runtime | 5632 (Beautiful Katamari), 6132 (Project Gotham Racing 4) |
+| wcslen | C runtime | 5632 (Beautiful Katamari), 6132 (Project Gotham Racing 4), 9328 (Enslaved: Odyssey to the West), 21256 (Castlevania: Lords of Shadow 2) |
+| wcslen (Dinkumware char_traits) | C runtime | ? (Torchlight) |
 | word copy | C runtime | 5632 (Beautiful Katamari) |
 | xaudio glue | C runtime | 6132 (Project Gotham Racing 4) |
 | *this = a new critical section | C++ runtime | 2099 (Project Gotham Racing 3) |
@@ -335,8 +411,14 @@ The first ones to look for in a new game: every game links this code from its XD
 | the same for bit 1 -> sub_8247B9D0 | C++ runtime | 2099 (Project Gotham Racing 3) |
 | when the count at +80 is above zero | C++ runtime | 2099 (Project Gotham Racing 3) |
 | with a _Lockit | C++ runtime | 2099 (Project Gotham Racing 3) |
-| 128-byte chunk copy | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
+| 128-byte chunk copier, aligned source | Direct3D / XGraphics | 9328 (Enslaved: Odyssey to the West) |
+| 128-byte chunk copy | Direct3D / XGraphics | 2099 (Project Gotham Racing 3), 21256 (Castlevania: Lords of Shadow 2) |
 | 128-byte chunk copy as 823C7E70 with dcbf after each source line | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
+| 128-byte chunk copy, aligned source | Direct3D / XGraphics | 20500 (Warhammer 40,000: Space Marine), 21256 (Castlevania: Lords of Shadow 2) |
+| 128-byte chunk copy, aligned source, dcbz of the destination | Direct3D / XGraphics | 20500 (Warhammer 40,000: Space Marine), 21256 (Castlevania: Lords of Shadow 2) |
+| 128-byte chunk copy, any source | Direct3D / XGraphics | 20500 (Warhammer 40,000: Space Marine), 21256 (Castlevania: Lords of Shadow 2) |
+| 128-byte chunk copy, any source, dcbz of the destination | Direct3D / XGraphics | 20500 (Warhammer 40,000: Space Marine), 21256 (Castlevania: Lords of Shadow 2) |
+| FlushState: the changed registers' flush | Direct3D / XGraphics | 2135 (Need for Speed: Most Wanted) |
 | MatrixMultiply | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
 | MatrixMultiplyTranspose | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
 | MatrixScaling | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
@@ -344,8 +426,12 @@ The first ones to look for in a new game: every game links this code from its XD
 | MatrixTranspose | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
 | PlaneFromPointNormal | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
 | PlaneFromPoints | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
-| SetPixelShaderConstantF (the float constants' writer) | Direct3D / XGraphics | ? (Fallout 3), 2099 (Kameo: Elements of Power), 6132 (Project Gotham Racing 4), 7645 (Banjo-Kazooie: Nuts & Bolts), 20209 (Bangai-O HD: Missile Fury), 21076 (Sonic Adventure 2) |
-| SetVertexShaderConstantF (the float constants' writer) | Direct3D / XGraphics | ? (Fallout 3), 2099 (Kameo: Elements of Power), 2099 (Project Gotham Racing 3), 6132 (Project Gotham Racing 4), 7645 (Banjo-Kazooie: Nuts & Bolts), 20209 (Bangai-O HD: Missile Fury), 21076 (Sonic Adventure 2) |
+| SetLastError | Direct3D / XGraphics | 21256 (Castlevania: Lords of Shadow 2) |
+| SetPixelShaderConstantF (the float constants' writer) | Direct3D / XGraphics | ? (Fallout 3), 2099 (Kameo: Elements of Power), 6132 (Project Gotham Racing 4), 7645 (Banjo-Kazooie: Nuts & Bolts), 20209 (Bangai-O HD: Missile Fury), 21076 (Sonic Adventure 2), 21250 (Batman: Arkham Origins), 21256 (Castlevania: Lords of Shadow 2) |
+| SetPixelShaderConstantF, registers 0-19 (two arguments fixed by LTCG) | Direct3D / XGraphics | 2417 (Rockstar Games Presents Table Tennis) |
+| SetTexture | Direct3D / XGraphics | ? (Forza Horizon) |
+| SetVertexShaderConstantF (the float constants' writer) | Direct3D / XGraphics | ? (Fallout 3), 2099 (Kameo: Elements of Power), 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis), 6132 (Project Gotham Racing 4), 7645 (Banjo-Kazooie: Nuts & Bolts), 20209 (Bangai-O HD: Missile Fury), 21076 (Sonic Adventure 2), 21250 (Batman: Arkham Origins), 21256 (Castlevania: Lords of Shadow 2) |
+| SetVertexShaderConstantF, unaligned source | Direct3D / XGraphics | ? (Forza Horizon) |
 | Vec2Transform | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
 | Vec3Normalize | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
 | Vec3Transform | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
@@ -381,22 +467,33 @@ The first ones to look for in a new game: every game links this code from its XD
 | [sdk 5 Direct3D-side] Vec4Normalize: 4-vector normalise (... | Direct3D / XGraphics | 6132 (Project Gotham Racing 4) |
 | [sdk 5 Direct3D-side] Vec4Transform: 4-vector times 4x4 m... | Direct3D / XGraphics | 6132 (Project Gotham Racing 4) |
 | [sdk 5 Direct3D-side] [faster native of 2026-12-16] [fast... | Direct3D / XGraphics | 6132 (Project Gotham Racing 4) |
-| descriptor byte swap | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
+| descriptor byte swap | Direct3D / XGraphics | 2099 (Project Gotham Racing 3), 21256 (Castlevania: Lords of Shadow 2) |
 | memcpy | Direct3D / XGraphics | 6132 (Project Gotham Racing 4) |
 | memset | Direct3D / XGraphics | 6132 (Project Gotham Racing 4) |
 | normalise with the three-component length, four words stored | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
+| state flush: register words into packets | Direct3D / XGraphics | 2417 (Rockstar Games Presents Table Tennis) |
 | the block copy the texture tiling routines use | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
 | the byte-order conversion of a buffer in place | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
+| the changed state registers' flush | Direct3D / XGraphics | ? (Forza Horizon) |
+| the fetch constants' flush | Direct3D / XGraphics | ? (Forza Horizon) |
+| the float constants' flush into the ring | Direct3D / XGraphics | ? (Forza Horizon) |
+| the same with dcbzl | Direct3D / XGraphics | 9328 (Enslaved: Odyssey to the West) |
+| the same, any source alignment | Direct3D / XGraphics | 9328 (Enslaved: Odyssey to the West) |
 | the state flush: dirty float constants into packets | Direct3D / XGraphics | 7645 (Banjo-Kazooie: Nuts & Bolts) |
-| the state flush: dirty register words into packets | Direct3D / XGraphics | 7645 (A Kingdom for Keflings), 7645 (Banjo-Kazooie: Nuts & Bolts) |
+| the state flush: dirty register words into packets | Direct3D / XGraphics | 7645 (A Kingdom for Keflings), 7645 (Banjo-Kazooie: Nuts & Bolts), 20500 (Warhammer 40,000: Space Marine) |
+| the texture tiling code's block copy | Direct3D / XGraphics | 2417 (Rockstar Games Presents Table Tennis) |
+| 16-bit PCM source, mono | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
+| 16-bit PCM source, stereo | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | AddEntries | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | AddOffsets | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| AddOffsets(this, a, b) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | AddRef | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| AddRef of the interface at +4 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| AddRef of the interface at +4 | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | Adjust | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | AllocateBuffers | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | ApplyEntry | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | ClearEntries | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| ClearEntries(this, list) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | Close | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Command | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Command under the spin lock | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -413,33 +510,42 @@ The first ones to look for in a new game: every game links this code from its XD
 | Dequeue | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Dequeue under the spin lock | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | DescribeFormat | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| DescribeFormat(src, out) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | DescriptorBytes | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Detach | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Dispatch | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | DrainList | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| DrainList(this) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | Enqueue | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | FillDescriptor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| FillDescriptor(out) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | Flush | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Flush under the spin lock | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetBufferSize | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetByte12 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| GetByte152 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetByte152 | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | GetByte168 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetByte168(this, out) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | GetByte32 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetByte61 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetByteSize | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetEntryByte5 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetEntryByte5(this, index | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | GetField8 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetFlags | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetFloat108 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetFloat108(this, out) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | GetFloat112 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| GetFloat92 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetFloat92 | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | GetFloat96 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| GetFormat | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| GetFormat from an interface pointer | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetFormat | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| GetFormat from an interface pointer | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | GetFormatRecord | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetFormatRecord(this, out) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | GetFrames | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetFrames(this, out) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | GetInfo | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetInfo(this, out, outByte) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | GetObjField16 through vtable[18] | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetObjField92 through vtable[18] | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetOrCreateAllocator | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -448,22 +554,28 @@ The first ones to look for in a new game: every game links this code from its XD
 | GetSize | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetSize268 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetValues | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetValues(r3, out1*, out2*) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | GetValues3 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetWord12 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetWord164 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetWord164(this, out) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | GetWord48 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetWords52 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetWords52(this, out) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | Init | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| Init(this, src, a, b) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | InitPool | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | KeSetEvent | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | LookupEntry | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| LookupEntry(this, id) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | NextPrime | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| NextPrime(n) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | Notify | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Pump | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Queue | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Refresh | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Refresh2 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| Release | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| Release | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | Release of the interface at +4 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Release2 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Reset | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -473,16 +585,19 @@ The first ones to look for in a new game: every game links this code from its XD
 | SetByte32 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetEffectParameter | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetEffective | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| SetEffective(this) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | SetEntries | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetEntry | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetEntryByte5 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetEntryX | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetFlags | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetFlags under nested takes of the spin lock 0x82949C80 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| SetFloat92 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| SetFloat92 | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | SetFloat96 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetFormat | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| SetFormat(this, src, flag) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | SetFrames | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| SetFrames(this, *in) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | SetGain | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetObjField16 through vtable[18] | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetPosition | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -490,7 +605,7 @@ The first ones to look for in a new game: every game links this code from its XD
 | SetRate | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetRenderClient | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetScaledFloat92 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| SetValue by kinds | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| SetValue by kinds | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | SetValues | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetValues2 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetWord100 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -508,40 +623,41 @@ The first ones to look for in a new game: every game links this code from its XD
 | Wait | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio 16-bit PCM SRC source, 4 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio 16-bit PCM SRC source, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio 2x-rate source kernel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| XAudio 2x-rate source kernel | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | XAudio float SRC aligned kernel, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio float SRC aligned kernel, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio float SRC aligned kernel, 4 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio float SRC aligned kernel, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| XAudio float SRC aligned kernel, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio float SRC aligned kernel, 4 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio float SRC aligned kernel, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | XAudio float SRC source, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio float SRC source, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio float SRC source, 4 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio float SRC source, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio float source: 4-channel deinterleave with a gain ramp | XAudio / XMA | 6132 (Project Gotham Racing 4) |
-| XAudio general sample-rate converter kernel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| XAudio general sample-rate converter kernel | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | XAudio glue | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio reverb process (256 samples) | XAudio / XMA | 6132 (Project Gotham Racing 4) |
-| XAudio source voice, 2x rate, float, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio source voice, 2x rate, int16, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio source voice, 2x rate, uint8, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio source voice, unity rate, float, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio source voice, unity rate, float, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio source voice, unity rate, float, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio source voice, unity rate, int16, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio source voice, unity rate, int16, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio source voice, unity rate, int16, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio source voice, unity rate, uint8, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| XAudio source voice, 2x rate, float, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio source voice, 2x rate, int16, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio source voice, 2x rate, uint8, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio source voice, unity rate, float, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio source voice, unity rate, float, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio source voice, unity rate, float, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio source voice, unity rate, int16, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio source voice, unity rate, int16, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio source voice, unity rate, int16, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio source voice, unity rate, uint8, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio timing estimator | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | XAudio uint8 SRC aligned kernel, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio uint8 SRC aligned kernel, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio uint8 SRC aligned kernel, 4 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio uint8 SRC aligned kernel, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| XAudio uint8 SRC aligned kernel, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio uint8 SRC aligned kernel, 4 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio uint8 SRC aligned kernel, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | XAudio uint8 SRC source, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio uint8 SRC source, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio uint8 SRC source, 4 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio uint8 SRC source, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio unity-rate source kernel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| XAudio unity-rate source kernel | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | XMA input-buffer manager | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| Xenos fetch-constant builders | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| Xenos fetch-constant builders | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | a bump allocation out of a buffer | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | a mip-chain length | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | a read-out of the reverb object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -595,19 +711,21 @@ The first ones to look for in a new game: every game links this code from its XD
 | adjustor r3-4, tail call of sub_8241A558 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | adjustor r3-4, then the body of sub_82412B28 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | adjustor r3-4, then the body of sub_824183A0 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| base class constructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| base class constructor | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | base vtable word | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | buffer object destructor body | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| buffer object from the interface | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| buffer object from the interface | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | calls sub_824182B8 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | calls sub_8241BB70 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | calls sub_8241CE80 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | calls sub_8241DB80 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | calls vtable[5] of the object at this | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| calls vtable[5] of the object at this - 8 | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | calls vtable[6] of the object at this | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| channel layout table lookup | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| calls vtable[6] of the object at this - 8 | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
+| channel layout table lookup | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | clear word 4 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| constructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| constructor | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | constructor body of a voice object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | constructor body of the source object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | constructor from a descriptor record | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -617,7 +735,7 @@ The first ones to look for in a new game: every game links this code from its XD
 | constructor of the single-voice stream object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | constructor of the stream object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | copies 10 words from r3 to the frame | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| copy of 14 words and a flag byte | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| copy of 14 words and a flag byte | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | copy of two words | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | copy two words, tail call sub_82417938 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | critical section | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -640,29 +758,33 @@ The first ones to look for in a new game: every game links this code from its XD
 | critical section + vtable[9] + leave | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | critical section, float at +140 = f1, vtable[22] + leave | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | critical section, vtable[22] | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| cursor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| cursor | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | decoder stream update | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| default effect parameters | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| delay line preload 128 groups | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| delay line preload 16 groups | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| delay line preload 2048 groups | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| delay line preload 256 groups | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| delay line preload 32 groups | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| delay line preload 512 groups | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| delay line preload 64 groups | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| delete object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| default effect parameters | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| deinterleave with a gain ramp, 1 channel | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
+| deinterleave with a gain ramp, 2 channels | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
+| deinterleave with a gain ramp, 4 channels | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
+| deinterleave with a gain ramp, 6 channels | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
+| delay line preload 128 groups | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| delay line preload 16 groups | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| delay line preload 2048 groups | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| delay line preload 256 groups | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| delay line preload 32 groups | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| delay line preload 512 groups | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| delay line preload 64 groups | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| delete object | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | deleting destructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | deleting destructor of the adjustor-52 interface | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | deleting destructor of the sink object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | deleting destructors | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | deleting thunk of the interface at +4 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | deleting-release glue | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| descriptor fill | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| descriptor fill | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | destructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| destructor body | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| destructor body | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | destructor body of the engine object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | destructor body of the entry table object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| destructor body of the sink object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| destructor body of the sink object | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | destructor body of the source object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | destructor body of the stream object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | destructor body of the voice object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -672,6 +794,7 @@ The first ones to look for in a new game: every game links this code from its XD
 | every sub-entry's object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | for each of the entries of the array at this+72 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | for each of the r4's byte count | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| frame buffer format change | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | frame buffer object constructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | frame buffer size 36 + 4 * | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | free if not null | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -687,8 +810,8 @@ The first ones to look for in a new game: every game links this code from its XD
 | mixer block size 12* | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | mono 16-bit PCM source | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | out = this-4 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| property dispatch | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| property dispatch with floats | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| property dispatch | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| property dispatch with floats | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | r = sub_8242DF98 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | r = sub_8242EAB8 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | r3 = the library object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -697,10 +820,12 @@ The first ones to look for in a new game: every game links this code from its XD
 | returns E_FAIL | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | reverb render pass (mono or stereo in, 5.0 out) | XAudio / XMA | 2099 (Project Gotham Racing 3), no code |
 | reverb wrapper | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| reverb, with its ten members | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | router (ramp mix into the output channels, under the spin lock) | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| router (the ramped mix) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | sets the vtable word of this | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | single-voice stream update | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| sink destructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| sink destructor | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | sink object constructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | sink object destructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | state size 0x4CA58 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -722,25 +847,30 @@ The first ones to look for in a new game: every game links this code from its XD
 | through the object at this+16's vtable[18] | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | unity-rate float source, 4 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | voice Start step | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| voice destructor body | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| voice destructor body | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | voice object constructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| voice sink constructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| voice sink constructor | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | voice-list pass of the engine | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| vtable[1] of the object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| vtable[2] of the object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| vtable[1] of the object | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| vtable[2] of the object | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | vtable[7] | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| vtable[7](this, *(r4+8)) tail call | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | zlib huft_build | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | zlib inflate_fast | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | zlib inflate_flush | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | zlib inflate_trees_bits | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | zlib inflate_trees_dynamic | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | zlib inflate_trees_fixed | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| sound mixer: 16.16 linear resampler of 16-bit samples, four outputs... | XAudio2 / XMA | 6995 (Spider-Man: Web of Shadows) |
+| sound mixer: biquad filter, the loop at 82A687A4 | XAudio2 / XMA | 6995 (Spider-Man: Web of Shadows) |
+| sound mixer: dst += src * gain, constant (loop 82A630AC) or ramped... | XAudio2 / XMA | 6995 (Spider-Man: Web of Shadows) |
 | xaudio glue | XAudio2 / XMA | 5632 (Beautiful Katamari), 6132 (Project Gotham Racing 4) |
 | xaudio per-voice state-variable filter | XAudio2 / XMA | 7645 (Banjo-Kazooie: Nuts & Bolts) |
 | xaudio routine | XAudio2 / XMA | 6132 (Project Gotham Racing 4) |
 | xaudio sample loops | XAudio2 / XMA | 5632 (Beautiful Katamari), 6132 (Project Gotham Racing 4) |
 | xaudio submix effect | XAudio2 / XMA | 6132 (Project Gotham Racing 4), no code |
 | xaudio's ramped channel mix | XAudio2 / XMA | 7645 (Banjo-Kazooie: Nuts & Bolts) |
+| XMemDecompress: the LZX block decoder | XMemDecompress | ? (Forza Horizon) |
 
 ## Game code, by game
 
@@ -866,12 +996,31 @@ What each one does; natives.csv has the registers and the evidence.
 
 </details>
 
+<details><summary>Castlevania: Lords of Shadow 2 (2)</summary>
+
+| Address | What | Code |
+|---|---|---|
+| 829579A8 | the same function as Blur's 82954478, by the port's own list (found with tools/natives_find.py or by its wo... | blur_hand_natives_jq012.h |
+| 8295E0E0 | the same function as Blur's 82954F28, by the port's own list (found with tools/natives_find.py or by its wo... | blur_hand_natives_batch2.h |
+
+</details>
+
 <details><summary>Culdcept Saga (2)</summary>
 
 | Address | What | Code |
 |---|---|---|
 | 8234DED8 | rc4 console (prof1, the board replay), main thread in its slow frames 9.5 % here and 1.2 % in its | banjo_hand_natives.h |
 | 82353820 | rc4 console (out/console_runs/prof1, the board replay), main thread in its slow frames (40 ms or more of | banjo_hand_natives.h |
+
+</details>
+
+<details><summary>Enslaved: Odyssey to the West (3)</summary>
+
+| Address | What | Code |
+|---|---|---|
+| 88010920 | NTJobCode.xex; DmC: Devil May Cry has the same module | ntjob_morph.cpp |
+| 88011030 | NTJobCode.xex | ntjob_morph.cpp |
+| 880114B8 | NTJobCode.xex | ntjob_morph.cpp |
 
 </details>
 
@@ -890,6 +1039,38 @@ What each one does; natives.csv has the registers and the evidence.
 | 820B00B8 | wmemcmp: hand-written native n_820B00B8.h (reads r3, r4, r5; returns r3) | n_820B00B8.h |
 | 82106E48 | hand-written native app/src/cpu/hot/h_82106E48.h (tools/hand_natives.py form) | h_82106E48.h |
 | 821E7AC8 | hand-written native app/src/cpu/hot/h_821E7AC8.h (tools/hand_natives.py form) | h_821E7AC8.h |
+
+</details>
+
+<details><summary>FIFA Street (7)</summary>
+
+| Address | What | Code |
+|---|---|---|
+| 82A8F110 | the same function as Beautiful Katamari's 82759C98, by the port's own list (found with tools/natives_find.p... | banjo_hand_natives.h |
+| 82AA60E8 | 13 % of the render thread; the port's fuzz: 2,396-4,584 calls, 0 differences; the original's dead stack fra... | street12_hand_natives.h |
+| 8326E0A0 | one or two impulse responses of 16-bit values; the port's fuzz: 2,396-4,584 calls, 0 differences; the origi... | street12_hand_natives.h |
+| 83272C30 | the port's fuzz: 2,396-4,584 calls, 0 differences; the original's dead stack frame is not written | street12_hand_natives.h |
+| 83273378 | the port's fuzz: 2,396-4,584 calls, 0 differences; the original's dead stack frame is not written | street12_hand_natives.h |
+| 832734D0 | the port's fuzz: 2,396-4,584 calls, 0 differences; the original's dead stack frame is not written | street12_hand_natives.h |
+| 8327DD30 | 23 % of the mixer thread; envelope, gain curve, smoothing, gain; the port's fuzz: 2,396-4,584 calls, 0 diff... | street12_hand_natives.h |
+
+</details>
+
+<details><summary>Forza Horizon (11)</summary>
+
+| Address | What | Code |
+|---|---|---|
+| 82F496F8 | exact | fmod_mix_iir_biquad.h |
+| 82FAB740 | within 2 units of the last place | fmod_resampler_mix_mpeg.h |
+| 82FAE0B8 | within 2 units of the last place | fmod_resampler_mix_mpeg.h |
+| 82FB76C0 | Title Update 4: 83078858; 5,000 random graphs; calls guest code | fmod_dsp_graph_read.h |
+| 82FC7A00 | Title Update 4: 83088AB0; from the filter's published design | fmod_parameq.cpp |
+| 82FCD580 | exact | fmod_mix_iir_biquad.h |
+| 83000278 | exact | fmod_mix_iir_biquad.h |
+| 83000350 | exact | fmod_mix_iir_biquad.h |
+| 8300D580 | 20,000 random states, exact | fmod_sfx_reverb.h |
+| 8301CC08 | within 6e-8 | fmod_resampler_mix_mpeg.h |
+| 8302A1B8 | exact on a PC, one step of 16 bits on the console | fmod_resampler_mix_mpeg.h |
 
 </details>
 
@@ -944,6 +1125,38 @@ What each one does; natives.csv has the registers and the evidence.
 | 82C0E4E8 | hand-written native app/src/cpu/hot/h_82C0E4E8.h (tools/hand_natives.py form) | - |
 | 82C68600 | hand-written native app/src/cpu/hot/h_82C68600.h (tools/hand_natives.py form) | - |
 | 82C687A0 | hand-written native app/src/cpu/hot/h_82C687A0.h (tools/hand_natives.py form) | - |
+
+</details>
+
+<details><summary>Mafia II (13)</summary>
+
+| Address | What | Code |
+|---|---|---|
+| 88930660 | 157 -> 29 instructions a frame (6 out, 2 in) | fmod_mix_lowpass.h |
+| 8893E450 | 41 -> 17 (one channel), 65 -> 16 (two) | fmod_mix_lowpass.h |
+| 88940810 | 648 -> 144 instructions a frame | fmod_mix_lowpass.h |
+| 88953DA8 |  | fmod_sfx_reverb.h |
+| 88DCBCD8 | by the host's zlib | zlib_inflate.cpp |
+| 88DCBE10 | by the host's zlib | zlib_inflate.cpp |
+| 88DCBF70 | by the host's zlib; the guest's z_stream kept up to date | zlib_inflate.cpp |
+| 88DCD7E0 | by the host's zlib | zlib_inflate.cpp |
+| 88F5A3F8 | the arccosine it calls in line | physx_cloth.h |
+| 88F89FA8 | NEON | physx_solver_rows.h |
+| 88F8AD18 | NEON; 16-byte aligned rows only | physx_solver_rows.h |
+| 88FD7908 | recursion and callbacks; 6 % of the render thread's samples | physx_box_tree.cpp |
+| 89066FF8 | by FFmpeg's bink decoder into the game's planes; the decoder's own rounding | bink1_video_ffmpeg.cpp |
+
+</details>
+
+<details><summary>Need for Speed: Most Wanted (5)</summary>
+
+| Address | What | Code |
+|---|---|---|
+| 823BD6C0 | the port checks 64 calls and then one in 512 against the original | ea_jdlz.cpp |
+| 825CD088 | 29 million samples, 0 differences | ea_audio_filter.cpp |
+| 825FDFB0 |  | ea_audio_gain_sum.cpp |
+| 826031C0 |  | ea_audio_resamplers.cpp |
+| 82619820 |  | ea_audio_resamplers.cpp |
 
 </details>
 
@@ -1047,6 +1260,16 @@ What each one does; natives.csv has the registers and the evidence.
 
 </details>
 
+<details><summary>Rockstar Games Presents Table Tennis (3)</summary>
+
+| Address | What | Code |
+|---|---|---|
+| 820C3AD8 | the same in place, 66 samples. Checked: PC self-test 20,000 random calls (router 5,000, reverb 2,000, infla... | tabletennis_hand_natives.h |
+| 820DECA8 | a 3x4 matrix product, 4,552 samples: kameo-nx's n_820E0CE0, for this engine's matrices. Checked: PC self-te... | tabletennis_hand_natives.h |
+| 823F8240 | zlib 1.2.1's inflate(): pgr3-nx's n_821B12D0, a host stream kept for each file (this game feeds it 4 KB at... | tabletennis_hand_inflate.h |
+
+</details>
+
 <details><summary>Sonic & All-Stars Racing Transformed (5)</summary>
 
 | Address | What | Code |
@@ -1075,6 +1298,39 @@ What each one does; natives.csv has the registers and the evidence.
 | 825405D8 | an object update: 0.18 ms; 4 vector copies, 2 stack reloads forwarded | banjo_hand_natives.h |
 | 8262A918 | ssasr-nx (2026-11-26): the trail vertex writer (1.14 ms a frame on the main thread in rc7's race; its sampl... | banjo_hand_natives.h |
 | 8263C5A0 | a culling loop: 0.25 ms; its vector copies as bytes | - |
+
+</details>
+
+<details><summary>Torchlight (7)</summary>
+
+| Address | What | Code |
+|---|---|---|
+| 823E12C0 |  | zlib_123_zzip.cpp |
+| 823E1340 | by the host's zlib | zlib_123_zzip.cpp |
+| 823E1590 |  | zlib_123_zzip.cpp |
+| 823E2E30 |  | zlib_123_zzip.cpp |
+| 8258A068 |  | zlib_123_zzip.cpp |
+| 82650028 |  | png_adpcm_wstring.cpp |
+| 826FF2E8 | tables at 8200CB98 | png_adpcm_wstring.cpp |
+
+</details>
+
+<details><summary>Transformers: Dark of the Moon (1)</summary>
+
+| Address | What | Code |
+|---|---|---|
+| 82F79CA8 | r3 = source, r4 = its bytes, r5 = destination, r6 = where its size is; port 1162, tools/tests/natives_lzo1x... | lzo1x_decompress.h |
+
+</details>
+
+<details><summary>Warhammer 40,000: Space Marine (4)</summary>
+
+| Address | What | Code |
+|---|---|---|
+| 8291FBD0 | 39 console samples; r3 = the curve (16-bit count, offsets of keys and values), f1 = x | sm_hand_natives.h |
+| 82935B68 | 16 console samples; r3 = the vector; writes the scratch copy below r1 as the original does | sm_hand_natives.h |
+| 82CCD558 | 13 console samples; r3 = state (4 floats), r4 = coefficients (4), r5 = where the buffer pointer is, r6 = sa... | sm_hand_natives.h |
+| 82CD2968 | 18 console samples; r3 = where the count is, r4 = source, r5 = destination, f1 = gain, f2 = its step; not c... | sm_hand_natives.h |
 
 </details>
 

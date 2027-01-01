@@ -31,8 +31,12 @@ ok(pgo_merge.source_root_hash('D:/a/b') != pgo_merge.source_root_hash('C:/a/b'),
 text = ("x.cpp:9:1: warning: profile for function 'void a(int)' not found in profile data [-Wmissing-profile]\n"
         "x.cpp:9:1: warning: profile for function 'void a(int)' not found in profile data [-Wmissing-profile]\n"
         "y.h:8:3: warning: source locations for function 'b' have changed, the profile data may be out of date\n")
-ok(check.count(text) == (1, 1, False), 'the warnings counted: %s' % (check.count(text),))
-ok(check.count('') == (0, 0, False), 'no warnings')
+# port 2082: a function that only stands at another line keeps its counts (no loss); one of another shape does not
+ok(check.count(text) == (1, 0, False, 1), 'the warnings counted: %s' % (check.count(text),))
+text += "z.h:9:3: warning: number of counters in profile data for function 'c' does not match its profile data (counter 'arcs', expected 9 and have 7)\n"
+text += "z.h:9:3: warning: source locations for function 'c' have changed, the profile data may be out of date\n"
+ok(check.count(text) == (1, 1, False, 1), 'the warnings counted: %s' % (check.count(text),))
+ok(check.count('') == (0, 0, False, 0), 'no warnings')
 c = check.checked('g++ -fprofile-use=P -fprofile-prefix-path=X -Wno-missing-profile -Wno-coverage-mismatch -o o.obj -c s', 'W')
 ok('-Wno-missing-profile' not in c and '-fprofile-prefix-path=W' in c and '-Wmissing-profile' in c and '-o o.obj' in c, c)
 # Port 817 (tekken6-nx): Ninja quotes the flag when the path has a space; the quoted one is replaced whole (no stray quote).

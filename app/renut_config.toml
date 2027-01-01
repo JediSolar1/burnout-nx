@@ -1,5 +1,9 @@
 # Burnout Revenge, title 454107DC, XDK 2.0.2417.0.
 includes = ["config/renut_funcs.toml", "config/renut_hooks.toml", "overrides.toml"]
+# The game's JPEG and PNG code leaves an error with longjmp. Without these two, SAVE CLIP in a replay ended in a null call
+# (PC run clip6, 2026-12-29: the PNG picture of the clip is tried as a JPEG first).
+setjmp_address = 0x8259FA00
+longjmp_address = 0x8259F6C0
 cr_as_local = true
 ctr_as_local = true
 xer_as_local = true

@@ -96,6 +96,10 @@ struct GameServices {
   std::function<bool(std::vector<ModEntry>* mods)> mods_list;
   std::function<bool(const std::string& plugin_id)> page_open;
   std::function<void(const std::string& plugin_id)> page_close;
+  // 2026-12-29: driven controllers and what the game shows (mods/agent).
+  std::function<bool(uint32_t user, bool on)> pad_connect;
+  std::function<bool(uint32_t user, const BnxPad& pad, uint32_t hold_ms)> pad_set;
+  std::function<bool(BnxGameState* out)> game_state;
 };
 
 struct PluginStatus {

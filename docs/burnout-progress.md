@@ -919,3 +919,264 @@ accept and back with A and B swapped, 360 ICONS on and off, the rows only the Sw
 - The card had an old `deko3d_glsl.bin` that replaced the NRO's shaders. The first cache of the day was made with it and
   thrown away. The file was set aside on the card.
 - The virtual pad can lose player 1 to a real controller in the middle of a run: look at a picture before trusting presses.
+
+## 2026-12-28: base sync 14672d47 to f06d9eab (ports 949-2082), what came
+
+Read before any file was changed. 14 commits, oldest first (2,621 files):
+
+| Commit | What |
+| --- | --- |
+| `c3b6d22b` | 949-960, 971-973: uam's colour-output check, the draw thread's host code, Hydro Thunder's and Space Marine's fixes |
+| `65840983` | 950 fix: `PrefetchLinesForWrite` |
+| `7c023d2f` | 974: the raw rule of the machine copies and `REX_STACK_FWD4` (the fault this port reported) |
+| `a362ebfb` | 975-976: game-code idea 6 off, its tool sees every call |
+| `cbb77d8b` | 977-984: idea 6 on again, fixes for Ridge Racer 6, tools |
+| `4618885d` | 985-987: Space Marine's pull request |
+| `ed55b295`, `9cfd28dd`, `1eb9c2b5`, `bc830e30` | The profiler's clock and temperature sessions |
+| `9c895ec8` | 988-2079: 28 released ports, no render thread (1800), the renderer's and the kernel's short ways, the menu's categories (1865, 2078), TAA (1866), CMAA2 (2060-2068), FSR 3.1 (1340-1346), mods folder (1950), code generation batches 9 and 10, uam |
+| `1626d3d0` | 2080: the cycle counter's own call table |
+| `f06d9eab` | 2081-2082: anti-aliasing of the whole picture, the profile check |
+
+Steps they ask of this port:
+
+- Code generation from the raw output, then the whole post-codegen pass (the generator, `post_codegen.py`, batches 8 and 9 and
+  the copy tools changed); `copy_writeback_check.py` 0 (1240), `duplicate_hooks_test.py` (1244), `leftover_addresses.py` (1168),
+  `data_code_ptrs.py` and `nonvolatile_clobber_scan.py` (1272, 1274), `abi_breakers.py` (1168), `list_pop.py` (2040).
+- The renderer's source checks: `dead_way_test`, `windows_names_test`, `setting_scope_test`, `cold_callers.py`.
+- uam, then the shader package, then the DKSH cache.
+- `renut_direct` (1800): one run with `renut_direct_verify`; the console comparison is for later.
+- The menu: every row still shows and saves; help texts for TAA, CMAA2 and FSR 3.1.
+- Natives: `natives_find.py` and a count of each with `native_bench/cycles.py`; none goes in without the owner.
+- For the optimised build, not now: `bulk_shard_map.py` before the training (1268).
+- For the console, not now: `stall_loads.py --write` from a long profile (1555), `renut_direct` on and off.
+
+What the sync's own checks found (each seen here, 2026-12-28):
+
+- `XenosRecomp/shader_recompiler.cpp`: the merge left the `RENUT_RECOMP` block without its `#endif` (this port's own
+  `POSITION1` block had stood there). `recomp_noop_jumps_test` and `translator_fetch_latch_test` found it. 1,319 sources
+  were then checked for unequal `#if` and `#endif`: no other.
+- `xam_net.cpp` (this port's own) did not mark the memory its receive calls write (port 1737): `export_cards_test`.
+- `tools/batch9/cc23.py`, idea 5562: `_BOTH` could read each local's name in two ways, so a line that does not match took 2^n
+  tries. One process ran for two hours on this game's code. `\w+` alone accepts the same text (20,000 made lines, old
+  against new). For the base: any game with a long hand-over at a promoted tiny call meets it.
+- The step's log is held back when it goes to a file: set `PYTHONUNBUFFERED=1` for a long run, and look at the
+  processes' own time when it stands still. `RENUT_POST_FROM=N` goes on from step N on the tree that step N-1 left.
+- `tools/cold_callers.py`: `Str` and `Bool` of the updater's `Json` call a `Find` that only shares a cold function's name.
+
+**The PC build and its first runs** (reproduced on this tree).
+- Five compile faults, all at the seams of the merge: the CONTROLS artwork's include folder (the base's port 1920 put the
+  line inside a condition this port does not meet), `ctx.lr` in two log lines (it is a type of its own now), the FPS counter
+  and 360 Icons rows (`RowChoices`; made with `PutRow` now) with the player number the default-button text needs, and the
+  cube diagnostic's look-up (`PageMap::find` gives a pointer).
+- `tools/batch9/p.py`, `small_callees`: a small callee was built into its callers without the register save and restore
+  helpers it calls, because only members named `f_sub_...` were followed (n_8235B618, n_8235ADD0, n_8235B4A0 did not
+  compile). It follows `f___save...` and `f___rest...` too now. `tools/batch9/cb.py`, idea 5422: a function without a
+  declaration to put its own behind stopped the whole rule; that function is left out now (63 places in 29 copies). For the base.
+- The first movie crashed the game on the PC, every time: `WriteI420` in `app/src/cpu/burnout_wmv_ffmpeg.cpp` had
+  the base's `CopyPlane(base + planes[k], ...)` (port 1477) instead of `Host(base, planes[k])`. Windows maps the guest's
+  0xE0000000 view one page higher, so every picture was written 4 KB too low, over the player's own objects. Found with a
+  write breakpoint on the overwritten word. The Switch has no such offset. The base's `katamari_wmv_ffmpeg.cpp` has
+  the fault in all four of its plane copies: for the base.
+- After it: the start movies play (81, 122 and 118 frames, all decoded, as before the sync), then menus, car select and a
+  Traffic Attack with a crash: no error in the log, and the pictures are those of the version before (the bright rim of
+  the right mirror is in both).
+
+**The guard build's crash (2026-12-29, reproduced and found on this tree).** The first guard build stopped in the emulator 25 to
+42 s after the start, on the game's own thread, at the first frames. Without the machine copies it ran; halving the list of 242
+(`banjo_cpu_native_off_ranges`) left one, `8211FA28`, the game's frame function, and with that one alone it stops. The crash
+report's registers name the cause: the first argument of `sub_82103D98` was 0. The call came through `rex_call_target_kept`
+(batch 9, idea 530), a stub that takes the guest registers' address from x27. x27 holds it only with `RENUT_FIXED_CTX`; the
+guard build has that off, because the guard runs a copy on other registers. The everyday build has it on and is not touched by
+this. Two more stubs had the same line (ideas 3505 and 2030). All three ask for `RENUT_FIXED_CTX` now. For the base.
+
+**The console, first runs of the synced everyday build** (V1, docked, CPU 1020, GPU 768, memory 1600 MHz, the forwarder's four cores; the owner's word of 2026-12-29).
+Start movie, title, save list, main menu, World Tour, car select, Road Rage, a race with crashes, its replay and results, the
+pause menu and a crash event: the pictures are right and the log has no error of the game or the renderer.
+`renut_direct` on / off / on, a run each, the crash event "Dock Fight" in Motor City, throttle held from the start:
+
+| Scene | on | off | on |
+| --- | --- | --- | --- |
+| Standing still, 1,724 draws | 53.5 | 60.0 | 54.2 |
+| After the impact, 10 s windows | 43.3 to 45.6 | 56.0 to 58.8 | 41.1 to 43.2 |
+
+It is off by default in this port now.
+
+**The CONTROLS screens' font.** Ten error lines at each start of the console, none before the sync: their ten sizes were made from the
+base's packed Roboto (port 1920). `game_menu.cpp` unpacks it first now.
+
+## 2026-12-29: speed on three cores, the live icons (console V1, docked, stock clocks, the owner's word of 2026-12-29)
+
+All of it started from the launcher: three cores (`process cores 3 (mask 0x7)`), and the network stayed up. The everyday build
+without PGO. Reproduced on this tree.
+
+| Scene | Result |
+| --- | --- |
+| Road Rage race, one player | 60 fps |
+| Crash event "Dock Fight", `renut_direct` off | 60.0 fps standing and after the impact |
+| The same with `renut_direct` on | 46.8 standing, 37.9 to 42.4 after the impact |
+| Split-screen Road Rage, both cars driven by the game's AI, hard rivals | 21.6 to 25.5 fps in 10 s windows, 3,200 to 4,300 draws |
+
+- Split screen: the game's own thread is the limit (87 % of a core, 37.5 ms a frame; 6 % waiting). The render thread takes 21 ms, the
+  mixer's thread 70 % of a core: `sub_8256D640` 53 % of that thread, `sub_82582E28` 18 %, `sub_8256B018` 11 %.
+- `switch_thread_cores = "Main XThread=0x4,Audio Worker=0x1,XMA Decoder=0x3"` in split screen: 23.3 fps with it and without it. Dropped.
+- In-run A/B in split screen, 11 and 12 windows: the run-ahead rules (660) main thread +2.8 % +-3.9, the reset guard's helper (690)
+  +2.8 % +-3.7: no gain shown for either, none lost beyond the spread.
+- `trail_add.py` on the split-screen samples: 109 loads on trial (6.9 % of the main thread waited at loads without a rule). In-run A/B
+  688, 10 windows a run: main thread -2.7 % +-1.9 in the first run, +3.5 % +-2.9 in the second. No gain: taken out (`--settle no`).
+- The generated code was then made anew from the executable, because it had been processed over and over since the sync.
+- The crash event's end camera shows blocky edges round the fence and the pole. 0.1.1 shows them in the same event: not from the sync.
+
+**Live icons.** 360 ICONS and XBOX BUTTON LAYOUT switched there and back with the game running: the prompts of the main menu, Driver
+Details, World Tour, car select and the pause menu follow at once, with `renut_direct` off and (360 ICONS alone) on.
+One rebound button (Crashbreaker on Y: "Back" shows Y) and RESET TO DEFAULTS (B again) show at once too.
+
+## 2026-12-29: PR-0.2.0, the test version of 0.2.0 (PGO + LTO; reproduced on this tree unless said otherwise)
+
+Source: `claude/speed-0.2.0` at `a0048165`, built from a frozen copy on a second PC (its build report is quoted: 33,357 functions in 94
+sources, 0 without a matching profile; `fixed_ctx_check` 0 findings). NRO SHA-256 `5389140A...`.
+
+- Guard build of the same source in the emulator, 480 s (boot, menus, a race, a crash, its replay): 2,115,542 calls compared, 2,280,912
+  not comparable, 0 differences, 9 differed once and not when repeated; 176 of 242 copies reached; 14,545,995 stack forwards checked,
+  0 differences. The pictures are right.
+- Training on the console (V1, docked, three cores), 25 minutes with the Agent control mod: split-screen Road Rage twice, a one-player
+  Road Rage and a six-car race with their replays, a crash event with its replay, the menus.
+- The console with the finished build, three cores, stock clocks:
+
+| Scene | Before (no PGO) | PR-0.2.0 |
+| --- | --- | --- |
+| Split-screen Road Rage, the same city, 3,650 to 3,730 draws | 23.1 and 24.4 fps, render 24.2 and 23.2 ms | 26.1 fps, render 17.8 ms |
+| Crash event "Dock Fight" | 60.0 | 60.0 standing, 56.6 to 60.0 in 10 s windows after the impact |
+| Race, six cars | 60 | 60 (56.8 in the window the race loads in) |
+
+- One session of 28 minutes: a race, its replay and results, 360 ICONS off and on, split screen (Road Rage twice, a race, Traffic
+  Attack). No crash; the log's one error is the placeholder `deko3d_glsl.bin`, as before.
+- The save compared with the copy made before the night: only player slot 2 (the test profile) and the file's header differ.
+- Not run with it: handheld, online play, custom songs, four cores.
+
+## 2026-12-29: the new menus (branch `claude/revenge-menus`; reproduced on this tree, no console run yet)
+
+All fifteen pages and the update popups are drawn in the game's own look by `app/src/burnout_menu_style.*`, with art decoded from the
+player's files while the game runs. How the game's menus move, and where the rank is read, is in `docs/burnout-notes.md`.
+
+- PC build, looked at in 1280x720 and 1920x1080 against the owner's designs: every page, the notices, the update popups (offer,
+  downloading, failed), Controls with a setting on, a moved button, the warning, the change-a-button popup and the reset. Not looked at:
+  the change-the-hotkey popup in 1920x1080, Options with a server connected, the update popup's own choices.
+- No mods installed, and a page opened before a player file is loaded: right after two fixes (the prompt offered Select with nothing to
+  select; the badge showed Harmless before the main menu had come up).
+- Opened from the pause menu in a split-screen race and from Driver Details > Settings: Back returns to the same row. The art is freed when
+  a race starts and when a pause page closes (5,168 KB and what a page adds; 74 ms to load on the PC).
+- Switch guard build in the emulator: the art loads, Options, Jukebox, Mods, Configuration, Achievements, Controls and the online settings
+  are drawn right. A test key A is Back there and B is Select: the build swaps them.
+- `plugins` test after the interface's new fields: 33 passed, 0 failed (PC part). Both plugins also build for the Switch.
+- `tools/tests/updater_popup_render.cpp` does not compile: `updater_popup.cpp` includes an SDK header since 2026-12-19. Not repaired.
+- For the console only: the look on the handheld screen, the cost of the movie behind the pages, the time the art takes to load, memory.
+- Switch guard build of `20f87149` in the emulator: Online Play and the mod notice are drawn right, no badge before a player file is
+  loaded. A run of 430 s to a Traffic Attack (no crash in it; the car stood still for most of the event): 2,035,772 calls compared,
+  0 differences, 10 differed once and not when repeated; 13,130,548 stack forwards checked, 0 differences; the pictures are right.
+
+## 2026-12-29, afternoon: clips, LOCALHOST and the last menu points (PC build, reproduced on this tree)
+
+- SAVE CLIP crashed the game. Fixed by naming setjmp and longjmp to the generator (`docs/burnout-notes.md`); the code was generated anew
+  with the whole `post_codegen.py`. A clip is saved ("Clip Saved"). Releases built before this have the same setting missing; not tried there.
+- LOCALHOST: a clip saved from a replay, shared (181,374 and 12,544 bytes), listed under My Shared Clips, downloaded and played to its end,
+  and still there after a restart. A room hosted while LOCALHOST runs uses the same server; closing the room leaves LOCALHOST on (its three
+  ports stay open); Stop Server closes them. `room_test`: all checks passed, with 64 clips stored. Not tried: Stop Server while a room is
+  hosted, starting LOCALHOST while an ordinary room is hosted, two consoles.
+- World Tour's X opens Burnout Clips. Rumble is a setting of Controls. The Elite badge follows the owner's picture; its word was seen only
+  by writing rank 11 into a running game.
+- `BURNOUT_TEST_PAGES` (on by default) builds the settings that open a page by themselves for tests. A player build is configured with
+  `-DBURNOUT_TEST_PAGES=OFF`; `tools/make_release.ps1` refuses a `playable` package without it.
+- Known: a clip's small picture is black. `f3_resolve_lock_readback = true` (PC run clip12) does not change it.
+- Switch guard build of `5ecde204` in the emulator: Options, Configuration and the clip server are drawn right. A run of 480 s to a Traffic
+  Attack with a crash: 1,547,023 calls compared, 0 differences, 1 differed once and not when repeated; 7,812,552 stack forwards checked,
+  0 differences; the pictures are right.
+- Two runs before it froze at the title screen (0x9) with `renut_direct_verify = true` in the settings file, as run `sync2082_g` had on the
+  sync branch; one run with that setting passed. With `renut_direct = false`, the Switch default, none froze. The cause is not known.
+- The everyday build with `-DBURNOUT_TEST_PAGES=OFF` is packed as a local test package. Not run on a console yet.
+
+## 2026-12-29, 15:25: split screen ran too fast (owner's report, every build including 0.1.1)
+
+- Reproduced on the PC: the game's clock ran 2.00 times real time in a split-screen race at 60 fps and 1.00 at 24 fps. Cause and fix are in
+  `docs/burnout-notes.md`, "The game's time steps".
+- After the fix, PC, split-screen race with the clock against real time for 25 to 30 s each: 1.00 at 60 fps (a crash included), 40 fps
+  and 24 fps. In the 40 fps run the clock fell behind once, for about 2 s, while the PC held single frames for up to 0.6 s: a frame gets
+  at most four steps, as in single player.
+- A single player's crash has the same fault (2.00 at 60 fps). Not changed: it is the owner's choice.
+- The console's own numbers explain the report: the owner's split-screen session of 14:51 (PR-0.2.0, three cores, two controllers signed in)
+  ran at 58 to 60 fps for most of the race, so at almost 2 times the speed. Earlier sessions at 21 to 42 fps were up to 1.4 times too fast.
+- The menus' and displays' clock (the timer at 0x8284663C) keeps real time in split screen too, at 24 and at 60 fps. The menu movies advance
+  by a fixed 1/60 s a drawn frame, in single player as in split screen; the fix does not touch that.
+- Switch guard build of `9fd90408` in the emulator, 480 s to a Traffic Attack: 1,714,092 calls compared, 0 differences, 5 differed once and
+  not when repeated; 11,044,757 stack forwards checked, 0 differences; 0 errors; the pictures are right. Split screen was not in it.
+- The fixed build is packed as a local test package.
+- **Measured on the console the same afternoon** (V1, docked, CPU 1020, GPU 768, memory 1600 MHz; both cars driven by the agent mod's AI; the
+  game's clock at 0x82AB6FA4 read every 3 s over the network for about 60 s of the event):
+
+  | Build | Event | Cores | Frame rate | Game time to real time |
+  | --- | --- | --- | --- | --- |
+  | PR-0.2.0 (PGO), no fix | Road Rage | 3 | 28 to 39 | 1.065 (0.83 to 1.37 between readings) |
+  | PR-0.2.0 (PGO), no fix | race | 3 | 31 to 35 | 1.120 (0.95 to 1.39) |
+  | `9fd90408` (no PGO) | Road Rage | 3 | 20 to 29 | 1.000 |
+  | `9fd90408` (no PGO), 360 lines | race | 3 | 30 to 40 | 0.997 |
+  | `9fd90408` (no PGO), 360 lines | race | 4 | 29 to 42 | 1.003 |
+
+  The two builds differ in speed, so the table says nothing about frame rates; the last column is the point. No console run with the fix
+  reached 60 fps in split screen, so that case rests on the PC runs. The four-core run kept its network link this time.
+- Driving trap: the console's virtual controller had stopped working (neither HOME nor B arrived) after two real controllers had been used.
+  `detachController` followed by a wait of 3 s brought it back, as player 2; the agent mod's player 2 then has to lead the menus.
+- LOCALHOST refuses to stop while a room is open on it, with its message, and stays up (PC).
+- **The update popup showed the game's own main menu through itself** (its rows over the ticker, its prompts over the game's). It now counts as a
+  page that covers the menus (`updater::Covering`), so they are not drawn under it. Seen right on the PC and,
+  with the preview offer and real buttons (up, down, INSTALL + KEEP BACKUP, close), on the console.
+- **The new menus on the console** (`9fd90408`, docked, 720 lines, three cores): Online Play, online settings, network diagnostics, options, Mods,
+  Configuration, Achievements, Controls, Clip Server, Jukebox and the update popup are drawn right, with the Switch's button icons and the test
+  profile's rank; 0 errors in the log besides the empty shader package that lies there on purpose. Not seen there: the online main menu,
+  Available games and the two notices.
+- Known limit, older than the menus: X CHANGE CLIP SERVER counts controller 1's presses only (`FirstControllerXPresses`), so it does nothing for
+  a player who started the game with controller 2.
+
+## 2026-12-29, evening: the reflections on the console, the last menus, and the training for 0.2.0
+
+- **Reflections drawn in turns** (`burnout_reflection_faces`, 2 of the 6 sides a frame), on the console with an everyday build of the same change
+  (V1, docked, three cores, 720 lines), 2 sides against 6 in the same run (`banjo_renut_ab_target = 100001`):
+
+  | Where | Frame rate, 2 / 6 sides | Game thread | Render thread |
+  | --- | --- | --- | --- |
+  | Split-screen Road Rage, AI driving, 6 windows | 26.8 / 25.5 | -5.0 % (+-3.1) | 18.7 / 20.8 ms |
+  | A race with its pause menu, single player, 4 windows | 60 / 60 | -6 to -11 % | -17 to -18 % |
+  | A crash event, single player, 6 windows | 58 to 60 / 58 to 60 | -3 to -19 % | -7 to -30 % |
+
+  The garage, the race, the crash, its replay view and both split-screen halves look right. A split-screen race was not compared.
+- **A saved clip with the reflections** (PC build of `8594fea3`, code generated anew, "17169 unread and left out"): it plays to its end, right.
+- **The menus not seen on the console before** (`46f9e921`): the online main menu, Available games (no game listed), Options (online), the mod
+  notice, both Controls pages, and Mods, Configuration, Achievements and Controls opened from a race's pause menu, with Back returning to
+  the right row. All drawn right. Still not seen there: the notice page ("XBOX LIVE", the reset question).
+- Going online logs two `Unimplemented XLIVEBASE message 00050079` lines. Not examined.
+- **Training** with the recording build of `8594fea3` (three cores, no A/B): split-screen Road Rage, single-player Road Rage, a full race with
+  its replay, a crash event, the menus; a second recording of a split-screen race. The game's clock against real time in split screen:
+  0.997 (277 s) and 0.999 (209 s).
+- **Generated code differs between two PCs** for the same commit: 43 of 699 files (stamps, `banjo_hot_cold.h`, 10 bulk files, 17 copies).
+  `banjo_hot_cold.h` comes from the local `pgo-inplace` profile; whether the others do too is not proven. Recording and use builds must come from
+  one tree.
+- **0.1.1's shader cache in this version** (counted from the files, not started on a console that way): the tag `uam110-sw8-bnx7` and the pipeline
+  list's version 9 are unchanged, so it is read. Its list needs 623 variants, of which 582 are found (0.1.1 itself showed 34 as missing that
+  were there, with vertex layout constants). Of those 582 only 118 have the machine code this version's uam makes: the rest is
+  the older, longer code, which stays in use because the tag did not change. No game shader uses dFdy (uam patch 17).
+
+## 2026-12-29, night: the final 0.2.0 on the console
+
+Reproduced with the optimised NRO `FB40F98F...` of `8594fea3` (V1, docked, three cores, 720 lines). No source change after the training.
+
+- **Speed, new shader cache, 0 compiles** (10 s windows while driving): a single-player race 60 fps; a crash event 59 to 60; split-screen Road Rage 31 to
+  47; a split-screen race 39 to 60. The game's clock against real time in split screen: 0.999 and 0.999. While the cache was being made: 0.999 and 1.000.
+- One split-screen race before that gave 0.980, with two readings of 0.76 and 0.67 about 3 s apart. The cause was not found; four later
+  split-screen runs did not show it.
+- Errors: only the line for the empty shader package that lies there on purpose.
+- Mods, Configuration, Achievements and Controls from Driver Details are drawn right, and Back returns to the right row.
+- The shader cache: `docs/shader-variant-predictor-burnout.md`, "The 0.2.0 cache".
+- **Guard build of the final source `8594fea3`** (reflections at 2 of 6 sides) in the emulator, 480 s: start, menus, a Traffic Attack with crashes.
+  1,674,806 calls compared, 0 differences (3 differed once and not when repeated), 1,732,395 not comparable; 177 of 242 copies reached;
+  8,669,512 stack forwards checked, 0 differences; no error; the pictures are right. Split screen is not on that route.
+- The 275 counted natives stay out of 0.2.0: the gain is too small (the coordinator's call, on the counts in `burnout-notes.md`). They can be
+  taken up again if a console profile shows one of them with real time.
+- Not run: a race with 0.1.1's cache.

@@ -23,7 +23,19 @@ source is written to `out/ealobby/src` with Xerenge's licence beside it, and it 
   - it helps two players behind routers reach each other (a UDP "rendezvous" on the directory port).
 - **The players' consoles and PCs** carry the race itself, player to player. The server does not relay a race.
 - A standalone server also keeps **Burnout Clips** (the Locker) and serves the game's **News**. burnout-nx MP-B does
-  not use either. Turn them off with `--locker-port 0`; that also stops the server from calling GitHub for news.
+  not use either. (2026-12-29: LOCALHOST on the Clip Server page does keep clips, see below.) Turn them off with `--locker-port 0`; that also stops the server from calling GitHub for news.
+
+## LOCALHOST: the server inside the game (2026-12-29)
+
+BURNOUT CLIPS > CHANGE CLIP SERVER > LOCALHOST runs the lobby and the Locker inside the game (`plugins/multiplayer/room.cpp`,
+`ealobby/locker.cpp`; the same ports as below, 31862 too). Chosen once, it starts again when Burnout Clips are opened.
+
+- **Home network only:** connections and datagrams from outside the private address ranges are dropped, no router is asked for a port.
+  Do not forward these ports to a console.
+- **Storage:** `mods/multiplayer/clips/<player>/`, a clip is two files and their `.meta`. Limits: 64 clips and 64 MB a player, 256 MB
+  together, 8 MB a file, and 500 MB of the card stay free. When a limit is reached a new clip is refused; nothing stored is deleted.
+- **One lobby a console:** a room hosted while LOCALHOST runs opens in it, and closing the room leaves LOCALHOST on. While a room is
+  open that was hosted without it, LOCALHOST does not start.
 
 ## Ports and protocols
 

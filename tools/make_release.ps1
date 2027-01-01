@@ -27,6 +27,9 @@ $work = Split-Path -Parent $root
 $b = Join-Path $root $Build
 $elf = Join-Path $b "renut.stripped.elf"
 if (-not (Test-Path -LiteralPath $elf)) { throw "no renut.stripped.elf in $b (build it first)" }
+if ($Kind -eq 'playable' -and (Select-String -LiteralPath (Join-Path $b 'CMakeCache.txt') -Pattern '^BURNOUT_TEST_PAGES:BOOL=ON' -Quiet)) {
+    throw "$b has the test pages: configure it with -DBURNOUT_TEST_PAGES=OFF"
+}
 $dkp = if ($env:DEVKITPRO -and (Test-Path -LiteralPath "$env:DEVKITPRO\tools\bin\elf2nro.exe")) { $env:DEVKITPRO } else { "C:\devkitPro" }
 $nacptool = Join-Path $dkp "tools\bin\nacptool.exe"
 $elf2nro = Join-Path $dkp "tools\bin\elf2nro.exe"

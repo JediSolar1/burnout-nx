@@ -24,6 +24,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -33,31 +34,43 @@
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
 #include <rex/filesystem/mod_rules.h>
-#include <rex/filesystem/mods.h>
+#include <rex/filesystem/burnout_mods.h>
 #include <rex/logging.h>
 #include <rex/runtime.h>
 #include <rex/system/achievement_manager.h>
 #include <rex/system/kernel_state.h>
 #include <rex/ui/imgui_drawer.h>
 #include <rex/ui/immediate_drawer.h>
+#include <rex/ui/image_decode.h>
 #include <rex/ui/overlay/achievement_icon_cache.h>
 
 #include "burnout_achievement_categories.h"
 #include "burnout_menu_patch.h"
+#include "burnout_menu_style.h"
+#include "updater/updater_popup.h"
 #include "game_menu.h"
 #include "mp/mp_online.h"
 #include <rex/kernel/xam/online_provider.h>
 
+// Not in a build for players (CMake: BURNOUT_TEST_PAGES=OFF).
+#if BURNOUT_TEST_PAGES
 REXCVAR_DEFINE_STRING(mod_pages_test_keys, "", "Burnout/Mods",
                       "Test runs only: keys pressed on an open JUKEBOX or MODS page, one every 0.8 s, from the page's "
                       "opening: U D L R A B, T for LT, Q and E for L and R (a scripted pad does not reach the pages). "
                       "Empty: the pad only");
 REXCVAR_DEFINE_STRING(mod_pages_test_open, "", "Burnout/Mods",
                       "Test runs only: a page opened by itself 20 s after the start, with no menu: 'mods', or a "
-                      "plugin's id ('jukebox'), or 'achievements', 'config' or 'controls'. Empty: pages open from the game's menus only");
+                      "plugin's id ('jukebox'), or 'achievements', 'config', 'controls' or 'options'. Empty: pages open from the game's menus only");
 REXCVAR_DEFINE_INT32(mod_pages_test_open_at, 20, "Burnout/Mods",
                      "Test runs only: the second mod_pages_test_open opens its page (20; later to have the front end "
                      "behind the page instead of the opening movies)");
+#define TEST_PAGE(name) REXCVAR_GET(mod_pages_test_##name)
+#else
+#define TEST_PAGE(name) Test_##name()
+static std::string Test_open() { return {}; }
+static std::string Test_keys() { return {}; }
+static int Test_open_at() { return 0; }
+#endif
 
 #if BANJO_RENUT_RENDERER
 namespace renut::gpu {
@@ -67,6 +80,7 @@ std::string OverlayDiag();  // overlay/overlay_drawer.cpp (base port 436)
 
 namespace burnout::mod_pages {
 namespace {
+namespace ms = burnout::menu_style;
 
 // The plugins' pages (one per plugin), and the one asked for.
 struct PluginPage {
@@ -110,6 +124,8 @@ struct PluginView {
   std::string title, subtitle, help, panel_extra[2];
   bool credits = false;
   uint32_t action_serial = 0;
+  std::vector<std::pair<std::string, std::string>> details;  // 0.2.0: OPTIONS: what is inside the chosen menu
+  std::string badge[3];        // 0.2.0: the lines beside the rank badge
   bool action_primed = false;  // the serial of this opening's first reading is taken without acting on it
 };
 
@@ -132,9 +148,21 @@ const char* const kConfigKeys[] = {"language", "frame_cap", "banjo_renut_render_
                                    // LSFG"): the rows ports 728-731 gave the game menu's Settings: anti-aliasing per
                                    // console mode (Off / SMAA / FXAA, in place of the SMAA row), the upscale filter
                                    // (Nearest / Bilinear / FSR Full / FSR Lite), frame generation and its network.
-                                   "renut_aa_handheld", "renut_aa_docked", "banjo_renut_upscale_filter",
-                                   "renut_lsfg_mode", "renut_lsfg_performance",
-                                   "msaa_level", "four_core_mode", "banjo_show_fps", "burnout_360_icons"};
+                                   "renut_aa_handheld", "renut_aa_docked",
+                                   // The base's port 1866: what adjusts TAA, one of the anti-aliasing choices.
+                                   "renut_taa_frames", "renut_taa_motion", "renut_taa_ghost_removal",
+                                   "renut_taa_flicker", "renut_taa_sharpness", "renut_taa_jitter", "renut_taa_objects",
+                                   "banjo_renut_upscale_filter", "renut_mako_sharpness",
+                                   "renut_lsfg_mode", "renut_lsfg_performance", "renut_lsfg_flow",
+                                   "renut_lsfg_height_handheld", "renut_lsfg_height_docked",
+                                   "msaa_level", "msaa_level_handheld", "msaa_level_docked", "four_core_mode",
+                                   "banjo_show_fps", "burnout_360_icons"};
+// The rows that are not here on purpose: CONTROLS has them, or they are about the six-button menu itself. Any other row
+// a later base brings is put at the end of the page by itself (owner, 2026-12-29: the page has the base's new settings).
+bool ConfigElsewhere(const std::string& key) {
+  return key == "input_xbox_layout" || key.starts_with("input_joycon_") || key == "input_right_stick_throttle" ||
+         key == "input_rumble" || key == "input_rumble_intensity" || key == "input_menu_combo" || key.starts_with("menu_");
+}
 // The concept's names for them (upper case, as the game's menus).
 const char* ConfigLabel(const std::string& key, const std::string& fallback) {
   static const std::pair<const char*, const char*> kNames[] = {
@@ -145,8 +173,16 @@ const char* ConfigLabel(const std::string& key, const std::string& fallback) {
       {"banjo_renut_dynamic_resolution_docked", "DOCKED DYNAMIC RESOLUTION"}, {"ssasr_brightness", "BRIGHTNESS"},
       {"banjo_renut_smaa", "SMAA"}, {"msaa_level", "MSAA"}, {"four_core_mode", "4-CORE MODE"},
       {"renut_aa_handheld", "HANDHELD ANTI-ALIASING"}, {"renut_aa_docked", "DOCKED ANTI-ALIASING"},
+      {"renut_taa_frames", "TAA FRAMES BLENDED"}, {"renut_taa_motion", "TAA CLEARNESS IN MOTION"},
+      {"renut_taa_ghost_removal", "TAA GHOST REMOVAL"}, {"renut_taa_flicker", "TAA FLICKER REDUCTION"},
+      {"renut_taa_sharpness", "TAA SHARPNESS"}, {"renut_taa_jitter", "TAA PIXEL SHIFT"},
+      {"renut_taa_objects", "TAA MOVING OBJECTS"},
       {"banjo_renut_upscale_filter", "UPSCALE FILTER"}, {"renut_lsfg_mode", "FRAME GENERATION (LSFG)"},
-      {"renut_lsfg_performance", "FRAME GENERATION MODEL"},
+      {"renut_lsfg_performance", "FRAME GENERATION MODEL"}, {"renut_lsfg_flow", "FRAME GENERATION DETAIL"},
+      {"renut_lsfg_height_handheld", "HANDHELD GENERATED FRAME SIZE"},
+      {"renut_lsfg_height_docked", "DOCKED GENERATED FRAME SIZE"}, {"renut_mako_sharpness", "MAKO SHARPNESS"},
+      {"msaa_level_handheld", "HANDHELD MSAA"}, {"msaa_level_docked", "DOCKED MSAA"},
+     
       {"banjo_show_fps", "FPS COUNTER"}, {"burnout_360_icons", "360 ICONS"}};
   for (const auto& [k, n] : kNames)
     if (key == k) return n;
@@ -168,7 +204,7 @@ const ConfigInfo* FindConfigInfo(const std::string& key) {
        "A cap does not make the game faster. A low cap can feel steadier.", "Off", "", "Off"},
       {"banjo_renut_render_height_handheld",
        "Size of the 3D picture in handheld mode. Used while handheld dynamic resolution is off.",
-       "Lower is faster but blurrier.", "540", "720", "720"},
+       "Lower is faster but blurrier. SSAA is drawn larger than the screen: sharpest, and slow.", "540", "1080", "720"},
       {"banjo_renut_dynamic_resolution_handheld",
        "Makes the 3D picture smaller for a moment when the game gets busy.",
        "On is steadier but can look blurrier.", "true", "false", "false"},
@@ -179,26 +215,54 @@ const ConfigInfo* FindConfigInfo(const std::string& key) {
        "Lets the 3D picture change size on the TV, always near full size.",
        "On is sharper but slower than the fixed 1280x720.", "false", "true", "false"},
       {"ssasr_brightness", "Makes the picture darker or brighter. 0 is the game's own look.", "No effect.", "", "", "0"},
-      {"renut_aa_handheld", "Smooths jagged edges in handheld mode.",
-       "SMAA costs the most, FXAA costs less, Off is free.", "Off", "SMAA", "SMAA"},
-      {"renut_aa_docked", "Smooths jagged edges on the TV.", "SMAA costs the most, FXAA costs less, Off is free.", "Off",
-       "SMAA", "SMAA"},
+      {"renut_aa_handheld",
+       "Smooths jagged edges in handheld mode. CMAA2 smooths only clear edges, so small text stays sharp. TAA blends "
+       "several frames for the calmest picture.",
+       "Off is free. FXAA is the cheapest of the others.", "Off", "SMAA", "SMAA"},
+      {"renut_aa_docked",
+       "Smooths jagged edges on the TV. CMAA2 smooths only clear edges, so small text stays sharp. TAA blends several "
+       "frames for the calmest picture.",
+       "Off is free. FXAA is the cheapest of the others.", "Off", "SMAA", "SMAA"},
+      {"renut_taa_frames", "How many frames TAA blends. More is steadier, fewer smears less. Only used with TAA.",
+       "No effect.", "", "", "8"},
+      {"renut_taa_motion", "How quickly TAA renews the picture where it moves. Higher is clearer, lower is smoother.",
+       "No effect.", "", "", "80"},
+      {"renut_taa_ghost_removal", "Higher leaves no trails behind moving things. Lower keeps fine detail smoother.",
+       "No effect.", "", "", "70"},
+      {"renut_taa_flicker", "Keeps thin lines from flickering where nothing moves. Only used with TAA.", "No effect.",
+       "", "", "50"},
+      {"renut_taa_sharpness", "Sharpens the picture after TAA, which softens it a little. 0 is none.",
+       "Almost no effect.", "", "", "40"},
+      {"renut_taa_jitter", "The tiny shift that lets TAA smooth edges. Lower it only if something trembles.",
+       "No effect.", "", "100", "100"},
+      {"renut_taa_objects", "TAA also follows cars and other things that move by themselves.",
+       "Off is a little cheaper, but they can leave a short trail.", "false", "true", "true"},
       {"banjo_renut_smaa", "Smooths jagged edges.", "On costs a little speed.", "false", "true", "true"},
       {"banjo_renut_upscale_filter", "How a small 3D picture is stretched to fill the screen.",
-       "Only matters when the resolution is lower than the screen. FSR Full costs the most.", "3", "2", "0"},
+       "Only matters when the resolution is lower than the screen. FSR 3.1 also smooths edges, in place of MSAA and the "
+       "anti-aliasing above, and costs the most.", "3", "2", "0"},
       {"renut_lsfg_mode",
        "Adds generated frames between the real ones, so motion looks smoother. Needs files from your own copy of "
        "Lossless Scaling.",
        "Costs speed, and the controls react a little later.", "0", "1", "0"},
       {"renut_lsfg_performance", "How carefully the generated frames are made. Only used with frame generation.",
        "Quality costs more speed.", "true", "false", "true"},
-      {"msaa_level", "The game's own edge smoothing.", "Higher is smoother but slower.", "1", "4", "1"},
+      {"renut_lsfg_flow", "How finely frame generation follows movement. Full follows small, fast things best.",
+       "Full costs the most speed. Only used with frame generation.", "4", "1", "4"},
+      {"renut_lsfg_height_handheld", "Size of the generated frames in handheld mode. The real frames stay as they are.",
+       "Lower is faster but softer. Only used with frame generation.", "360", "720", "720"},
+      {"renut_lsfg_height_docked", "Size of the generated frames on the TV. The real frames stay as they are.",
+       "Lower is faster but softer. Only used with frame generation.", "360", "1080", "720"},
+      {"renut_mako_sharpness", "How much the MAKO upscale filter sharpens the picture.",
+       "No effect. Only used when UPSCALE FILTER is MAKO.", "", "", "0.8"},
+      {"msaa_level", "The game's own edge smoothing.", "Higher is smoother but slower.", "1", "8", "1"},
+      {"msaa_level_handheld", "The game's own edge smoothing in handheld mode.", "Higher is smoother but slower.", "1", "8", "1"},
+      {"msaa_level_docked", "The game's own edge smoothing on the TV.", "Higher is smoother but slower.", "1", "8", "1"},
       {"four_core_mode", "Lets the game use all four processor cores when started from its Home Menu icon.",
        "On is much faster. Leave it on.", "true", "", "true"},
       {"banjo_show_fps", "Shows the frames per second in the top left corner.", "Almost no effect.", "", "", "true"},
       {"burnout_360_icons",
-       "On shows Xbox 360 button icons in the menus. Off shows the Switch buttons you press. The game's own menus change "
-       "at the next start.",
+       "On shows Xbox 360 button icons in the menus. Off shows the Switch buttons you press.",
        "No effect.", "", "", "true"},
   };
   for (const ConfigInfo& i : kInfo)
@@ -239,6 +303,7 @@ const ImU32 kWhite = IM_COL32(250, 250, 250, 255);
 const ImU32 kGrey = IM_COL32(150, 150, 150, 255);
 const ImU32 kCardInk = IM_COL32(25, 20, 10, 255);
 constexpr float kShear = 0.21f;  // the menus' italic slant
+const char* const kAchTabNames[] = {"RANKS", "EVENTS", "TAKEDOWNS", "ONLINE"};  // burnout::achievements::Category
 
 char g_test_key = 0;  // this frame's key of mod_pages_test_keys
 bool Pressed(ImGuiKey a, ImGuiKey b = ImGuiKey_None, bool repeat = true) {
@@ -480,6 +545,8 @@ struct StyledArgs {
   int* scroll;
   ImTextureID art, plate;
   std::string title;  // the opener's, when the page names none
+  const std::vector<ms::Prompt>* prompts = nullptr;  // in place of the view's
+  std::string subtitle = {};  // the same as `title`
 };
 
 ImU32 StatusColour(uint32_t flags, ImU32 none) {
@@ -898,7 +965,532 @@ void DrawOptions(const StyledArgs& a) {
   StyledButtons(a, false);
 }
 
+// ---- 2026-12-29 (0.2.0): the same four layouts in the game's own look (burnout_menu_style.h; the owner's pictures of
+// 2026-12-28), on a 1280 x 720 page. The functions above stay for a game whose art is not the one expected.
+bool g_style = false;    // the art is there
+// The movement is the game's own, measured frame by frame on the PC build (docs/burnout-notes.md): a new row or screen is
+// there at once, only a sideways row of pictures slides, long help scrolls, and a star of the rank badge glints.
+
+ms::Prompt PromptOf(const char* button, const std::string& action) {
+  std::string text;  // the pages' words are in capitals; the game's own prompts are not
+  for (size_t i = 0; i < action.size(); ++i)
+    text += i && action[i - 1] != ' ' && action[i - 1] != '/' ? char(std::tolower(uint8_t(action[i]))) : char(std::toupper(uint8_t(action[i])));
+  return {text, {button}};
+}
+
+// The rank of the player's World Tour, 0 (Harmless) to 9 (Dominator) and 10 (Elite), or -1: the word the game's own GetRank reads
+// (sub_820FBE68), counted from 1. Checked with two player files, see docs/burnout-notes.md.
+// Elite's plate: the owner's picture of the game's own CAR SELECT, 2026-12-29; the word was not read with such a file.
+bool g_player_known = false;  // the main menu has come up: before that the word is 1 for everyone
+int PlayerRank() {
+  auto* memory = REX_KERNEL_MEMORY();
+  if (!memory || !g_player_known) return -1;
+  uint32_t rank = 0;
+  std::memcpy(&rank, memory->TranslateVirtual<uint8_t*>(0x8281FA7C), 4);
+  rank = rex::byte_swap(rank);
+  return rank >= 1 && rank <= 11 ? int(rank) - 1 : -1;
+}
+
+// The page's frame: what is behind it darkened, the title, the prompts. Returns the page to draw on.
+ms::Page BeginStyled(const StyledArgs& a, float dim, float prompt_y) {
+  const PluginView& v = *a.v;
+  std::string title = v.title.empty() ? a.title : v.title, sub = v.subtitle.empty() ? a.subtitle : v.subtitle;
+  if (sub.size() > 2 && sub.front() == '[') sub = sub.substr(1, sub.size() - 2);
+  if (v.style == BNX_PAGE_STYLE_TABLE && !v.heading_text.empty()) sub = v.heading_text;
+  ms::Page p(a.dl, ImVec2(a.W, a.H));
+  p.Backdrop(dim);
+  p.Title(title, sub);
+  if (!v.badge[0].empty()) p.Rank(v.badge[0], v.badge[1], v.badge[2], PlayerRank());
+  std::vector<ms::Prompt> prompts;
+  if (a.prompts) {
+    p.Prompts(*a.prompts, prompt_y, 1110);
+    return p;
+  }
+  if (!v.shortcut_button.empty()) prompts.push_back(PromptOf(v.shortcut_button.c_str(), v.shortcut_action));
+  if (!v.alt_button.empty()) prompts.push_back(PromptOf(v.alt_button.c_str(), v.alt_action));
+  if (v.row_action == "OK") prompts.push_back({"OK", {"A"}});  // a notice: one way out
+  else prompts.push_back({"Back", {"B"}}), prompts.push_back(PromptOf("A", v.row_action.empty() ? "SELECT" : v.row_action));
+  p.Prompts(prompts, prompt_y, 1110);
+  return p;
+}
+
+bool WheelOf(uint32_t flags, ms::Art* wheel) {
+  if (flags & BNX_ROW_GOOD) *wheel = ms::kWheelGold;
+  else if (flags & BNX_ROW_WARN) *wheel = ms::kWheelSilver;
+  else if (flags & BNX_ROW_BAD) *wheel = ms::kWheelBronze;
+  else return false;
+  return true;
+}
+ImU32 StateColour(uint32_t flags, ImU32 none) {
+  return (flags & BNX_ROW_GOOD) ? ms::kGood : (flags & BNX_ROW_WARN) ? ms::kYellow : (flags & BNX_ROW_BAD) ? ms::kBad : none;
+}
+void ScrollBar(const ms::Page& p, float x, float y, float h, int first, int visible, int rows) {
+  if (rows <= visible) return;
+  p.Fill(x, y, 5, h, IM_COL32(0, 0, 0, 178));
+  p.Fill(x, y + h * float(first) / float(rows), 5, h * float(visible) / float(rows), ms::kOrange);
+}
+void HelpStrip(const ms::Page& p, const std::string& help, float cy, float w) {
+  if (help.empty()) return;
+  p.Brush(640, cy, w, 36, ms::kGold, 0.8f);
+  p.Ticker(help, 640, cy - 8, 16, w - 120);
+}
+
+// The details at the right: a heading between two lines, the text, the rows (a wheel each where they have one), and the
+// small rows at the foot.
+struct DetailRow {
+  std::string name, value;
+  int wheel = -1;  // ms::Art
+  bool lit = true;
+};
+void Details(const ms::Page& p, float cx, float top, float bottom, const std::string& title, const std::string& text,
+             const std::vector<DetailRow>& rows, const std::vector<DetailRow>& foot, const std::string& note = {},
+             const std::string& preview_name = {}, const std::string& preview = {}, const std::string& tag = {}) {
+  const float x0 = cx - 196, x1 = cx + 208;
+  p.Shade(cx - 306, top - 8, 612, bottom - top + 14, 0.72f);
+  p.YellowLine(cx, top, 500);
+  const float tag_w = tag.empty() ? 0.0f : p.Width(tag, 15) + 16, title_w = std::min(470.0f - tag_w, p.Width(title, 22));
+  p.Text(title, cx - tag_w / 2, top + 12, 22, {.align = ms::Align::kCentre, .max_w = 470 - tag_w});
+  if (!tag.empty()) p.Text(tag, cx - tag_w / 2 + title_w / 2 + 16, top + 19, 15, {.colour = ms::kYellow});
+  p.YellowLine(cx, top + 46, 500);
+  float y = top + 68;
+  if (!text.empty()) y = p.Paragraph(text, cx, y, 16, 430, {.align = ms::Align::kCentre}, rows.empty() && foot.empty() ? 12 : 5) + 10;
+  if (!note.empty()) y = p.Paragraph(note, cx, y, 14, 430, {.colour = ms::kCream, .align = ms::Align::kCentre}, 4) + 8;
+  if (!preview.empty()) {
+    p.YellowLine(cx, y + 6, 500);
+    p.Text(preview_name, cx, y + 28, 16, {.colour = ms::kOrange, .align = ms::Align::kCentre});
+    p.Text(preview, cx, y + 58, 28, {.align = ms::Align::kCentre, .max_w = 440});
+    y += 118;
+  }
+  const float foot_h = foot.empty() ? 0.0f : 30.0f * float(foot.size()) + 14.0f;
+  if (!rows.empty()) {
+    if (y > top + 80) p.YellowLine(cx, y, 500), y += 14;
+    const float step = std::min(60.0f, (bottom - foot_h - y - 6) / float(rows.size())), size = std::min(48.0f, step - 4);
+    const float cap = std::min(19.0f, step * 0.42f);
+    for (const DetailRow& r : rows) {
+      if (r.wheel >= 0) p.Wheel(ms::Art(r.wheel), x0, y + (step - size) * 0.5f, size, r.lit);
+      const bool wheels = std::any_of(rows.begin(), rows.end(), [](const DetailRow& d) { return d.wheel >= 0; });
+      const float nx = wheels ? x0 + 64 : x0, ty = y + (step - cap) * 0.5f;
+      const float nw = p.Text(r.name, nx, ty, cap, {.colour = r.lit ? ms::kOrange : IM_COL32(125, 117, 104, 255), .max_w = (x1 - nx) * 0.62f});
+      p.Text(r.value, x1, ty, cap, {.colour = r.lit ? ms::kWhite : IM_COL32(141, 134, 122, 255), .align = ms::Align::kRight, .max_w = x1 - nx - nw - 16});
+      y += step;
+    }
+  }
+  if (!foot.empty()) {
+    y = bottom - foot_h;
+    p.YellowLine(cx, y, 500);
+    y += 14;
+    for (const DetailRow& r : foot) {
+      const float nw = p.Text(r.name, x0, y, 16, {.colour = ms::kOrange, .max_w = 200});
+      p.Text(r.value, x1, y, 16, {.align = ms::Align::kRight, .max_w = x1 - x0 - nw - 16});
+      y += 30;
+    }
+  }
+  p.YellowLine(cx, bottom, 500);
+}
+// The game's menus are in capitals; an online name ("burn567#042") and "31 ms" stay as they are.
+std::string Caps(const std::string& s) {
+  const bool keep = s.find('#') != std::string::npos || (s.size() > 3 && s.compare(s.size() - 3, 3, " ms") == 0);
+  return keep ? s : Upper(s);
+}
+// "Status:  Online" or "Playing as  burn567#042" as a row of the details.
+DetailRow DetailOf(const std::string& line) {
+  size_t cut = line.find(": ");
+  if (cut == std::string::npos) cut = line.find("  ");
+  if (cut == std::string::npos) return {Caps(line), ""};
+  const size_t value = line.find_first_not_of(' ', cut + 1);
+  return {Upper(line.substr(0, cut)), value == std::string::npos ? "" : Caps(line.substr(value))};
+}
+// The wheel of a ping: up to 80 ms good, up to 200 ms bad, more (or none) terrible.
+ms::Art PingWheel(const std::string& ping) {
+  const int value = !ping.empty() && std::isdigit(uint8_t(ping[0])) ? std::atoi(ping.c_str()) : 1000;
+  return value <= 80 ? ms::kWheelGold : value <= 200 ? ms::kWheelSilver : ms::kWheelBronze;
+}
+
+// 04 ONLINE PLAY: sections of rows with two columns at the left, the chosen one's details at the right.
+void DrawBrowserStyled(const StyledArgs& a) {
+  const PluginView& v = *a.v;
+  const ms::Page p = BeginStyled(a, 0.5f, 652);
+  const int rows = int(v.rows.size()), visible = 10;
+  int first = StyledScroll(a.scroll, a.row, rows, visible);
+  if (first > 0 && (v.rows[size_t(first - 1)].flags & BNX_ROW_HEADING) && a.row < first + visible - 1) --first;
+  const float step = 43, top = 204;
+  if (a.row >= first && a.row < first + visible) p.Selected(382, top + float(a.row - first) * step, 660, 44);
+  for (int i = first; i < rows && i < first + visible; ++i) {
+    const PluginRow& r = v.rows[size_t(i)];
+    const float y = top + float(i - first) * step;
+    const bool chosen = i == a.row, dim = (r.flags & BNX_ROW_DIM) != 0;
+    if (r.flags & BNX_ROW_HEADING) {
+      p.Brush(382, y + 2, 640, 32, IM_COL32(0xB8, 0x89, 0x0F, 255), 0.95f);
+      p.Text(r.text, 96, y - 7, 17, {.max_w = 300});
+      p.Text(r.tag, 484, y - 5, 14, {.align = ms::Align::kCentre});
+      p.Text(r.value, 628, y - 5, 14, {.align = ms::Align::kCentre});
+      continue;
+    }
+    if (r.flags & BNX_ROW_INFO) {
+      p.Text(r.text, 96, y - 8, 15, {.colour = ms::kGrey, .max_w = 580});
+      continue;
+    }
+    if (!chosen) p.Dark(382, y, 620, 36);
+    ms::Art wheel;
+    const bool has = WheelOf(r.flags, &wheel);
+    if (has && (r.flags & BNX_ROW_GOOD) && r.value.find(" ms") != std::string::npos) wheel = PingWheel(r.value);
+    if (has) p.Wheel(wheel, 92, y - 14, 28);
+    p.Text(Upper(r.text), has ? 132.0f : 96.0f, y - 9, chosen ? 18.0f : 17.0f,
+           {.colour = chosen ? ms::kWhite : dim ? ms::kGrey : ms::kOrange, .slant = chosen ? 0.12f : 0.0f, .max_w = has ? 260.0f : 300.0f});
+    p.Text(r.tag == "-" ? "" : Caps(r.tag), 484, y - 8, 15, {.colour = StateColour(r.flags, dim ? ms::kGrey : ms::kCream), .align = ms::Align::kCentre, .max_w = 170});
+    p.Text(r.value == "-" && !has ? "" : Caps(r.value), 628, y - 8, 15, {.colour = chosen ? ms::kWhite : ms::kCream, .align = ms::Align::kCentre, .max_w = 100});
+  }
+  ScrollBar(p, 712, 190, 420, first, visible, rows);
+  if (!v.panel_show) return;
+  std::vector<DetailRow> big, foot;
+  for (const std::string& line : v.panel_line)
+    if (!line.empty()) big.push_back(DetailOf(line));
+  for (const std::string& line : v.panel_extra)
+    if (!line.empty()) foot.push_back(DetailOf(line));
+  if (a.row < rows)  // the wheels: the state's own colour on STATUS, the ping's on PING
+    for (DetailRow& d : big) {
+      ms::Art wheel;
+      if (d.name == "STATUS" && WheelOf(v.rows[size_t(a.row)].flags, &wheel)) d.wheel = wheel;
+      if (d.name == "PING" && !d.value.empty()) d.wheel = PingWheel(d.value);
+    }
+  Details(p, 966, 194, 614, Upper(v.panel_source.empty() ? v.panel_heading : v.panel_source), v.help, big, foot, v.panel_note);
+}
+
+// 06 the online main menu, 11 OPTIONS (with details: the list at the left), and the notices: centred rows.
+void DrawMenuStyled(const StyledArgs& a) {
+  const PluginView& v = *a.v;
+  const bool side = v.panel_show;
+  const ms::Page p = BeginStyled(a, side ? 0.35f : 0.48f, side ? 652.0f : 648.0f);
+  const int rows = int(v.rows.size());
+  const float cx = side ? 350.0f : 640.0f, w = side ? 480.0f : 520.0f, top = side ? 226.0f : 238.0f;
+  const float room = side ? 380.0f : 320.0f, step = std::min(51.0f, room / float(std::max(1, rows)));
+  const auto at = [&](int i) { return top + float(i) * step + (i > a.row ? 8.0f : 0.0f) + (i >= a.row && i ? 8.0f : 0.0f); };
+  p.Selected(cx, at(a.row), w + 120, std::min(58.0f, step + 12));
+  for (int i = 0; i < rows; ++i) {
+    const PluginRow& r = v.rows[size_t(i)];
+    const bool chosen = i == a.row, dim = (r.flags & BNX_ROW_DIM) != 0;
+    const float y = at(i), cap = chosen ? std::min(26.0f, step * 0.55f) : std::min(18.0f, step * 0.4f);
+    if (!chosen) p.Dark(cx, y, w, step - 8);
+    const float tw = p.Text(r.text, cx, y - cap * 0.5f, cap,
+                            {.colour = dim ? ms::kGrey : chosen ? ms::kWhite : ms::kOrange, .align = ms::Align::kCentre, .slant = chosen ? 0.12f : 0.0f, .max_w = w - 40});
+    if (!r.value.empty()) p.Text(r.value, cx + tw * 0.5f + 18, y - 6, 12, {.colour = ms::kGrey});
+  }
+  if (!side) return HelpStrip(p, v.help, 588, 860);
+  std::vector<DetailRow> details;
+  for (const auto& [name, value] : v.details) details.push_back({name, value});
+  Details(p, 950, 194, 588, v.panel_heading, v.help, details, {});
+}
+
+// 07 AVAILABLE GAMES: a wheel, the session with its host under it, six boxes for the players, the ping, the state.
+void DrawTableStyled(const StyledArgs& a) {
+  const PluginView& v = *a.v;
+  const ms::Page p = BeginStyled(a, 0.5f, 642);
+  const int rows = int(v.rows.size());
+  int first_row = 0;
+  if (rows && (v.rows[0].flags & BNX_ROW_HEADING)) {
+    const PluginRow& r = v.rows[0];
+    p.Text(r.text, 150, 204, 15, {.colour = ms::kYellow});
+    p.Text(r.tag, 690, 204, 15, {.colour = ms::kYellow, .align = ms::Align::kCentre});
+    p.Text(r.value, 866, 204, 15, {.colour = ms::kYellow, .align = ms::Align::kCentre});
+    p.Text(r.extra, 1062, 204, 15, {.colour = ms::kYellow, .align = ms::Align::kCentre});
+    p.YellowLine(640, 232, 1120);
+    first_row = 1;
+  }
+  const int visible = 4, count = rows - first_row;
+  const int first = first_row + StyledScroll(a.scroll, std::max(0, a.row - first_row), count, visible);
+  if (a.row >= first) p.Selected(640, 276 + float(a.row - first) * 68, 1130, 64);
+  for (int i = first; i < rows && i < first + visible; ++i) {
+    const PluginRow& r = v.rows[size_t(i)];
+    const float y = 276 + float(i - first) * 68;
+    const bool chosen = i == a.row, dim = (r.flags & BNX_ROW_DIM) != 0;
+    const ImU32 ink = chosen ? ms::kWhite : dim ? ms::kGrey : ms::kOrange;
+    if (r.flags & (BNX_ROW_INFO | BNX_ROW_CENTER | BNX_ROW_HEADING)) {
+      p.Text(r.text, 640, y - 9, 18, {.colour = (r.flags & BNX_ROW_INFO) ? ms::kCream : ink, .align = ms::Align::kCentre, .max_w = 1000});
+      continue;
+    }
+    if (!chosen) p.Dark(640, y, 1080, 58);
+    ms::Art wheel;
+    if (WheelOf(r.flags, &wheel)) p.Wheel(wheel, 96, y - 20, 40);
+    p.Text(r.text, 150, y - (r.sub.empty() ? 10.0f : 19.0f), chosen ? 21.0f : 19.0f, {.colour = ink, .slant = chosen ? 0.12f : 0.0f, .max_w = 440});
+    p.Text(r.sub, 152, y + 8, 12.5f, {.colour = ms::kCream, .max_w = 440});
+    int in = 0, of = 0;
+    if (std::sscanf(r.tag.c_str(), "%d / %d", &in, &of) == 2 && of > 0 && of <= 8) p.Segments(690 - float(of) * 8.5f, y - 9, float(of) * 17 - 4, of, in);
+    else p.Text(r.tag, 690, y - 8, 17, {.align = ms::Align::kCentre});
+    p.Text(r.value.empty() ? "-" : r.value, 866, y - 8, 17, {.align = ms::Align::kCentre});
+    p.Text(r.extra, 1062, y - 9, 18, {.colour = StateColour(r.flags, ms::kCream), .align = ms::Align::kCentre, .max_w = 190});
+  }
+  ScrollBar(p, 1204, 244, 268, first - first_row, visible, count);
+  HelpStrip(p, v.help, 566, 1000);
+}
+
+// 08 ONLINE SETTINGS: sections of settings at the left (gold on, bronze off), the chosen one's text at the right.
+void DrawOptionsStyled(const StyledArgs& a) {
+  const PluginView& v = *a.v;
+  const ms::Page p = BeginStyled(a, 0.55f, 652);
+  const int rows = int(v.rows.size());
+  const float top = 200, step = std::clamp(420.0f / float(std::max(1, rows)), 34.0f, 43.0f);
+  const int visible = int(424.0f / step);
+  int first = StyledScroll(a.scroll, a.row, rows, visible);
+  if (first > 0 && (v.rows[size_t(first - 1)].flags & BNX_ROW_HEADING) && a.row < first + visible - 1) --first;
+  const auto at = [&](int i) { return top + float(i - first) * step; };
+  if (a.row >= first && a.row < first + visible) p.Selected(374, at(a.row), 660, step + 5);
+  for (int i = first; i < rows && i < first + visible; ++i) {
+    const PluginRow& r = v.rows[size_t(i)];
+    const float y = at(i);
+    const bool chosen = i == a.row, dim = (r.flags & BNX_ROW_DIM) != 0;
+    if (r.flags & BNX_ROW_HEADING) {
+      p.Brush(374, y + 2, 630, std::min(30.0f, step - 4), IM_COL32(0xB8, 0x89, 0x0F, 255), 0.95f);
+      p.Text(r.text, 92, y - 7, 16, {.max_w = 560});
+      continue;
+    }
+    if (r.flags & BNX_ROW_INFO) {
+      if (r.value.empty()) p.Text(r.text, 374, y - 7, 14, {.colour = ms::kYellow, .align = ms::Align::kCentre, .max_w = 600});
+      else p.Text(r.text, 92, y - 7, 15, {.colour = ms::kGrey, .max_w = 330}), p.Text(r.value, 566, y - 7, 15, {.colour = ms::kGrey, .align = ms::Align::kCentre, .max_w = 230});
+      continue;
+    }
+    if (!chosen) p.Dark(374, y, 610, step - 5);
+    const ImU32 ink = chosen ? ms::kWhite : dim ? ms::kGrey : ms::kOrange;
+    if (r.flags & BNX_ROW_CENTER) {
+      p.Text(r.text, 374, y - 9, chosen ? 18.0f : 17.0f, {.colour = ink, .align = ms::Align::kCentre, .max_w = 560});
+      continue;
+    }
+    ms::Art wheel;
+    bool has = WheelOf(r.flags, &wheel);
+    if (!has && (r.value == "ON" || r.value == "OFF")) has = true, wheel = r.value == "ON" ? ms::kWheelGold : ms::kWheelBronze;
+    if (has) p.Wheel(wheel, 88, y - 14, 28, !dim);
+    p.Text(r.text, has ? 128.0f : 92.0f, y - 9, chosen ? 18.0f : 17.0f, {.colour = ink, .max_w = has ? 320.0f : 350.0f});
+    const float vw = p.Text(r.value, 566, y - 8, 16, {.colour = chosen ? ms::kWhite : ms::kCream, .align = ms::Align::kCentre, .max_w = 170});
+    if (chosen && (r.flags & BNX_ROW_SELECTOR)) {
+      const float d = std::max(66.0f, vw * 0.5f + 20);
+      p.Chevron(566 - d, y, 20, true);
+      p.Chevron(566 + d, y, 20, false);
+    }
+  }
+  ScrollBar(p, 712, 186, 424, first, visible, rows);
+  const PluginRow none, &r = a.row < rows ? v.rows[size_t(a.row)] : none;
+  std::vector<DetailRow> now;
+  if (r.value == "ON" || r.value == "OFF")
+    now = {{"ON", r.value == "ON" ? "NOW" : "", ms::kWheelGold, r.value == "ON"}, {"OFF", r.value == "OFF" ? "NOW" : "", ms::kWheelBronze, r.value == "OFF"}};
+  else if (!r.value.empty()) now = {{"NOW", r.value}};
+  if (v.panel_show)  // the page's own words beside ON and OFF
+    for (const std::string& line : v.panel_line)
+      for (DetailRow& d : now)
+        if (const DetailRow own = DetailOf(line); own.name == d.name) d.value = own.value;
+  Details(p, 966, 194, 604, r.text, v.help, now, {}, {}, v.panel_show ? v.panel_source : "", v.panel_show ? v.panel_heading : "");
+}
+
+// 05 the mod notice and 10 a notice: the message on the tilted board, the choices on brush strips under it.
+void DrawNoticeStyled(const StyledArgs& a) {
+  const PluginView& v = *a.v;
+  const ms::Page p = BeginStyled(a, 0.35f, 645);
+  std::vector<const PluginRow*> list, buttons;
+  std::string heading, last;
+  int chosen = -1;
+  for (size_t i = 0; i < v.rows.size(); ++i) {
+    const PluginRow& r = v.rows[i];
+    if (r.flags & BNX_ROW_HEADING) heading = r.text;
+    else if (!(r.flags & BNX_ROW_INFO)) {
+      if (int(i) == a.row) chosen = int(buttons.size());
+      buttons.push_back(&r);
+    } else if (r.value.empty()) last = r.text;
+    else list.push_back(&r);
+  }
+  const bool plain = heading.empty();
+  const float w = plain ? 620.0f : 680.0f, cap = plain ? 23.0f : 17.0f, line = plain ? 38.0f : 27.0f;
+  const std::vector<std::string> text = p.Wrap(v.help, cap, w - 90);
+  const float h = plain ? std::max(210.0f, float(text.size()) * line + 100) : 296.0f;
+  const float x = 640 - w / 2, y = plain ? 222.0f : 190.0f, degrees = plain ? -2.0f : -1.6f;
+  p.Board(x, y, w, h, degrees);
+  const ms::Page::Tilted board{x, y, w, h, degrees};
+  const auto turned = [&](float bx, float by) { return board.At(bx, by); };
+  const auto put = [&](const std::string& s, float bx, float by, float size, const ms::TextStyle& o) { p.BoardText(board, s, bx, by, size, o); };
+  const auto rule = [&](float by) { p.BoardLine(board, by, 560); };
+  float by = plain ? h / 2 - (float(text.size()) * line - (line - cap)) / 2 : 30.0f;
+  for (const std::string& s : text) put(s, w / 2, by, cap, {.align = ms::Align::kCentre}), by += line;
+  if (!plain) {
+    rule(98);
+    put(heading, w / 2, 112, 16, {.colour = ms::kYellow, .align = ms::Align::kCentre});
+    const size_t shown = list.size() > 6 ? 5 : list.size();  // more than fit: the first five and how many are left
+    const float step = std::min(44.0f, 96.0f / float(std::max<size_t>(1, shown + (shown < list.size()))));
+    const float size = std::min(17.0f, step * 0.7f);
+    float ry = 144;
+    for (size_t i = 0; i < shown; ++i, ry += step) {
+      const ImVec2 at = turned(66 + 17, ry + step / 2);
+      const float q = std::min(34.0f, step);
+      p.Wheel(ms::kWheelGold, at.x - q / 2, at.y - q / 2, q);
+      put(list[i]->text, 112, ry + (step - size) / 2, size, {.colour = ms::kOrange, .max_w = 330});
+      put(list[i]->value, 616, ry + (step - size) / 2, size, {.align = ms::Align::kRight, .max_w = 160});
+    }
+    if (shown < list.size()) put("AND " + std::to_string(list.size() - shown) + " MORE", 112, ry + (step - size) / 2, size, {.colour = ms::kCream});
+    rule(246);
+    put(last, w / 2, 260, 15, {.colour = ms::kCream, .align = ms::Align::kCentre, .max_w = w - 60});
+  }
+  float cy = y + h + (plain ? 68.0f : 46.0f);
+  for (int i = 0; i < int(buttons.size()); ++i, cy += 50) {
+    const bool on = i == chosen;
+    p.Brush(640, cy, on ? (plain ? 420.0f : 600.0f) : 500.0f, on ? 46.0f : 34.0f, on ? ms::kGold : IM_COL32(0x57, 0x53, 0x4A, 255), on ? 0.95f : 0.85f);
+    const float size = on ? (plain ? 27.0f : 24.0f) : 18.0f;
+    p.Text(buttons[size_t(i)]->text, 640, cy - size / 2, size, {.colour = on ? ms::kWhite : ms::kOrange, .align = ms::Align::kCentre, .slant = 0.2f, .max_w = 480});
+  }
+}
+
+// 12 NETWORK DIAGNOSTICS: the route's steps in a row, the chosen one larger, its details below.
+void DrawRouteStyled(const StyledArgs& a) {
+  const PluginView& v = *a.v;
+  const ms::Page p = BeginStyled(a, 0.4f, 648);
+  p.Selected(640, 226, 620, 52);
+  p.Text("YOUR ROUTE ONLINE", 640, 214, 23, {.align = ms::Align::kCentre, .slant = 0.12f, .max_w = 560});
+  p.Strip(350, 176, 20, 1260);
+  const int steps = int(v.rows.size());
+  const float gap = 1020.0f / float(std::max(1, steps - 1));
+  for (int i = 0; i < steps; ++i) {
+    const PluginRow& r = v.rows[size_t(i)];
+    const float x = 130 + float(i) * gap;
+    const bool chosen = i == a.row, good = (r.flags & BNX_ROW_GOOD) != 0;
+    for (int k = 0; k < 3 && i + 1 < steps; ++k) p.Chevron(x + gap / 2 - 22 + float(k) * 22, 338, 28, false, good ? 1.0f : 0.35f);
+    ms::Art wheel = ms::kWheelBronze;
+    WheelOf(r.flags, &wheel);
+    const float q = chosen ? 104.0f : 82.0f;
+    p.Wheel(wheel, x - q / 2, 338 - q / 2, q);
+    p.Text(r.text, x, 404, chosen ? 18.0f : 15.0f, {.colour = chosen ? ms::kWhite : ms::kOrange, .align = ms::Align::kCentre, .max_w = 180});
+    p.Text(r.value, x, 452, 15, {.colour = StateColour(r.flags, ms::kCream), .align = ms::Align::kCentre, .max_w = 190});
+  }
+  p.Shade(190, 488, 900, 112, 0.6f);
+  p.Text(v.panel_heading, 640, 498, 20, {.colour = ms::kYellow, .align = ms::Align::kCentre, .max_w = 840});
+  const float y = p.Paragraph(v.help, 640, 530, 16, 900, {.align = ms::Align::kCentre}, 2);
+  std::string foot;
+  for (const std::string& line : v.panel_line)
+    if (!line.empty()) foot += (foot.empty() ? "" : "     ") + line;
+  p.Text(foot, 640, y + 8, 15, {.colour = ms::kCream, .align = ms::Align::kCentre, .max_w = 1000});
+  if (!v.panel_note.empty()) p.Text(v.panel_note, 640, y + 32, 13, {.colour = ms::kCream, .align = ms::Align::kCentre, .max_w = 1000});
+}
+
+// 09 CLIP SERVER: six of the game's crash photos, the servers at the left, the chosen one's details at the right.
+void DrawClipsStyled(const StyledArgs& a) {
+  const PluginView& v = *a.v;
+  const ms::Page p = BeginStyled(a, 0.45f, 652);
+  p.Strip(270, 132, 20, 1260);
+  for (int i = 0; i < 6; ++i) p.Photo(ms::Art(ms::kPhoto0 + i), 62 + float(i) * 196, 214, 184, 112);
+  const int rows = int(v.rows.size()), visible = std::min(rows, 6);
+  const float step = std::min(52.0f, 250.0f / float(std::max(1, visible)));
+  const int first = StyledScroll(a.scroll, a.row, rows, visible);
+  if (a.row >= first && a.row < first + visible) p.Selected(340, 384 + float(a.row - first) * step, 600, step - 2);
+  for (int i = first; i < first + visible; ++i) {
+    const PluginRow& r = v.rows[size_t(i)];
+    const float y = 384 + float(i - first) * step;
+    const bool chosen = i == a.row, dim = (r.flags & BNX_ROW_DIM) != 0;
+    const ImU32 ink = chosen ? ms::kWhite : dim ? ms::kGrey : ms::kOrange;
+    if (!chosen) p.Dark(340, y, (r.flags & BNX_ROW_CENTER) ? 360.0f : 560.0f, step - 8);
+    if (r.flags & BNX_ROW_CENTER) {
+      p.Text(r.text, 340, y - 9, 18, {.colour = ink, .align = ms::Align::kCentre, .max_w = 480});
+      continue;
+    }
+    ms::Art wheel;
+    if (WheelOf(r.flags, &wheel)) p.Wheel(wheel, 82, y - 17, 34);
+    const float w = p.Text(r.text, 130, y - (chosen ? 10.0f : 9.0f), chosen ? 21.0f : 18.0f, {.colour = ink, .slant = chosen ? 0.12f : 0.0f, .max_w = r.tag.empty() ? 300.0f : 220.0f});
+    if (!r.tag.empty()) p.Text(r.tag, 142 + w, y - 5, 12, {.colour = ms::kCream});
+    p.Text(r.value, 528, y - 8, 16, {.colour = StateColour(r.flags, ms::kCream), .align = ms::Align::kCentre, .max_w = 170});
+  }
+  ScrollBar(p, 648, 360, 250, first, visible, rows);
+  std::vector<DetailRow> now;
+  for (const std::string& line : v.panel_line)
+    if (!line.empty()) now.push_back(DetailOf(line));
+  ms::Art wheel;
+  if (!now.empty() && a.row < rows && WheelOf(v.rows[size_t(a.row)].flags, &wheel)) now[0].wheel = wheel;
+  Details(p, 934, 358, 606, v.panel_heading, v.help, now, {});
+}
+
+// 14 JUKEBOX: the songs (gold on, bronze off) and the fixed rows at the left; at the right the chosen song's cover on a
+// taped polaroid, its names and the player.
+void DrawJukeboxStyled(StyledArgs a) {
+  const PluginView& v = *a.v;
+  const int songs = v.list, rows = v.list + v.footers;
+  std::vector<ms::Prompt> prompts;
+  if (a.row < songs) prompts.push_back(PromptOf(v.alt_button.c_str(), v.alt_action));
+  if (v.player_show && !v.player_dim[0]) prompts.push_back(PromptOf(v.player_button[0].c_str(), v.player_action[0]));
+  prompts.push_back({"Back", {"B"}});
+  prompts.push_back({a.row < songs ? "Play Song" : (v.rows[size_t(a.row)].flags & BNX_ROW_SELECTOR) ? "Change" : "Select", {"A"}});
+  a.prompts = &prompts;
+  const ms::Page p = BeginStyled(a, 0.45f, 652);
+  p.Text(v.heading_text, 136, 190, 14, {.colour = ms::kYellow});
+  p.Text(v.heading_tag, 540, 190, 14, {.colour = ms::kYellow, .align = ms::Align::kCentre});
+  p.Text("ON", 640, 190, 14, {.colour = ms::kYellow, .align = ms::Align::kCentre});
+  p.YellowLine(376, 214, 640);
+  const int visible = 8, first = StyledScroll(a.scroll, a.row < songs ? a.row : *a.scroll, songs, visible);
+  const auto foot = [&](int i) { return 572 + float(i - songs) * 38; };
+  if (rows) p.Selected(376, a.row < songs ? 244 + float(a.row - first) * 41 : foot(a.row), 660, 44);
+  if (!songs) p.Text(v.empty_text, 376, 380, 18, {.colour = ms::kGrey, .align = ms::Align::kCentre, .max_w = 560});
+  for (int i = first; i < songs && i < first + visible; ++i) {
+    const PluginRow& r = v.rows[size_t(i)];
+    const float y = 244 + float(i - first) * 41;
+    const bool chosen = i == a.row, on = r.value == "ON", bad = (r.flags & BNX_ROW_DIM) != 0;
+    if (!chosen) p.Dark(376, y, 620, 35);
+    if (r.flags & BNX_ROW_MARK) p.Chevron(75, y, 20, false);  // the song that is heard
+    p.Text(r.text, 96, y - (chosen ? 9.0f : 8.0f), chosen ? 18.0f : 16.5f,
+           {.colour = chosen ? ms::kWhite : on ? ms::kOrange : ms::kGrey, .slant = chosen ? 0.12f : 0.0f, .max_w = 380});
+    p.Text(bad ? r.value : r.tag, 540, y - 7, 14, {.colour = bad ? ms::kBad : r.tag == "CUSTOM" ? ms::kYellow : ms::kCream, .align = ms::Align::kCentre, .max_w = 110});
+    p.Wheel(on ? ms::kWheelGold : ms::kWheelBronze, 626, y - 14, 28);
+  }
+  ScrollBar(p, 706, 228, 312, first, visible, songs);
+  for (int i = songs; i < rows; ++i) {
+    const PluginRow& r = v.rows[size_t(i)];
+    const float y = foot(i);
+    const bool chosen = i == a.row;
+    const ImU32 ink = chosen ? ms::kWhite : (r.flags & BNX_ROW_DIM) ? ms::kGrey : ms::kOrange;
+    if (!chosen) p.Dark(376, y, 600, 34);
+    const size_t colon = r.text.find(':');
+    if (!(r.flags & BNX_ROW_SELECTOR) || colon == std::string::npos) {
+      p.Text(r.text, 376, y - 8, 17, {.colour = ink, .align = ms::Align::kCentre, .max_w = 560});
+      continue;
+    }
+    const float w = p.Text(r.text.substr(0, colon), 240, y - 8, 17, {.colour = ink, .align = ms::Align::kCentre});
+    const size_t value = r.text.find_first_not_of(' ', colon + 1);
+    p.Text(value == std::string::npos ? "" : r.text.substr(value), 480, y - 8, 17, {.align = ms::Align::kCentre, .max_w = 150});
+    p.Chevron(392, y, 20, true);
+    p.Chevron(568, y, 20, false);
+    if (!v.shortcut_button.empty() && p.Button(v.shortcut_button.c_str(), 240 - w / 2 - 50, y - 13, 26) <= 0)
+      p.Text(v.shortcut_button == "LT" ? "ZL" : v.shortcut_button, 240 - w / 2 - 40, y - 7, 14, {.colour = ms::kCream});
+  }
+  p.Paragraph(v.note, 86, 642, 12.5f, 480, {.colour = ms::kCream}, 3);
+
+  if (!v.panel_show) return;
+  p.Shade(970 - 313, 468, 626, 148, 0.72f);
+  p.Polaroid(a.art, Upper(v.panel_line[2]), 806, 164, 300, 4);
+  p.YellowLine(970, 474, 480);
+  p.Text(Upper(v.panel_line[0]), 970, 486, 24, {.align = ms::Align::kCentre, .max_w = 440});
+  p.Text(Upper(v.panel_line[1]), 970, 520, 18, {.colour = ms::kOrange, .align = ms::Align::kCentre, .max_w = 440});
+  if (v.player_show) {
+    uint32_t elapsed = v.elapsed_ms;  // the time runs on between two readings of the plugin
+    if (!v.player_paused && elapsed) elapsed += uint32_t(std::clamp(ImGui::GetTime() - v.read_time, 0.0, 1.0) * 1000.0);
+    if (v.duration_ms) elapsed = std::min(elapsed, v.duration_ms);
+    if (v.duration_ms) p.Segments(766, 556, 320, 20, int(uint64_t(elapsed) * 20 / v.duration_ms), 16);
+    p.Text(v.duration_ms ? Clock(elapsed) + " / " + Clock(v.duration_ms) : Clock(elapsed), v.duration_ms ? 1104.0f : 766.0f, 557, 15, {});
+    p.Text(v.player_state, 766, 586, 15, {.colour = ms::kYellow, .max_w = 250});
+    ms::Page faint = p;
+    if (!v.player_dim[1]) p.Button("LB", 1056, 580, 24);
+    else faint.alpha *= 0.35f, faint.Button("LB", 1056, 580, 24);
+    p.Text("SONG", 1096, 586, 14, {.colour = ms::kCream});
+    faint.alpha = p.alpha * 0.35f;
+    (v.player_dim[2] ? faint : p).Button("RB", 1152, 580, 24);
+  }
+  p.YellowLine(970, 618, 480);
+  // The heading matters only while the song shown is not the one heard: the note then names that one.
+  p.Text(v.panel_note, 970, 628, 12.5f, {.colour = ms::kCream, .align = ms::Align::kCentre, .max_w = 480});
+}
+
 void DrawStyledPage(const StyledArgs& a) {
+  if (g_style) {
+    switch (a.v->style) {
+      case BNX_PAGE_STYLE_BROWSER: DrawBrowserStyled(a); break;
+      case BNX_PAGE_STYLE_MENU: DrawMenuStyled(a); break;
+      case BNX_PAGE_STYLE_TABLE: DrawTableStyled(a); break;
+      case BNX_PAGE_STYLE_NOTICE: DrawNoticeStyled(a); break;
+      case BNX_PAGE_STYLE_ROUTE: DrawRouteStyled(a); break;
+      case BNX_PAGE_STYLE_CLIPS: DrawClipsStyled(a); break;
+      default: DrawOptionsStyled(a); break;
+    }
+    return;
+  }
   switch (a.v->style) {
     case BNX_PAGE_STYLE_BROWSER: DrawBrowser(a); break;
     case BNX_PAGE_STYLE_MENU: DrawMenu(a); break;
@@ -908,6 +1500,42 @@ void DrawStyledPage(const StyledArgs& a) {
 }
 
 // The cursor's next row in a styled page: headings and information lines are passed over.
+#if !REX_PLATFORM_SWITCH
+// The PC's test pictures (mod_pages_test_open=sample_menu / sample_games): the two pages that need a server, with
+// made-up rows, to look at their layout without one.
+PluginView SampleView(const std::string& test, int* row) {
+  PluginView v;
+  v.title = "ONLINE";
+  if (test == "sample_menu") {
+    v.style = BNX_PAGE_STYLE_MENU;
+    v.subtitle = "[MAIN MENU]";
+    v.help = "Browse open lobbies and games already underway.";
+    v.alt_button = "Y", v.alt_action = "SETTINGS";
+    v.badge[0] = "TALLY", v.badge[1] = "burn567#042", v.badge[2] = "CONNECTED";
+    for (const char* t : {"AVAILABLE GAMES", "QUICK MATCH", "CUSTOM MATCH", "CREATE MATCH", "SCOREBOARDS", "OPTIONS"}) v.rows.emplace_back().text = t;
+    *row = 0;
+    return v;
+  }
+  v.style = BNX_PAGE_STYLE_TABLE;
+  v.subtitle = "[AVAILABLE GAMES]";
+  v.help = "Select a session to join its lobby. A game in progress can be joined once its race ends.";
+  v.alt_button = "Y", v.alt_action = "REFRESH", v.row_action = "JOIN";
+  v.badge[0] = "TALLY", v.badge[1] = "4 GAMES", v.badge[2] = "ONLINE";
+  const auto add = [&](const char* text, const char* sub, const char* tag, const char* value, const char* extra, uint32_t flags) {
+    PluginRow& r = v.rows.emplace_back();
+    r.text = text, r.sub = sub, r.tag = tag, r.value = value, r.extra = extra, r.flags = flags;
+  };
+  add("SESSION / HOST", "", "PLAYERS", "PING", "STATUS", BNX_ROW_HEADING);
+  add("JEFF'S GAME", "HOST: JEFF#001", "2 / 6", "-", "IN LOBBY", BNX_ROW_GOOD);
+  add("SHIPA'S GAME", "HOST: SHIPA#118   PASSWORD", "4 / 6", "-", "IN LOBBY", BNX_ROW_GOOD);
+  add("THE LONGEST NAME A SESSION CAN HAVE HERE'S GAME", "HOST: TESTDRIVER#305", "6 / 6", "180 ms", "FULL", BNX_ROW_WARN);
+  add("ROADRAGE'S GAME", "HOST: ROADRAGE#777", "3 / 6", "-", "IN PROGRESS", BNX_ROW_BAD);
+  add("A FIFTH GAME", "HOST: FIVE#005", "1 / 6", "-", "IN LOBBY", BNX_ROW_GOOD);
+  *row = 1;
+  return v;
+}
+#endif
+
 int StyledStep(const PluginView& v, int row, int dir) {
   const int rows = int(v.rows.size());
   for (int n = 0; n < rows; ++n) {
@@ -999,8 +1627,10 @@ struct ModPagesDialog::State {
     rex::system::AchievementInfo info;
     bool unlocked = false;
   };
-  std::vector<AchRow> ach_rows[2];  // REGULAR, ONLINE ONLY
-  int ach_tab = 0, ach_row[2] = {}, ach_scroll[2] = {};
+  static constexpr int kAchTabs = burnout::achievements::kCategoryCount;
+  std::vector<AchRow> ach_rows[kAchTabs];
+  int ach_tab = 0, ach_row[kAchTabs] = {}, ach_scroll[kAchTabs] = {};
+  std::map<uint32_t, std::unique_ptr<rex::ui::ImmediateTexture>> ach_stickers;  // by id * 2 + unlocked, made once
   int ach_count = 0, ach_unlocked = 0, ach_g = 0, ach_g_earned = 0;
   bool ach_loaded = false, ach_stale = true, ach_listening = false;
   From from = From::kPause;
@@ -1029,7 +1659,11 @@ struct ModPagesDialog::State {
   // change its screen or raise its box).
   int64_t hold_until_ms = 0, popup_ms = 0;
   // The OPTIONS menu (Page::kOptions): opened by the online menus, B comes back to them.
+  std::vector<std::pair<std::string, std::string>> hub_details[5];  // by Item::kind: what is inside, read once an opening
+  int hub_read = -1;                                               // the opening they were read in
+  int test_update = 0;  // the PC's test pictures of the update popup: 1 + its Phase
   bool hub = false, hub_online = false, hub_return = false;
+  std::string hub_badge[3];
   int hub_row = 0;
   uint32_t hub_mode = 3;  // the multiplayer page to come back to: 2 the online main menu, 3 the online settings
   int openings = 0;  // pages opened so far (mod_pages_test_keys' parts)  // ... when, and the player's last press since (steady clock)
@@ -1055,21 +1689,28 @@ bool ModPagesDialog::WantsFrame() const {
   if ((burnout::menu_patch::FrontEndShown() && !s_->main_menu_reached) || burnout::mp::ClipsScreenUp() ||
       burnout::mp::OnlineMenuReady())
     return true;
+  if (ms::Loaded() && !burnout::menu_patch::FrontEndShown()) return true;  // (one frame: a race has no use for the menu art)
   if (burnout::menu_patch::CurrentScreen() != s_->last_screen) return true;  // (one frame: the screen's change is noted)
-  return !s_->test_opened && !REXCVAR_GET(mod_pages_test_open).empty();  // (test runs: until the page was opened)
+  return !s_->test_opened && !TEST_PAGE(open).empty();  // (test runs: until the page was opened)
 }
 
 void ModPagesDialog::OnDraw(ImGuiIO& io) {
   const SdkContextScope context;  // 2026-12-19: the PC build shows the pages too
   burnout::controls_page::LoadArt(immediate_drawer_ ? immediate_drawer_() : nullptr);
   State& s = *s_;
-  if (!s.test_opened && ImGui::GetTime() > double(REXCVAR_GET(mod_pages_test_open_at))) {  // mod_pages_test_open
+  if (!s.test_opened && ImGui::GetTime() > double(TEST_PAGE(open_at))) {  // mod_pages_test_open
     s.test_opened = true;
-    const std::string test = REXCVAR_GET(mod_pages_test_open);
+    const std::string test = TEST_PAGE(open);
     if (test == "mods") Open(Page::kMods, From::kDriverDetails);
-    else if (test == "achievements") OpenAchievements(From::kDriverDetails);
+    else if (test == "achievements" || test == "sample_achievements") OpenAchievements(From::kDriverDetails);
     else if (test == "config") Open(Page::kConfig, From::kDriverDetails);
     else if (test == "controls") Open(Page::kControls, From::kDriverDetails);
+    else if (test == "options") s.hub = s.hub_online = true, Open(Page::kOptions, From::kDriverDetails);
+    else if (test == "clips") burnout::mp::SetPageMode(1), OpenPlugin("multiplayer", "", From::kDriverDetails);
+    else if (test == "notice" || test.rfind("sample", 0) == 0) {
+      ShowNotice("ONLINE", "Multiplayer is not currently supported for this build.");
+      if (test.starts_with("sample_update")) s.test_update = 1 + std::atoi(test.c_str() + 13);
+    }
     else if (!test.empty()) OpenPlugin(test, test, From::kDriverDetails);
   }
   // MP-B 0.3.1 (emulator run emu_mpb031_b): IsOpen() is the request OR the open flag, and the request was taken
@@ -1108,10 +1749,13 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       s.cfg_was_reset = false;
       s.cfg_scroll = 0;
       if (auto* menu = blur::GameMenuDialog::Instance())
-        if (auto* rows = menu->ConfigBegin())
+        if (menu->ConfigBegin()) {
           for (const char* key : kConfigKeys)
-            for (size_t i = 0; i < rows->size(); ++i)
-              if ((*rows)[i].key == key) s.cfg.push_back(i);
+            for (size_t i = 0; const auto* row = menu->ConfigAt(i); ++i)
+              if (row->key == key) s.cfg.push_back(i);
+          for (size_t i = 0; const auto* row = menu->ConfigAt(i); ++i)  // the sticks, and what a later base adds
+            if (!ConfigElsewhere(row->key) && std::find(s.cfg.begin(), s.cfg.end(), i) == s.cfg.end()) s.cfg.push_back(i);
+        }
     }
     s.from = From(g_request_from.load());
     if (s.page == Page::kControls) burnout::controls_page::Open();
@@ -1119,7 +1763,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     else if (s.page == Page::kPlugin && !s.hub_return) s.hub = false;  // a page opened by anything else ends OPTIONS
     if (s.page == Page::kAchievements) {
       s.ach_tab = 0;
-      s.ach_row[0] = s.ach_row[1] = s.ach_scroll[0] = s.ach_scroll[1] = 0;
+      for (int t = 0; t < State::kAchTabs; ++t) s.ach_row[t] = s.ach_scroll[t] = 0;
       s.ach_stale = true;  // the profile's state as it is now
     }
     rex::ui::SetGameInputBlocked(true);
@@ -1132,6 +1776,8 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
                                      : s.page == Page::kConfig ? "CONFIGURATION (" + std::to_string(s.cfg.size()) + " rows)"
                                                                : std::string("MODS"));
   }
+  // Read before the page covers the game's menu: that one stays on screen for as long as it takes.
+  if (s.phase == State::Phase::kOpening) ms::Load(immediate_drawer_ ? immediate_drawer_() : nullptr);
   g_covering.store(s.phase == State::Phase::kOpening || s.phase == State::Phase::kOpen);
   {
     // MP-B 0.3.0 (owner, 2026-12-09): "PORT CREDITS:JediSolar1 (Github)" at the top left from the start screen through
@@ -1151,6 +1797,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       s.last_screen = screen;
       if (screen == burnout::menu_patch::kScreenMainMenu) s.main_menu_reached = true;
       else if (burnout::menu_patch::IsStartFlowScreen(screen)) s.main_menu_reached = false;
+      g_player_known = s.main_menu_reached;
     }
     // MP-B 0.3.2 (owner's report on 0.3.1: "a match option opens the old Xbox Live menu; a few seconds later the game
     // returns to the new Online menu"). 0.3.1 gave the port's menu back 2 s after an item was handed to the game unless
@@ -1203,7 +1850,14 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       }
     }
   }
-  if (s.phase == State::Phase::kClosed) return;
+  if (s.phase == State::Phase::kClosed) {
+    if (ms::Loaded() && !burnout::menu_patch::FrontEndShown()) {  // read again if a page is opened from the pause menu
+      ms::Release();
+      s.ach_stickers.clear();
+      REXLOG_INFO("[pages] the menu art is freed for the race");
+    }
+    return;
+  }
 #if !REX_PLATFORM_SWITCH
   FeedTestPad(io);
 #endif
@@ -1254,11 +1908,12 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       for (const auto& [name, icon] : atlas->icons) names += " " + name;
     REXLOG_INFO("[pages] the game's button icons {} ({})", s.icons ? "in use" : "not available: drawn prompts", names);
   }
+  g_style = burnout::menu_style::Load(immediate_drawer_ ? immediate_drawer_() : nullptr);
   g_icons = s.icons ? reinterpret_cast<ImTextureID>(s.icons.get()) : ImTextureID{};
   g_test_key = 0;
   {
     // MP-B 0.3.1: "abc|def|..." gives each opening of a page its own keys (the last part for every later one).
-    std::string keys = REXCVAR_GET(mod_pages_test_keys);
+    std::string keys = TEST_PAGE(keys);
     for (int part = 1; part < s.openings; ++part) {
       const size_t bar = keys.find('|');
       if (bar == std::string::npos) break;
@@ -1321,8 +1976,8 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
   // ---- The title: the hazard strip, PAUSED, [JUKEBOX] / [MODS] ----
   const float title_y = 60.0f * u;
   const bool ach_page = s.page == Page::kAchievements;
-  const bool styled = (s.page == Page::kPlugin && s.view.style != BNX_PAGE_STYLE_PLAIN) ||  // MP-B 0.3.1: its own title
-                      s.page == Page::kOptions || s.page == Page::kNotice;
+  const bool styled = (s.page == Page::kPlugin && (s.view.style != BNX_PAGE_STYLE_PLAIN || (g_style && s.view.layout == BNX_PAGE_LAYOUT_PANEL))) ||  // MP-B 0.3.1: its own title
+                      s.page == Page::kOptions || s.page == Page::kNotice || (g_style && (s.page == Page::kConfig || s.page == Page::kMods || ach_page));
   if (styled) {
   } else if (s.page == Page::kConfig) {
     // 0.5.2: CONFIGURATION's own heading (the concept's): a yellow band across the top, the name in black.
@@ -1360,8 +2015,22 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
   if (s.page == Page::kNotice) {
     // ---- MP-B 0.3.4: a message of the port's own with OK (ShowNotice): A or B closes it ----
     if (open && (Pressed(confirm, ImGuiKey_Enter, false) || Pressed(back, ImGuiKey_Escape, false))) s.phase = State::Phase::kClosing;
+#if !REX_PLATFORM_SWITCH
+    if (s.test_update && g_style) {
+      burnout::updater::PopupView popup;
+      popup.phase = burnout::updater::Phase(s.test_update - 1);
+      popup.info = {"0.1.1", "0.2.0", "v0.2.0"};
+      popup.progress = 0.62f;
+      popup.message = "The download was interrupted. Check the internet connection and try again.";
+      popup.row = 1;
+      burnout::updater::DrawPopupStyled(dl, W, H, popup);
+      ImGui::End();
+      return;
+    }
+#endif
     PluginView box;
-    box.style = BNX_PAGE_STYLE_MENU;
+    box.style = g_style ? BNX_PAGE_STYLE_NOTICE : BNX_PAGE_STYLE_MENU;
+    if (g_style) box.subtitle = "[NOTICE]";
     {
       std::lock_guard<std::mutex> lock(g_pages_mutex);
       box.title = g_notice_title;
@@ -1371,6 +2040,9 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     PluginRow ok;
     ok.text = "OK";
     box.rows.push_back(ok);
+#if !REX_PLATFORM_SWITCH
+    if (const std::string test = TEST_PAGE(open); test.rfind("sample", 0) == 0) box = SampleView(test, &s.row);
+#endif
     StyledArgs args{};
     args.dl = dl;
     args.font = font;
@@ -1379,7 +2051,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     args.H = H;
     args.u = u;
     args.v = &box;
-    args.row = 0;
+    args.row = box.rows.size() > 1 ? s.row : 0;
     args.scroll = &s.scroll;
     DrawStyledPage(args);
     ImGui::End();
@@ -1447,11 +2119,44 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       if (HasPluginPage("multiplayer") && burnout::mp::SetPageMode(s.hub_mode)) OpenPlugin("multiplayer", "ONLINE", s.from);
       else s.phase = State::Phase::kClosing;
     }
+    if (s.hub_read != s.openings) {
+      s.hub_read = s.openings;
+      for (auto& d : s.hub_details) d.clear();
+      for (const auto& m : rex::filesystem::ListMods())
+        if (s.hub_details[1].size() < 6) s.hub_details[1].push_back({Upper(m.name), m.enabled ? "ON" : "OFF"});
+      if (auto* menu = blur::GameMenuDialog::Instance())
+        if (auto* all = menu->ConfigBegin())
+          for (const char* key : {"language", "frame_cap", "ssasr_brightness", "renut_aa_docked", "banjo_show_fps"})
+            for (const auto& st : *all)
+              if (st.key == key)
+                s.hub_details[2].push_back({ConfigLabel(st.key, Upper(st.label)),
+                                            st.value >= 0 && st.value < int(st.choices.size()) ? Upper(st.choices[size_t(st.value)].label) : Upper(st.custom)});
+      rex::Runtime* runtime = runtime_ ? runtime_() : nullptr;
+      if (runtime && runtime->kernel_state()) {
+        auto& manager = runtime->kernel_state()->achievements();
+        int count = 0, unlocked = 0, g = 0, earned = 0;
+        for (const auto& a : manager.ListAchievements()) {
+          const bool has = manager.IsUnlocked(a.id);
+          ++count, unlocked += has, g += int(a.gamerscore), earned += has ? int(a.gamerscore) : 0;
+        }
+        s.hub_details[3] = {{"UNLOCKED", std::to_string(unlocked) + " / " + std::to_string(count)},
+                            {"GAMERSCORE", std::to_string(earned) + "G / " + std::to_string(g) + "G"}};
+      }
+      s.hub_details[4] = {{"XBOX BUTTON LAYOUT", rex::cvar::GetFlagByName("input_xbox_layout") == "true" ? "ON" : "OFF"},
+                          {"OPTIONS MENU HOTKEY", rex::cvar::GetFlagByName("input_menu_combo")}};
+    }
     PluginView hub;
     hub.style = BNX_PAGE_STYLE_MENU;
+    if (g_style) {
+      const Item& it = items[size_t(s.row)];
+      hub.panel_show = true;
+      hub.panel_heading = it.text;
+      if (it.kind < 5) hub.details = s.hub_details[it.kind];
+    }
     hub.title = "OPTIONS";
     hub.subtitle = s.hub_online ? "[ONLINE]" : "[ONLINE SETTINGS]";
     hub.help = items[size_t(s.row)].help;
+    for (int k = 0; k < 3; ++k) hub.badge[k] = s.hub_badge[k];
     for (const Item& it : items) {
       PluginRow r;
       r.text = it.text;
@@ -1505,6 +2210,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         PluginView& v = s.view;
         const auto text = [](const char* t) { return t ? std::string(t, strnlen(t, 400)) : std::string(); };
         v.heading_text = text(view.heading_text);
+        for (int k = 0; k < 3; ++k) v.badge[k] = text(view.badge[k]);
         v.heading_tag = text(view.heading_tag);
         v.heading_value = text(view.heading_value);
         v.empty_text = text(view.empty_text);
@@ -1605,6 +2311,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
             // MP-B 0.3.2: the OPTIONS menu; B there comes back to the page that asked (hub_mode).
             s.hub = true;
             s.hub_online = (action & 1u) != 0;
+            for (int k = 0; k < 3; ++k) s.hub_badge[k] = s.hub_online ? s.view.badge[k] : std::string();
             s.hub_mode = s.hub_online ? 2u : 3u;
             s.hub_row = 0;
             s.hub_return = false;
@@ -1622,6 +2329,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         }
       }
       const PluginView& v = s.view;
+      const bool panel_styled = g_style && v.style == BNX_PAGE_STYLE_PLAIN && v.layout == BNX_PAGE_LAYOUT_PANEL;  // the Jukebox
       const int songs = v.list, rows = v.list + v.footers;
       if (rows) s.row = std::clamp(s.row, 0, rows - 1);
       bool close_asked = false;  // MP-B 0.1.0: the plugin closes its own page (page_close)
@@ -1701,7 +2409,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         ImGui::End();
         return;
       }
-      if (v.style != BNX_PAGE_STYLE_PLAIN) {
+      if (v.style != BNX_PAGE_STYLE_PLAIN || panel_styled) {
         // ---- MP-B 0.3.1: one of the online menus' own layouts, with its own title and buttons ----
         if (!s.plate_tried) {
           s.plate_tried = true;
@@ -1729,7 +2437,13 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
               args.art = reinterpret_cast<ImTextureID>(art.tex.get());
             }
         args.title = s.from == From::kClips ? "BURNOUT CLIPS" : s.from == From::kPause ? "PAUSED" : "ONLINE";
-        DrawStyledPage(args);
+        if (panel_styled) {
+          if (s.from == From::kDriverDetails) args.title = "DRIVER DETAILS";
+          args.subtitle = s.title;
+          DrawJukeboxStyled(args);
+        } else {
+          DrawStyledPage(args);
+        }
         ImGui::End();
         return;
       }
@@ -2182,8 +2896,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     if (g_ach_changed.exchange(false)) s.ach_stale = true;
     if (s.ach_stale) {
       s.ach_stale = false;
-      s.ach_rows[0].clear();
-      s.ach_rows[1].clear();
+      for (auto& tab_rows : s.ach_rows) tab_rows.clear();
       s.ach_count = s.ach_unlocked = s.ach_g = s.ach_g_earned = 0;
       s.ach_loaded = manager != nullptr;
       if (manager) {
@@ -2193,6 +2906,9 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         for (auto& a : list) {
           State::AchRow r;
           r.unlocked = manager->IsUnlocked(a.id);
+#if !REX_PLATFORM_SWITCH
+          if (TEST_PAGE(open) == "sample_achievements") r.unlocked = a.id % 3 != 0;  // the look of both states
+#endif
           const int cat = burnout::achievements::CategoryOf(a.id);
           if (cat < 0) unknown += " " + std::to_string(a.id);
           ++s.ach_count;  // each achievement once, whatever its tab
@@ -2202,11 +2918,11 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
             s.ach_g_earned += int(a.gamerscore);
           }
           r.info = std::move(a);
-          s.ach_rows[cat == burnout::achievements::kOnlineOnly ? 1 : 0].push_back(std::move(r));
+          s.ach_rows[cat < 0 ? int(burnout::achievements::kEvents) : cat].push_back(std::move(r));
         }
-        REXLOG_INFO("[pages] achievements: {} ({} G), {} unlocked ({} G); REGULAR {}, ONLINE ONLY {}{}", s.ach_count,
-                    s.ach_g, s.ach_unlocked, s.ach_g_earned, s.ach_rows[0].size(), s.ach_rows[1].size(),
-                    unknown.empty() ? std::string() : "; ids not in the category table, shown as REGULAR:" + unknown);
+        REXLOG_INFO("[pages] achievements: {} ({} G), {} unlocked ({} G); RANKS {}, EVENTS {}, TAKEDOWNS {}, ONLINE {}{}", s.ach_count,
+                    s.ach_g, s.ach_unlocked, s.ach_g_earned, s.ach_rows[0].size(), s.ach_rows[1].size(), s.ach_rows[2].size(), s.ach_rows[3].size(),
+                    unknown.empty() ? std::string() : "; ids not in the category table, shown under EVENTS:" + unknown);
       }
     }
     if (!s.ach_icons && manager) {
@@ -2217,16 +2933,20 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       if (Pressed(back, ImGuiKey_Escape, false)) {
         s.phase = State::Phase::kClosing;
       } else {
-        // Two tabs: L and R both go to the other one.
-        if (Pressed(ImGuiKey_GamepadL1, ImGuiKey_PageUp, false) || Pressed(ImGuiKey_GamepadR1, ImGuiKey_PageDown, false)) {
-          s.ach_tab ^= 1;
-          REXLOG_INFO("[pages] achievements: tab {}", s.ach_tab ? "ONLINE ONLY" : "REGULAR");
+        const int turn = Pressed(ImGuiKey_GamepadR1, ImGuiKey_PageDown, false) ? 1 : Pressed(ImGuiKey_GamepadL1, ImGuiKey_PageUp, false) ? State::kAchTabs - 1 : 0;
+        if (turn) {
+          s.ach_tab = (s.ach_tab + turn) % State::kAchTabs;
+          REXLOG_INFO("[pages] achievements: tab {}", kAchTabNames[s.ach_tab]);
         }
         const int rows = int(s.ach_rows[s.ach_tab].size());
         int& row = s.ach_row[s.ach_tab];
         // No wrap at the ends: holding a direction stops at the first and the last row.
-        if (Pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_UpArrow) || Pressed(ImGuiKey_GamepadLStickUp)) --row;
-        if (Pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_DownArrow) || Pressed(ImGuiKey_GamepadLStickDown)) ++row;
+        if (Pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_UpArrow) || Pressed(ImGuiKey_GamepadLStickUp) ||
+            Pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow) || Pressed(ImGuiKey_GamepadLStickLeft))
+          --row;
+        if (Pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_DownArrow) || Pressed(ImGuiKey_GamepadLStickDown) ||
+            Pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_RightArrow) || Pressed(ImGuiKey_GamepadLStickRight))
+          ++row;
         row = std::clamp(row, 0, std::max(0, rows - 1));
       }
     }
@@ -2235,6 +2955,80 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     const int rows = int(list.size());
     int& row = s.ach_row[tab];
     int& scroll = s.ach_scroll[tab];
+    int got = 0, got_g = 0;
+    for (const auto& r : list)
+      if (r.unlocked) ++got, got_g += int(r.info.gamerscore);
+
+    if (g_style) {  // 03: a case folder, a sticker for each achievement
+      constexpr ImU32 kPaperInk = IM_COL32(0x17, 0x12, 0x0D, 255), kPaperDim = IM_COL32(0x6B, 0x61, 0x55, 255), kRed = IM_COL32(0xA9, 0x23, 0x18, 255);
+      constexpr float kTilt[] = {3, -4, 2, -3, 4, -2};
+      const std::vector<ms::Prompt> prompts = {{"Category", {"LB", "RB"}}, {"Scroll", {"DPad"}}, {"Back", {"B"}}};
+      PluginView v;
+      v.title = "ACHIEVEMENTS";
+      v.subtitle = std::string("[") + kAchTabNames[tab] + "]";
+      StyledArgs args{};
+      args.W = W, args.H = H, args.dl = dl, args.v = &v, args.prompts = &prompts;
+      const ms::Page p = BeginStyled(args, 0.35f, 652);
+      p.Folder(64, 216, 1150, 412, {std::begin(kAchTabNames), std::end(kAchTabNames)}, tab);
+      p.Rank(std::to_string(s.ach_unlocked) + " / " + std::to_string(s.ach_count), std::to_string(s.ach_g_earned) + "G", "OF " + std::to_string(s.ach_g) + "G", PlayerRank());
+      bool made = false;  // one a frame: cutting a picture out takes some milliseconds
+      const auto sticker = [&](const State::AchRow& r) -> rex::ui::ImmediateTexture* {
+        const uint32_t key = r.info.id * 2 + (r.unlocked ? 1 : 0);
+        const auto it = s.ach_stickers.find(key);
+        if (it != s.ach_stickers.end()) return it->second.get();
+        if (made || !runtime || !runtime->kernel_state()) return nullptr;
+        made = true;
+        const auto block = runtime->kernel_state()->title_xdbf().GetEntry(rex::system::util::XdbfSection::kImage, uint64_t(r.info.image_id));
+        int w = 0, h = 0;
+        std::vector<uint8_t> rgba;
+        if (block) rgba = rex::ui::DecodeImageRGBA(block.buffer, block.size, w, h);
+        const bool pale = r.info.image_id == 9 || r.info.image_id == 14 || r.info.image_id == 34;  // a grey symbol on a grey tile
+        return (s.ach_stickers[key] = ms::MakeSticker(rgba, w, h, r.unlocked, pale)).get();
+      };
+      if (!rows) {
+        p.Text(!s.ach_loaded ? "THE ACHIEVEMENTS ARE NOT LOADED YET" : "NO ACHIEVEMENTS IN THIS CATEGORY", 640, 400, 22, {.colour = kPaperDim, .align = ms::Align::kCentre, .outline = false});
+        ImGui::End();
+        return;
+      }
+      const State::AchRow& c = list[size_t(std::clamp(row, 0, rows - 1))];
+      p.Sticker(sticker(c), 240, 356, c.unlocked ? 232.0f : 200.0f, c.unlocked ? -7.0f : 0.0f, c.unlocked);
+      p.Text(Upper(c.info.label), 392, 280, 34, {.colour = kPaperInk, .max_w = 510, .outline = false});
+      const float gw = p.Text(std::to_string(c.info.gamerscore) + "G", 392, 336, 30, {.colour = c.unlocked ? kRed : kPaperDim, .outline = false});
+      if (c.unlocked) p.Stamp("UNLOCKED", 392 + gw + 128, 352, 22, -5, IM_COL32(0xA9, 0x23, 0x18, 224));
+      else p.Text("LOCKED", 392 + gw + 30, 340, 22, {.colour = kPaperDim, .outline = false});
+      // The name and the text are the game's own words (the name in capitals, as the game's menus).
+      const std::string& desc = c.unlocked && !c.info.description.empty() ? c.info.description
+                                : !c.info.unachieved_description.empty() ? c.info.unachieved_description : c.info.description;
+      const float cap = p.Wrap(desc, 18, 510).size() > 2 ? 14.0f : 18.0f;
+      p.Paragraph(desc, 392, 394, cap, 510, {.colour = kPaperInk, .outline = false}, 3);
+      p.Text(kAchTabNames[tab], 1006, 284, 17, {.colour = kPaperInk, .align = ms::Align::kCentre, .outline = false});
+      p.Text(std::to_string(got) + " / " + std::to_string(rows), 1006, 316, 34, {.colour = kPaperInk, .align = ms::Align::kCentre, .outline = false});
+      const float sw = std::min(200.0f, float(rows) * 24 - 5);
+      p.Segments(1006 - sw / 2, 368, sw, rows, got, 18);
+      p.Text(std::to_string(got_g) + "G EARNED", 1006, 402, 14, {.colour = kPaperDim, .align = ms::Align::kCentre, .outline = false});
+      p.Fill(96, 470, 1080, 1.6f, IM_COL32(50, 42, 34, 89));
+      const int visible = 6, first = StyledScroll(&scroll, row, rows, visible);
+      static ms::Glide slide;  // the row slides, as the game's row of rank badges; another tab starts anew
+      static int slide_tab = -1;
+      if (slide_tab != tab || s.phase == State::Phase::kOpening) slide = {}, slide_tab = tab;
+      const float at = slide.Step(float(first), ImGui::GetTime());
+      dl->PushClipRect(ImVec2(p.ox + 88 * p.s, p.oy + 470 * p.s), ImVec2(p.ox + 1186 * p.s, p.oy + 620 * p.s), true);
+      for (int i = int(at); i < std::min(rows, int(std::ceil(at)) + visible); ++i) {
+        const State::AchRow& r = list[size_t(i)];
+        const float x = 186 + (float(i) - at) * 181;
+        if (i == row) p.Brush(x, 594, 176, 30, IM_COL32(0xF2, 0xB4, 0x14, 255), 1);
+        p.Sticker(sticker(r), x, 532, i == row ? 104.0f : 88.0f, r.unlocked ? kTilt[i % 6] : 0.0f, r.unlocked);
+        p.Text(Upper(r.info.label), x, 588, 12.5f, {.colour = r.unlocked || i == row ? kPaperInk : kPaperDim, .align = ms::Align::kCentre, .max_w = 160, .outline = false});
+      }
+      dl->PopClipRect();
+      if (first > 0) p.Chevron(86, 532, 26, true);
+      if (first + visible < rows) p.Chevron(1192, 532, 26, false);
+      if (tab == burnout::achievements::kOnline)
+        p.Text("This port has no online service: these cannot be earned here. Unlocks already in the profile are kept.", 392, 450, 12,
+               {.colour = kPaperDim, .max_w = 510, .outline = false});
+      ImGui::End();
+      return;
+    }
 
     // The whole game's progress, top right: the same on both tabs.
     {
@@ -2261,22 +3055,20 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         w = TextW(font, mid, "L");
       }
       tx += w + 22 * u;
-      const char* names[2] = {"REGULAR", "ONLINE ONLY"};
-      for (int t = 0; t < 2; ++t) {
+      const char* const* names = kAchTabNames;
+      for (int t = 0; t < State::kAchTabs; ++t) {
         const float tw = TextW(font, mid, names[t]);
         if (t == tab) BrushStrip(dl, ImVec2(tx - 16 * u, list_top - 5 * u), ImVec2(tx + tw + 24 * u, list_top + mid + 9 * u), kYellow, 200u + uint32_t(t));
         ItalicText(dl, font, mid, ImVec2(tx, list_top), t == tab ? kCardInk : kWhite, names[t]);
         tx += tw + 26 * u;
-        if (t == 0) {
+        if (t + 1 < State::kAchTabs) {
           ItalicText(dl, font, mid, ImVec2(tx, list_top), kGrey, "|");
           tx += 26 * u;
         }
       }
       if (GameIcon(dl, r_name, ImVec2(tx, list_top - mid * 0.12f), ih) == 0.0f) ItalicText(dl, font, mid, ImVec2(tx, list_top), kGrey, "R");
-      int got = 0;
-      for (const auto& r : list) got += r.unlocked ? 1 : 0;
       char sub[96];
-      std::snprintf(sub, sizeof(sub), "%s   %d / %d", tab ? "ONLINE MULTIPLAYER & BURNOUT CLIPS" : "SINGLE PLAYER, NO ONLINE SERVICE NEEDED", got, rows);
+      std::snprintf(sub, sizeof(sub), "%s   %d / %d", tab == burnout::achievements::kOnline ? "ONLINE MULTIPLAYER & BURNOUT CLIPS" : "SINGLE PLAYER, NO ONLINE SERVICE NEEDED", got, rows);
       const float ss = small_sz * 0.8f, sw = TextW(font, ss, sub), sy = list_top + mid + 13 * u;
       ItalicText(dl, font, ss, ImVec2(W * 0.5f - sw * 0.5f, sy), kWhite, sub);
       ScratchedRule(dl, x0, W * 0.5f - sw * 0.5f - 16 * u, sy + ss * 0.6f, 31);
@@ -2349,8 +3141,8 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       dl->AddRectFilled(ImVec2(x1 + 12 * u, bar_y0 + (bar_y1 - bar_y0) * t0),
                         ImVec2(x1 + 18 * u, bar_y0 + (bar_y1 - bar_y0) * t1), kYellow);
     }
-    // The port has no online service: said under the ONLINE ONLY list, which stays whole (and keeps what was earned).
-    if (tab == 1)
+    // The port has no online service: said under the ONLINE list, which stays whole (and keeps what was earned).
+    if (tab == burnout::achievements::kOnline)
       ItalicText(dl, font, small_sz * 0.85f, ImVec2(x0, list_bottom + 6 * u), kGrey,
                  "This port has no online service: these cannot be earned here. Unlocks already in the profile are kept.",
                  x1 - x0);  // the whole list's width: the prompts are a line lower
@@ -2368,12 +3160,14 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
       } else if (Pressed(confirm, ImGuiKey_Enter, false)) {
         if (s.cfg_ask == 2) {
           int changed = 0;
-          for (const size_t at : s.cfg)
-            if (const ConfigInfo* info = FindConfigInfo((*all)[at].key))
-              if (const int def = ChoiceOf((*all)[at], info->def); def >= 0 && def != (*all)[at].value) {
-                menu->ConfigSet(at, def);
-                ++changed;
-              }
+          for (const size_t at : s.cfg) {
+            const auto& st = *menu->ConfigAt(at);
+            const ConfigInfo* info = FindConfigInfo(st.key);
+            if (const int def = info ? ChoiceOf(st, info->def) : st.default_choice; def >= 0 && def != st.value) {
+              menu->ConfigSet(at, def);
+              ++changed;
+            }
+          }
           s.cfg_was_reset = true;
           REXLOG_INFO("[pages] CONFIGURATION: all settings reset to default ({} changed)", changed);
         }
@@ -2402,11 +3196,82 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         } else if (step) {
           const size_t at = s.cfg[size_t(s.row)];
           menu->ConfigChange(at, step);
-          const auto& st = (*all)[at];
+          const auto& st = *menu->ConfigAt(at);
           REXLOG_INFO("[pages] CONFIGURATION: {} = {}", st.key,
                       st.value >= 0 ? st.choices[size_t(st.value)].raw : st.custom);
         }
       }
+    }
+    if (g_style) {  // 01: the settings at the left, the chosen one at the right
+      PluginView v;
+      v.title = "CONFIGURATION";
+      v.subtitle = "[CHOOSE A SETTING]";
+      v.row_action = rows && s.row == settings ? "RESET" : "CHANGE";
+      StyledArgs args{};
+      args.dl = dl, args.font = font, args.size = size, args.W = W, args.H = H, args.u = u, args.v = &v, args.scroll = &s.cfg_scroll;
+      if (s.cfg_ask) {
+        v.style = BNX_PAGE_STYLE_NOTICE;
+        v.subtitle = "[RESET ALL SETTINGS?]";
+        v.help = "Every setting on this page goes back to its default.";
+        v.row_action = "SELECT";
+        for (const char* t : {"CANCEL", "RESET"}) v.rows.emplace_back().text = t;
+        args.row = s.cfg_ask - 1;
+        DrawStyledPage(args);
+        ImGui::End();
+        return;
+      }
+      const ms::Page p = BeginStyled(args, 0.45f, 645);
+      const auto shown = [](const std::string& t) { return t.empty() || !std::isdigit(uint8_t(t[0])) ? Upper(t) : t; };  // "1280x720" stays as it is
+      const int visible = 9, first = StyledScroll(&s.cfg_scroll, s.row, rows, visible);
+      if (rows) p.Selected(370, 218 + float(s.row - first) * 44, 640, 50);
+      else p.Text("THE SETTINGS ARE NOT AVAILABLE", 92, 209, 17, {.colour = ms::kGrey});
+      for (int i = first; i < std::min(rows, first + visible); ++i) {
+        const float y = 218 + float(i - first) * 44;
+        const bool chosen = i == s.row;
+        const ImU32 ink = chosen ? ms::kWhite : ms::kOrange;
+        if (!chosen) p.Dark(370, y, 600, 40);
+        if (i == settings) {
+          p.Text("RESET ALL TO DEFAULT", 370, y - 9, 17, {.colour = ink, .align = ms::Align::kCentre});
+          continue;
+        }
+        const auto& st = *menu->ConfigAt(s.cfg[size_t(i)]);
+        p.Text(ConfigLabel(st.key, Upper(st.label)), 92, y - 9, 17, {.colour = ink, .max_w = 365});
+        const bool pending = st.restart && st.value != st.running;
+        std::string value = st.value >= 0 && st.value < int(st.choices.size()) ? st.choices[size_t(st.value)].label : st.custom;
+        value = shown(value);
+        if (pending) value += " *";
+        const float vw = p.Text(value, 566, y - 9, 17, {.colour = chosen ? ms::kWhite : pending ? ms::kYellow : ms::kCream, .align = ms::Align::kCentre, .max_w = 170});
+        if (chosen) {
+          const float d = std::max(60.0f, vw * 0.5f + 20);
+          p.Chevron(566 - d, y, 21, true);
+          p.Chevron(566 + d, y, 21, false);
+        }
+      }
+      ScrollBar(p, 700, 196, 396, first, visible, rows);
+      if (rows && s.row == settings) {
+        Details(p, 950, 176, 592, "RESET ALL TO DEFAULT", "Puts every setting on this page back to its default. Your controls, saves and mods stay as they are.", {}, {},
+                s.cfg_was_reset ? "DONE: ALL SETTINGS ARE DEFAULT" : "");
+      } else if (rows) {
+        const auto& st = *menu->ConfigAt(s.cfg[size_t(s.row)]);
+        const ConfigInfo* info = FindConfigInfo(st.key);
+        std::vector<DetailRow> best;
+        const auto add = [&](const char* name, const char* raw, ms::Art wheel) {
+          if (const int at = raw[0] ? ChoiceOf(st, raw) : -1; at >= 0) best.push_back({name, shown(st.choices[size_t(at)].label), wheel});
+        };
+        if (info) {
+          add(st.key == "renut_lsfg_mode" ? "SMOOTHEST" : "BEST LOOKING", info->best, ms::kWheelGold);
+          add("DEFAULT", info->def, ms::kWheelSilver);
+          add("FASTEST", info->fastest, ms::kWheelBronze);
+        } else if (st.default_choice >= 0 && st.default_choice < int(st.choices.size())) {
+          best.push_back({"DEFAULT", shown(st.choices[size_t(st.default_choice)].label), ms::kWheelSilver});
+        }
+        std::string note = info ? info->speed : "";
+        if (st.restart) note += std::string(note.empty() ? "" : " ") + (st.value != st.running ? "Changed: takes effect at the next start." : "Takes effect at the next start.");
+        // (the simple words are English; a menu in another language keeps its own description)
+        Details(p, 950, 176, 592, ConfigLabel(st.key, Upper(st.label)), info && blur::GameMenuIsEnglish() ? std::string(info->what) : st.help, best, {}, note);
+      }
+      ImGui::End();
+      return;
     }
     const float top = 112 * u, bottom = H - 96 * u;
     const float lx0 = 48 * u, lx1 = W * 0.655f, rx0 = W * 0.672f, rx1 = W - 48 * u;
@@ -2437,7 +3302,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
         ItalicText(dl, font, mid, ImVec2(lx0 + 34 * u, ty), chosen ? kCardInk : kYellow, "RESET ALL TO DEFAULT");
         continue;
       }
-      const auto& st = (*all)[s.cfg[size_t(i)]];
+      const auto& st = *menu->ConfigAt(s.cfg[size_t(i)]);
       ItalicText(dl, font, mid, ImVec2(lx0 + 34 * u, ty), col, ConfigLabel(st.key, Upper(st.label)), val_c - lx0 - 160 * u);
       std::string value = st.value >= 0 && st.value < int(st.choices.size()) ? Upper(st.choices[size_t(st.value)].label)
                                                                            : Upper(st.custom);
@@ -2459,7 +3324,7 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
     // that would be taller than the panel is made smaller, never drawn past it.
     if (rows) {
       const bool reset = s.row == settings;
-      const auto* st = reset ? nullptr : &(*all)[s.cfg[size_t(s.row)]];
+      const auto* st = reset ? nullptr : menu->ConfigAt(s.cfg[size_t(s.row)]);
       const ConfigInfo* info = st ? FindConfigInfo(st->key) : nullptr;
       const float hx = rx0 + 26 * u, room = rx1 - 22 * u - hx;
       auto label_of = [&](const char* raw) {
@@ -2616,6 +3481,61 @@ void ModPagesDialog::OnDraw(ImGuiIO& io) {
           s.message_time = now;
         }
       }
+    }
+    if (g_style) {  // 02: gold loaded now, silver on at the next start, bronze off
+      PluginView v;
+      v.title = "MODS";
+      v.subtitle = "[CHOOSE A MOD]";
+      if (rows) v.alt_button = "Y", v.alt_action = "ENABLE / DISABLE", v.row_action = "MOD OPTIONS";
+      StyledArgs args{};
+      args.W = W, args.H = H, args.dl = dl, args.v = &v;
+      static const std::vector<ms::Prompt> kOnlyBack = {{"Back", {"B"}}};
+      if (!rows) args.prompts = &kOnlyBack;
+      const ms::Page p = BeginStyled(args, 0.6f, 652);
+      const int visible = 5, first = StyledScroll(&s.scroll, s.row, rows, visible);
+      if (!rows) {
+        p.Text("NO MODS INSTALLED", 92, 252, 20, {.colour = ms::kGrey});
+        p.Paragraph("Put mod folders in " + rex::path_to_utf8(rex::filesystem::ModsRoot()), 92, 296, 16, 560, {.colour = ms::kCream});
+        ImGui::End();
+        return;
+      }
+      p.Selected(370, 262 + float(s.row - first) * 68, 640, 62);
+      int changes = 0;
+      const rex::filesystem::ModInfo* changed = nullptr;
+      for (int i = 0; i < rows; ++i) {
+        const auto& m = s.mods[size_t(i)];
+        // a mod that is on but could not be loaded does not wait for a restart
+        if (m.enabled != m.running && (m.problem.empty() || !m.enabled)) {
+          ++changes;
+          if (!changed || i == s.row) changed = &m;
+        }
+        if (i < first || i >= first + visible) continue;
+        const float y = 262 + float(i - first) * 68;
+        const bool chosen = i == s.row;
+        if (!chosen) p.Dark(370, y, 600, 56);
+        p.Wheel(m.running ? ms::kWheelGold : m.enabled ? ms::kWheelSilver : ms::kWheelBronze, 92, y - 20, 40);
+        const float cap = chosen ? 19.0f : 17.0f;
+        const float w = p.Text(Upper(m.name), 148, y - cap / 2, cap, {.colour = chosen ? ms::kWhite : ms::kOrange, .slant = chosen ? 0.12f : 0.0f, .max_w = 320});
+        p.Text(m.version, 162 + w, y + cap / 2 - 13, 13, {.colour = chosen ? ms::kYellow : ms::kCream, .max_w = 80});
+        p.Text(m.running ? "ON" : "OFF", 592, y - 10, 20, {.colour = chosen ? ms::kWhite : m.running ? ms::kCream : ms::kGrey, .align = ms::Align::kCentre});
+      }
+      ScrollBar(p, 700, 230, 330, first, visible, rows);
+      const float my = 262 + float(std::min(rows, visible)) * 68 - 8;
+      const ms::TextStyle centred{.colour = ms::kCream, .align = ms::Align::kCentre, .max_w = 600};
+      if (!s.message.empty() && now - s.message_time < 6.0) {
+        p.Paragraph(s.message, 370, my, 15, 580, centred, 3);
+      } else if (changes) {
+        p.Text("RESTART TO APPLY " + std::to_string(changes) + (changes == 1 ? " CHANGE" : " CHANGES"), 370, my, 17, {.colour = ms::kYellow, .align = ms::Align::kCentre});
+        p.Text(Upper(changed->name) + (changed->enabled ? ": OFF, THEN ENABLED" : ": ON, THEN DISABLED"), 370, my + 28, 14, centred);
+      }
+      const auto& m = s.mods[size_t(std::clamp(s.row, 0, rows - 1))];
+      Details(p, 950, 192, 604, Upper(m.name), m.description.empty() ? "No description." : m.description,
+              {{"NOW", m.running ? "LOADED" : "NOT LOADED", ms::kWheelGold, m.running},
+               {"NEXT BOOT", m.enabled ? "ENABLED" : "DISABLED", ms::kWheelSilver, m.enabled},
+               {"MOD IS DISABLED", "", ms::kWheelBronze, !m.running && !m.enabled}},
+              {}, m.problem.empty() ? "" : "Not loaded at this start: " + m.problem, {}, {}, m.version);
+      ImGui::End();
+      return;
     }
     const float lx0 = 90 * u, lx1 = W * 0.665f, rx0 = W * 0.69f, rx1 = W - 50 * u;
     const float mrow = mid * 1.7f;

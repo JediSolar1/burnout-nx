@@ -342,7 +342,9 @@ plan and is public either way, so the deploy runs only when the repository is pu
   **[Xenia](https://xenia.jp)** team.
 - **[StevensND](https://github.com/StevensND/nfsmw-nx)** for the Switch layer of the SDK and much of the method.
 - **[hedge-dev](https://github.com/hedge-dev/XenosRecomp)** for XenosRecomp, the Xenos shader translator.
-- **Xerenge** for the lobby server and online code of the multiplayer mod (GPL-3.0-or-later).
+- **[Xerenge](https://github.com/shipa-2/Xerenge)** by shipa-2 for the lobby server and online code of the multiplayer mod, and
+  for the car reflections drawn in turns (`app/src/burnout_reflections.cpp`). GPL-3.0-or-later; the reflections' code is
+  used with its owner's permission.
 - **Nahelam** for the original PS2 Single Event Mod that the Singleplayer menu recreates.
 - **renut_nx_ultimate_installer** and **defjam-sw-installer** for the web installer's base and look. See
   [installer notices](installer/NOTICES.md).

@@ -124,10 +124,9 @@ std::string LockerServerAddress() {
     return {};
   }
   const uint32_t address = SdkService(nullptr, 0x45410004u);
-  const uint32_t self = SdkLocal(nullptr);
-  // This console's own room never has one (no Locker port is named for it). A clip server on this machine's
-  // loopback is a real server (a PC test, PC run x13_clips), so loopback is no longer refused here.
-  if (!address || address == self) {
+  // This console's own address is a real clip server: LOCALHOST (PC run clip9: refused here, a clip was never sent).
+  // Its own room has none, as no Locker port is named for it.
+  if (!address) {
     return {};
   }
   char text[INET_ADDRSTRLEN] = {};

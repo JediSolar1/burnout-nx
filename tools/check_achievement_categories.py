@@ -6,7 +6,7 @@
 
 Without --game: every id once, a known category each, the counts printed.
 With --game (the game's executable image or a memory image of it, never committed): also that the table's ids are
-exactly the game's achievement ids, each in one category, and that the G values of the two tabs add up to the
+exactly the game's achievement ids, each in one category, and that the G values of the four tabs add up to the
 game's total. Prints ids and numbers only, no text of the game.
 """
 import argparse
@@ -21,7 +21,7 @@ HEADER = os.path.join(HERE, "..", "app", "src", "burnout_achievement_categories.
 
 def table(path):
     text = open(path, encoding="utf-8").read()
-    rows = re.findall(r"\{\s*(\d+)\s*,\s*(kRegular|kOnlineOnly)\s*\}", text)
+    rows = re.findall(r"\{\s*(\d+)\s*,\s*(kRanks|kEvents|kTakedowns|kOnline)\s*\}", text)
     if not rows:
         sys.exit("no entries found in " + path)
     out = {}
@@ -62,20 +62,19 @@ def main():
     ap.add_argument("--game")
     args = ap.parse_args()
     t = table(args.header)
-    regular = sorted(i for i, c in t.items() if c == "kRegular")
-    online = sorted(i for i, c in t.items() if c == "kOnlineOnly")
-    print(f"table: {len(t)} ids, {len(regular)} REGULAR, {len(online)} ONLINE ONLY, no id twice")
+    tabs = {c: sorted(i for i, k in t.items() if k == c) for c in ("kRanks", "kEvents", "kTakedowns", "kOnline")}
+    print(f"table: {len(t)} ids, " + ", ".join(f"{len(ids)} {c[1:].upper()}" for c, ids in tabs.items()) + ", no id twice")
     if args.game:
         g = game_achievements(args.game)
         missing = sorted(set(g) - set(t))
         extra = sorted(set(t) - set(g))
         if missing or extra:
             sys.exit(f"FAIL: ids of the game not in the table {missing}; ids of the table not in the game {extra}")
-        rg, og, total = sum(g[i] for i in regular), sum(g[i] for i in online), sum(g.values())
-        if rg + og != total:
-            sys.exit(f"FAIL: {rg} G + {og} G is not the game's {total} G")
-        print(f"game: {len(g)} achievements, {total} G; REGULAR {len(regular)} ({rg} G) + ONLINE ONLY {len(online)} "
-              f"({og} G): every achievement in one category")
+        gs, total = {c: sum(g[i] for i in ids) for c, ids in tabs.items()}, sum(g.values())
+        if sum(gs.values()) != total:
+            sys.exit(f"FAIL: the tabs' {sum(gs.values())} G is not the game's {total} G")
+        print(f"game: {len(g)} achievements, {total} G; " + " + ".join(f"{c[1:].upper()} {len(tabs[c])} ({v} G)" for c, v in gs.items()) +
+              ": every achievement in one category")
     print("OK")
 
 

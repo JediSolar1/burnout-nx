@@ -23,14 +23,14 @@ struct ButtonAtlas {
   uint32_t width = 0, height = 0;
   std::vector<uint8_t> rgba;
   std::map<std::string, Icon> icons;
-  size_t texels = 0;  // where the bundle has them (8_8_8_8, tiled), and their pitch
+  std::vector<uint8_t> tiled;  // the texels as the bundle has them (8_8_8_8, tiled), and their pitch
   uint32_t pitch = 0;
 };
 // Null until the start has read it, or when the bundle has no such texture.
 const ButtonAtlas* Buttons();
 // burnout_360_icons (2026-12-19, the owner: CONFIGURATION > 360 ICONS, on by default): the prompts of the menus show the
-// Xbox 360's buttons, as the game draws them. Off: the Switch button that presses each. The port's pages follow at once,
-// the game's own menus at the next start (their icons are painted into our copies of its bundles).
+// Xbox 360's buttons, as the game draws them. Off: the Switch button that presses each. The port's pages and the
+// game's own menus follow at once (the game's: painted into its button sheet in memory, burnout_menu_patch.cpp).
 bool Icons360();
 // 0.5.1: the game's own EA TRAX plate (the texture "EATrax" of the player's data\Global.txd: the EA disc on its left
 // half, the plate's black end, gold band and TRAX tab on its right half), read at start as RGBA. Null when the
@@ -40,6 +40,8 @@ struct PlateArt {
   std::vector<uint8_t> rgba;
 };
 const PlateArt* TraxPlate();
+// A part of one of the player's game files ("fe/FeMain.bin"), exactly `size` bytes; false when the file has less.
+bool ReadGameFile(const std::string& path, std::vector<uint8_t>* out, size_t offset, size_t size);
 
 // MP-B 0.3.0: a listener for the options the game's own menus dispatch (MenuScreenManager.SelectedOption), called on
 // the game's thread before the game acts on one. It returns true when it has taken the option (the game's dispatch is
@@ -54,7 +56,8 @@ bool FrontEndShown();
 // MP-B 0.3.0: the front end's current screen (the game's screen manager, +0xE0; 0 before the first menu choice).
 // PC run x16_diag: 4 the main menu, 0x19 BURNOUT CLIPS (also under its popups). Safe from any thread.
 constexpr uint32_t kScreenMainMenu = 0x04;
-constexpr uint32_t kScreenClips = 0x19;
+constexpr uint32_t kScreenTourRank = 0x0A, kScreenTourEvent = 0x0C;  // World Tour: rank, location (0x0B), event
+constexpr uint32_t kScreenClips = 0x19, kScreenClipViewer = 0x1B;
 uint32_t CurrentScreen();
 // MP-B 0.3.1. The game's online main menu (QUICK MATCH ...), and the screens of the start flow (the start screen and
 // the loading of the player file), where the port's credits line is shown. The ids were read from the game's own

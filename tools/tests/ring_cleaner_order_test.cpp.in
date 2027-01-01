@@ -13,6 +13,11 @@
 #include <thread>
 #include <vector>
 
+#include "renut_engine/gpu/backend/job_ring.h"
+#include "renut_engine/gpu/backend/latched_switch.h"
+using renut::gpu::JobRing;
+using renut::gpu::LatchedSwitch;
+
 namespace plume {
 struct RenderRange { uint64_t begin, end; RenderRange(uint64_t b, uint64_t e) : begin(b), end(e) {} };
 }
@@ -47,7 +52,7 @@ struct UploadRing { struct Range { Buffer *buffer = nullptr; uint64_t begin = 0,
 static bool g_take_over = true;
 #define REXCVAR_GET(x) g_take_over
 namespace render_thread {
-struct WaitScope { WaitScope() {} ~WaitScope() {} };
+struct WaitScope { explicit WaitScope(const char* = nullptr) {} ~WaitScope() {} };
 std::atomic<uint64_t> g_done{0};
 std::atomic<int> g_backwards{0};
 void DeferredReadsDone(uint64_t n) {  // (two threads may tell in either order: the receiver keeps the largest)
@@ -56,7 +61,9 @@ void DeferredReadsDone(uint64_t n) {  // (two threads may tell in either order: 
 }
 }
 namespace banjo::renut_gpu {
-void CountKickSubmit(int) {}
+std::atomic<int> g_ab_off{0};
+std::atomic<int> g_here{0};
+void CountKickSubmit(int what) { g_here += what == 3; }
 void OnBackgroundThreadStart(const char *) {}
 void StartLongLivedThread(void (*f)(), size_t) { std::thread(f).detach(); }
 }
@@ -111,13 +118,24 @@ int main(int argc, char **) {
       for (int k = 0; k <= i; ++k)
         if (!g_written[k].load()) { ++g_bad_work_wait; break; }
     }
-    if (r() % 16 == 0) {  // no range after it: the ticket still stands for the work
-      const uint64_t none = c.Enqueue({});
+    if (r() % 16 == 0) {  // no range after it: the ticket still stands for the work, and for the ranges before (port 1657)
+      const uint64_t none = r() % 2 ? c.Enqueue({}) : c.HandOver({});
       c.Wait(none);
       for (int k = 0; k <= i; ++k)
         if (!g_written[k].load()) { ++g_bad_work_wait; break; }
+      check(i);
     }
-    const uint64_t ticket = c.Enqueue({UploadRing::Range{&buffer, uint64_t(i), uint64_t(i) + 1}});
+    if (r() % 4 == 0)
+      c.WaitWork();  // (so that the hand-off below finds nothing under way now and then)
+    if (r() % 4 == 0)
+      c.Wait(UINT64_MAX);
+    const std::vector<UploadRing::Range> range{UploadRing::Range{&buffer, uint64_t(i), uint64_t(i) + 1}};
+    const uint64_t ticket = r() % 4 ? c.HandOver(range) : c.Enqueue(range);
+    if (r() % 8 == 0) {  // the work done, the range perhaps not, and nothing more behind it
+      c.WaitWork();
+      c.Wait(r() % 2 ? c.Enqueue({}) : c.HandOver({}));
+      check(i + 1);
+    }
     if (r() % 3 == 0) {
       std::lock_guard lock(m);
       tickets.push_back({ticket, i + 1});
@@ -139,9 +157,9 @@ int main(int argc, char **) {
   for (int i = 0; i < 200 && render_thread::g_done.load() != kJobs; ++i)  // (told after the lock is let go)
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   const bool told = render_thread::g_done.load() == kJobs;
-  std::printf("%s: cleaned before written %d, gone on before cleaned %d, gone on before written %d, last work told %s\n",
+  std::printf("%s: cleaned before written %d, gone on before cleaned %d, gone on before written %d, last work told %s; %d ranges at their hand-off\n",
               g_bad_order || g_bad_wait || g_bad_work_wait || !told ? "FAIL" : "PASS", g_bad_order.load(),
-              g_bad_wait.load(), g_bad_work_wait.load(), told ? "yes" : "no");
+              g_bad_wait.load(), g_bad_work_wait.load(), told ? "yes" : "no", banjo::renut_gpu::g_here.load());
   std::fflush(stdout);
   std::_Exit(g_bad_order || g_bad_wait || g_bad_work_wait || !told);
 }

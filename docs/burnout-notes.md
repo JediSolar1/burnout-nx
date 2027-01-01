@@ -675,3 +675,97 @@ bindings. `controls::MenuMap` is now the one rule: the Switch button that presse
 the Xbox B goes back, and so on; accept and back always have a button. `switch_imgui_input.h` feeds it to every dialog
 (`MenuPad` ignores buttons held while the map changes), and the prompts draw the Switch's symbol. The game's own prompts
 are painted in our copies of its bundles (`PaintButtons`, package `b4buttontextures`), for player 1 and at start only.
+
+**The menus' button sheet, live (2026-12-29; replaces the last sentences above).** All eight menu bundles hold the same sheet (128 x 256,
+8_8_8_8, tiled, the same bytes). The renderer calls `g_before_upload` (`render/texture_notes.h`) before it uploads a texture;
+`burnout_menu_patch.cpp` compares the bytes with the player's own sheet and paints only on an exact match, so no other texture can be
+hit. A change paints the known sheets again if they still hold what was painted last, and `NoteTextureWritten` makes the renderer
+look at the whole texture. The files made at start hold the game's icons (`kPatchVersion` 11).
+
+## The player's World Tour rank (2026-12-29)
+
+The word at `0x8281FA7C` is the rank, counted from 1 (Harmless) to 10 (Dominator); the word before it is the number of
+stars. The game's own menu script reads it: `GetRank` is `sub_821AF680`, which returns `sub_820FBE68(0x8281FA78)`. In
+the table of script functions the handler stands before its name, not after it. The stars missing to the next rank are
+`sub_820FBE70` on the same struct, and the colours the game gives a rank are at `0x825F628C`, three bytes each.
+
+Confirmed on the current revision in the PC build with two player files: one read 10 with 409 stars while the game
+showed DOMINATOR, the other 1 with 10 stars while it showed HARMLESS. Before a player file is loaded the word is 1, so the
+menus show no badge until the main menu has come up.
+Rank 11 is Elite: with 11 written into the word in a running PC game the game's own menus show ELITE and its badge, the one
+in the owner's picture. No player file with that rank was read. The badge lies in the sheet at `fe/FeMain.bin` `0xCF5000`
+(512 x 256) in two halves turned by 45 degrees; `Page::Rank` puts them together. The game writes ELITE nearly black; the
+port's pages use the star's gold, which can be read on the dark band.
+
+## How the game's own menus move (2026-12-29, measured)
+
+Reproduced on the PC build (Renut, Vulkan) by filming the game's window at about 57 pictures a second: main menu, Driver
+Details, Settings and World Tour.
+
+- A new row is chosen from one frame to the next: the yellow lines do not slide and the text does not grow.
+- A new screen replaces the old one from one frame to the next, its title and tread strip with it. The prompts' icons
+  follow one or two frames later.
+- A sideways row of pictures slides (World Tour's rank badges): about 0.25 s, slowing down.
+- Help longer than its strip stands for about a second, then scrolls at about 67 units a second (of 1280), leaves at the
+  left and comes in again from the right edge.
+- The top star of the rank badge glints every 6.6 s: about 0.9 s up, 1.2 s down.
+
+The port's pages do the same (`burnout_menu_style.cpp`). A page's art is read before the page covers the game's menu:
+read after it, 74 ms of the bare background movie showed on the PC. The art is freed once a race is up and read again
+when a page is opened from the pause menu.
+
+## The base's natives that fit this game, counted (2026-12-29)
+
+`tools/natives_find.py` finds 406 natives (317 exact, 89 to check by hand). 325 have a loop or 45 guest instructions and more. For 275 of
+those both sides were counted: this port's Switch code of the function, and the native compiled with the same flags, through llvm-mca for
+the Cortex-A57. Every instruction counts once, a loop's body once, callees not at all: good for comparing, not for a real call's cost.
+117 natives need 80 % of the cycles or less, 89 between 80 and 100 %, 69 more than the game's code. The other 50 do not compile outside the
+game they were written for.
+
+In the crash event's profile (console, 2026-12-29) only 13 of the found functions appear, 3.0 % of the samples together. The four counted
+of the five largest need 83 to 87 %: `82567FC8` 74 to 64 cycles, `8259ECC0` (tan) 187 to 155, `8256FA20` 39 to 34, `8259C1F8` (atan2)
+135 to 118. None went in. The mixer's `sub_8256D640`, 53 % of the audio thread in split screen, has no counterpart among them.
+
+## Burnout Clips: what the port has to do for it (2026-12-29)
+
+- **setjmp and longjmp.** The game's picture code (JPEG and PNG) leaves an error with longjmp. `app/renut_config.toml` names both
+  (`setjmp_address`, `longjmp_address`); without them the error path returns into itself and calls a null pointer. Saving a clip takes that
+  path every time, because its PNG picture is tried as a JPEG first.
+- **Files.** A shared clip is two files, `b4replaybody` and `b4replayhead2`, together about 190 KB for six seconds. A limit on clips counts
+  pairs, not files.
+- **Screens.** 0x19 is Burnout Clips, 0x1A a list, 0x1B the viewer. The viewer's exit is option 19, and the game logs in again after it:
+  `burnout_online.cpp` takes it as Burnout Clips, not as leaving.
+- **LOCALHOST** is this machine's own address, so the clip server's address may equal the console's.
+- **World Tour's X** is option 0xFFFFFFFC.
+- **The small picture** is a 144x192 texture that the game renders and then reads with the CPU. The CPU finds zeros there, so the PNG is
+  black (350 bytes). Probably the resolve is not written back to the game's memory; not proven.
+- **Names.** `sub_82090850` writes a character of 0x100 and above as `\x` and four digits, into a buffer sized for one byte each. A clip name
+  with many such characters can overflow it. This is the game's own code, seen with a byte-swapped test name; not changed.
+
+## The game's time steps (2026-12-29; read in the code, measured on the PC)
+
+- The game moves in steps of 1/60 s. `sub_82363E68` answers how many the next frame gets, from real time, between a least and a most.
+  `sub_8211FA28`, the main loop, passes 1 and 4, or 2 and 8 while the byte at 0x828BA558 ("two steps") is set.
+- `sub_821152D0` copies that byte once a frame from the wanted one (0x828BA557) and sets the device's presentation interval to 2 or 1 with
+  it: the Xbox 360 then shows 30 frames a second. The port paces nothing there, so two steps at more than 30 fps is too fast: frames / 30.
+- The word at 0x828BA55C is the mode: 1 follows real time (within least and most), 0 gives exactly the least, whatever the time.
+- Two steps are asked for all through split screen, and in a single player's event from the car's crash until it drives again. The crash
+  also sets mode 0. Both are asked for again after each of the game's steps.
+- The clock is a float in seconds at 0x82AB6FA4. PC, clock against real time: single player 1.00 at any rate, 2.00 during a crash at
+  60 fps; split screen 2.00 at 60 fps and 1.00 at 24 fps.
+- Split screen now follows single player's timing (`SplitScreenRealTime` in `burnout_menu_patch.cpp`). A single player's crash is as before.
+- The count of players at 0x82CE000C is of those on this console: `sub_8232D168` counts online rivals and AI drivers apart.
+
+## The cars' reflections in turns (2026-12-29; after Xerenge by shipa-2, measured on the PC)
+
+- `burnout_reflection_faces` (default 2; 6 is as the Xbox 360): how many of the reflection cube's six sides are drawn a frame, for each player.
+  2 keeps a side for up to two more frames, 1 for up to five. `app/src/burnout_reflections.cpp`; three hooks in `renut_hooks.toml`.
+- The game draws the cube before each player's picture: `sub_8216A448` in an event, `sub_8216A7B8` in the garage. Split screen
+  (`sub_820F2DC8`) does it twice a frame into the one texture, so with sides left out player 2 needs a cube of its own.
+- In-run A/B 100001 against all six, 4 s halves, the game's AI driving. Main thread a frame, driving / paused: 2 sides: split-screen road rage
+  -11 / -14 %, split-screen race -7 / -15 %, single-player race -3 / -13 %. 1 side: road rage -16 / -22 %, single-player race -18 / -19 %.
+  Draws: -19 to -24 % with 2 sides while driving, -25 to -31 % with 1. The control (6 against 6): +2.5 / +0.6 %. Not measured on a Switch.
+- Paused, the car's picture is the same to the pixel with 6 and with 2 sides (player 2 in split screen, and single player).
+- A mid-asm hook is an "unknown call" to `tools/dead_lr_stores.py`: three of them made it keep 10,441 more stores of lr in the whole game. A
+  hook whose function never looks at lr is named in its `HOOKS_WITHOUT_LR`.
+- A PC measurement of thread time needs `QueryThreadCycleTime`: `GetThreadTimes` counts whole 15.6 ms ticks.

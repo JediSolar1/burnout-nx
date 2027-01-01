@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """ssasr-nx (2026-11-26, the second batch of natives; the user: "can I have 10 more hand natives before testing on
 console again on the main game thread"): hand-written natives made from a function's machine copy by rewrites that are
-exact by construction (the guide's method: docs/hand-and-machine-optimising-guide.md 3.2), for the per-draw functions
+exact by construction (the guide's method of that time; since 2026-12-27 a native made from the copy's text is a
+lazy conversion and not accepted: docs/hand-and-machine-optimising-guide.md 3.0), for the per-draw functions
 of the main thread whose samples sit on costs the generated code cannot see past:
 
   raw   a 16-byte vector loaded (lvx: byte-swapped into the register) and stored again unchanged (stvx: swapped back)
@@ -74,22 +75,25 @@ VEC_VIEWS_ALL = r'(?:u8|s8|u16|s16|u32|s32|u64|s64|f32|f64)'
 VEC_VIEWS_OLD = r'(?:u8|u32|f32|u16)'  # the store form's own list (the element form's was u8|u32|f32)
 VEC_VIEWS_ON = os.environ.get('SSASR_NATIVE_VEC_VIEWS', '1') != '0'
 VEC_CASTS = r'(?:\(simde__m128i\*\)|\(simde__m128d?\*\)|\(float\*\)|\(double\*\))?'
-# burnout-nx (2026-12-18, the sync to 14672d47): the macros that write a whole register by its bare name. Port 199's forwarded
-# stack load (`REX_STACK_FWD4(l_v9, ea, ...)`, tools/stack_forward.py) stood between an lvx and the stvx of the same register:
-# the raw copy went on past it and the stvx stored the first load's bytes (Burnout Revenge's sub_8216C000: a stale vector in
-# the car's deformation, its body torn over the whole picture after the first hit). Exact: such a line ends the raw span.
-VEC_MACROS = r'\bREX_STACK_FWD4\('
+# Port 974 (rr6-nx's sync, 2026-12-19; its commit 40e87c8b): a macro that writes the register by name. tools/stack_forward.py's
+# REX_STACK_FWD4(vd, ...) (game-code idea 274) rebuilds vd from words just stored to the frame; writes_vector() did not see
+# it, so in "lvx v0 (object) -> stvx to the frame -> words changed there -> REX_STACK_FWD4(l_v0, ...) -> stvx v0 (object)"
+# the copy stored rraw_l_v0, the bytes first loaded (RR6's sub_820E7E20: a race object's position written back unscaled,
+# the attract race's world never drawn; the PC's guard hid it, the Switch has none). Exact: the raw rule is only taken when
+# nothing writes the register between. RENUT_RAW_MACRO_WRITES=0 in the environment: as before. The rule leaves a line
+# already /*raw*/ alone: copies made with the old rule need making afresh, not only these rewrites run again.
+MACRO_WRITES = os.environ.get('RENUT_RAW_MACRO_WRITES', '1') != '0'
 
 
 def writes_vector(line, v):
+    if MACRO_WRITES and re.search(r'\bREX_[A-Z0-9_]+\(\s*' + re.escape(v) + r'\s*,', line):
+        return True
     if VEC_VIEWS_ON:
         store = r'simde_mm_store_(?:si128|ps|pd)\(' + VEC_CASTS + re.escape(v) + r'\.' + VEC_VIEWS_ALL + r', '
         element = r'\b' + re.escape(v) + r'\.' + VEC_VIEWS_ALL + r'\['
     else:
         store = r'simde_mm_store_(?:si128|ps)\((?:\(simde__m128i\*\))?' + re.escape(v) + r'\.' + VEC_VIEWS_OLD + r', '
         element = r'\b' + re.escape(v) + r'\.(?:u8|u32|f32)\['
-    if VEC_VIEWS_ON and re.search(VEC_MACROS + re.escape(v) + r', ', line):
-        return True
     return re.search(store, line) is not None or re.search(r'\b' + re.escape(v) + r' = ', line) is not None or \
         re.search(element, line) is not None and '=' in line.split(v)[1][:20]
 

@@ -18,3 +18,8 @@ banjo_forwarder_program_id = ""
 # The run-ahead helper (port 908), off: console A/B 660, 2026-12-18 (V1, three cores, stock clocks), in a still 3D scene of
 # 988 draws: render thread 11.20 ms a frame with it, 11.22 without. On three cores it runs on the game's own cores.
 memory_runahead = false
+
+# The renderer without a thread of its own (port 1800; on in the base), off: console, 2026-12-29 (V1, three cores), one crash
+# event, on / off / on: 53.5 / 60.0 / 54.2 frames a second standing still in 1,724 draws (60 is the limit), 43 to 46 / 56 to 59 /
+# 41 to 43 after the impact. The game's own thread is the limit here, and without the other thread it draws as well.
+renut_direct = false

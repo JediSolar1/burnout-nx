@@ -40,6 +40,7 @@ Version ParseVersion(std::string_view t) {
     }
     if (i < t.size() && (Digit(t[i]) || t[i] == '.')) continue;  // "1.2.3.4": not a version of this form
     v.valid = true;
+    v.test = t.substr(0, start) == "PR-";
     return v;
   }
   return {};
@@ -49,13 +50,14 @@ int Compare(const Version& a, const Version& b) {
   if (a.major != b.major) return a.major < b.major ? -1 : 1;
   if (a.minor != b.minor) return a.minor < b.minor ? -1 : 1;
   if (a.patch != b.patch) return a.patch < b.patch ? -1 : 1;
+  if (a.test != b.test) return a.test ? -1 : 1;
   return 0;
 }
 
 std::string ToString(const Version& v) {
   if (!v.valid) return "?";
   char text[48];
-  std::snprintf(text, sizeof(text), "%u.%u.%u", v.major, v.minor, v.patch);
+  std::snprintf(text, sizeof(text), "%s%u.%u.%u", v.test ? "PR-" : "", v.major, v.minor, v.patch);
   return text;
 }
 

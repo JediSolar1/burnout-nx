@@ -161,6 +161,9 @@ inline void ShimHexByte(char out[5], unsigned char c) {
 
 // This console's address, for getsockname (the address a client reached the room at).
 void SetSelfAddress(uint32_t network_order);
+// On: who connects from outside a home network's addresses is dropped at once, and so are their datagrams.
+void SetHomeOnly(bool on);
+bool HomeAddress(uint32_t network_order);
 // A random 32 bits (std::random_device needs the system's).
 inline uint32_t RandomWord() { return uint32_t(g_bnx_host->random(g_bnx_host)); }
 
